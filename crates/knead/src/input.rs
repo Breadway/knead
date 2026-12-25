@@ -114,6 +114,11 @@ impl Knead {
 
     pub fn input<B: InputBackend>(&mut self, event: InputEvent<B>) {
         match event {
+            InputEvent::GestureSwipeBegin { .. }
+            | InputEvent::GestureSwipeUpdate { .. }
+            | InputEvent::GesturePinchBegin { .. }
+            | InputEvent::GesturePinchUpdate { .. }
+                if self.locked() => {}
             InputEvent::Keyboard { event } => self.key(&event),
             InputEvent::PointerMotionAbsolute { event } => {
                 let size = self.screen_size().to_i32_round();
@@ -234,6 +239,9 @@ impl Knead {
                     .iter()
                     .map(|s| xkb::keysym_get_name(*s))
                     .collect();
+                if state.locked() {
+                    return FilterResult::Forward;
+                }
                 let bind = state.find_bind(mods(modifiers), |t| match t {
                     Trigger::Key(name) => names.iter().any(|n| n.eq_ignore_ascii_case(name)),
                     _ => false,
@@ -414,7 +422,7 @@ impl Knead {
         if state == ButtonState::Pressed {
             self.held.pressed_at = Some(self.pointer_at);
         }
-        if state == ButtonState::Pressed && self.held.mouse.is_none() {
+        if state == ButtonState::Pressed && self.held.mouse.is_none() && !self.locked() {
             let bind = self.find_bind(mods(&keyboard.modifier_state()), |t| {
                 *t == Trigger::Button(button)
             });
@@ -486,6 +494,9 @@ impl Knead {
         };
         let vertical = amount(Axis::Vertical);
         let held = mods(&keyboard.modifier_state());
+        if self.locked() {
+            return;
+        }
         // Super and two fingers sideways moves between workspaces.
         let sideways = amount(Axis::Horizontal);
         let main = Mods {

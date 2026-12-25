@@ -1320,6 +1320,7 @@ impl World {
             Action::Exec { .. }
             | Action::Close
             | Action::Exit
+            | Action::Lock
             | Action::Panel { .. }
             | Action::Call(_) => {
                 return Err("not a layout action".into());

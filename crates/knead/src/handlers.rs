@@ -107,6 +107,10 @@ impl CompositorHandler for Knead {
             }
             return;
         }
+        if self.lock_surface().as_ref() == Some(&root) {
+            self.queue_redraw();
+            return;
+        }
         if self.commit_layer(&root) {
             return;
         }

@@ -3,15 +3,19 @@
 use anyhow::{Context, Result, anyhow};
 use smithay::{
     backend::{
-        allocator::{dmabuf::Dmabuf, format::FormatSet},
+        allocator::{Fourcc, dmabuf::Dmabuf, format::FormatSet},
         egl::{self, EGLDevice},
-        renderer::{ImportDma, ImportMemWl, damage::OutputDamageTracker, gles::GlesRenderer},
+        renderer::{
+            ExportMem, ImportDma, ImportMemWl,
+            damage::OutputDamageTracker,
+            gles::{GlesRenderer, GlesTarget},
+        },
         winit::{self, WinitEventLoop, WinitGraphicsBackend},
     },
     input::pointer::CursorIcon,
     output::Output,
     reexports::wayland_server::protocol::wl_shm,
-    utils::{Physical, Size},
+    utils::{Physical, Rectangle, Size},
 };
 
 use crate::{
@@ -105,14 +109,12 @@ impl Nested {
         self.backend.renderer().import_dmabuf(buffer, None).is_ok()
     }
 
-    /// How many frames old the next buffer is, or 0 if it must be redrawn whole.
-    fn buffer_age(&mut self) -> Result<usize> {
-        // Applies any pending resize, which has to come before the next step.
-        drop(self.backend.bind().context("no drawing surface")?);
+    /// Attach the window to the graphics context. Reading an app's buffer, or
+    /// reading a picture back, leaves it detached, and EGL then refuses both
+    /// to say how old the buffer is and to show it.
+    fn attach(&mut self) -> bool {
         let surface = self.backend.egl_surface().get_surface_handle();
         let context = self.backend.renderer().egl_context();
-        // Reading an app's buffer leaves the window detached from the context,
-        // and EGL only answers for a surface that is attached.
         // SAFETY: the handles belong to `self.backend`, which outlives the
         // call, and rendering only ever happens on this thread.
         let attached = unsafe {
@@ -123,7 +125,14 @@ impl Nested {
                 context.get_context_handle(),
             )
         };
-        if attached == egl::ffi::egl::FALSE {
+        attached != egl::ffi::egl::FALSE
+    }
+
+    /// How many frames old the next buffer is, or 0 if it must be redrawn whole.
+    fn buffer_age(&mut self) -> Result<usize> {
+        // Applies any pending resize, which has to come before attaching.
+        drop(self.backend.bind().context("no drawing surface")?);
+        if !self.attach() {
             return Ok(0);
         }
         Ok(self.backend.buffer_age().unwrap_or(0))
@@ -131,8 +140,17 @@ impl Nested {
 
     /// Draw what changed since the last frame. Returns false, without
     /// touching the display, if nothing did.
-    pub fn draw(&mut self, items: &[Item], scale: f64) -> Result<bool> {
+    /// With `picture`, everything is drawn, and copied there: rows from the
+    /// top, blue first.
+    pub fn draw(
+        &mut self,
+        items: &[Item],
+        scale: f64,
+        picture: Option<&mut Option<Vec<u8>>>,
+    ) -> Result<bool> {
         let age = self.buffer_age()?;
+        let copied = picture.is_some();
+        let age = if copied { 0 } else { age };
         let screen = self.backend.window_size();
         // A window's framebuffer starts at the bottom.
         let rows = Rows {
@@ -158,14 +176,35 @@ impl Nested {
             if let Some(timer) = &mut self.timer {
                 timer.end(matches!(result, Ok(Some(_))));
             }
-            result.map_err(|e| anyhow!("drawing failed: {e}"))?
+            let damage = result.map_err(|e| anyhow!("drawing failed: {e}"))?;
+            if let Some(picture) = picture {
+                *picture = Some(read_back(renderer, &target, screen)?);
+            }
+            damage
         };
         let Some(damage) = damage else {
             return Ok(false);
         };
+        if copied {
+            self.attach();
+        }
         self.backend
             .submit(Some(&damage))
             .context("could not show the frame")?;
         Ok(true)
     }
+}
+
+fn read_back(
+    renderer: &mut GlesRenderer,
+    target: &GlesTarget<'_>,
+    size: Size<i32, Physical>,
+) -> Result<Vec<u8>> {
+    let region = Rectangle::from_size((size.w, size.h).into());
+    let copy = renderer.copy_framebuffer(target, region, Fourcc::Argb8888)?;
+    let bytes = renderer.map_texture(&copy)?;
+    let row = (size.w * 4) as usize;
+    // The framebuffer starts at the bottom.
+    let rows = bytes.chunks_exact(row).take(size.h as usize).rev();
+    Ok(rows.flatten().copied().collect())
 }

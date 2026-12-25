@@ -21,7 +21,7 @@ OUTER = {
     "WAYLAND_DISPLAY": os.environ["OUTER_DISPLAY"],
 }
 ALT, SHIFT, CTRL = 56, 42, 29
-KEYS = {"q": 16, "f": 33, "h": 35, "l": 38, "v": 47, "1": 2, "2": 3, "right": 106, "a": 30, "w": 17, "s": 31, "o": 24, "g": 34, "tab": 15, "esc": 1, "3": 4}
+KEYS = {"q": 16, "f": 33, "h": 35, "l": 38, "v": 47, "1": 2, "2": 3, "right": 106, "a": 30, "w": 17, "s": 31, "o": 24, "g": 34, "tab": 15, "esc": 1, "\n": 28, "3": 4}
 LEFT, RIGHT = 272, 273
 PID = int(os.environ["KNEAD_PID"])
 
@@ -408,6 +408,59 @@ def arranging(pointer):
     time.sleep(0.8)
 
 
+def locking(pointer):
+    """Uses examples/locker.rs, which needs no password."""
+    colour = (0x60, 0x20, 0x80)
+    title = "SECRET"
+    terminal(title, "-o", "background=#ff0000")
+
+    def grim(name):
+        path = f"{os.environ['HOME']}/{name}.png"
+        # A refused grim waits for ever instead of saying so.
+        subprocess.run(["timeout", "2", "grim", path], capture_output=True)
+        return os.path.exists(path) and os.path.getsize(path) > 0
+
+    def corner():
+        return pixels(960, 600, 1, 1)[0][0]
+
+    def lockers():
+        out = subprocess.run(["pgrep", "-x", "locker"], capture_output=True, text=True).stdout
+        return [int(p) for p in out.split()]
+
+    check("a screenshot tool works", grim("open"))
+    do("lock")
+    until("the lock screen shows", lambda: corner() == colour, 4)
+    time.sleep(0.3)
+    whole = {p for row in pixels(0, 0, 1920, 1200) for p in row}
+    check("and covers everything", whole == {colour}, len(whole))
+    check("screenshots are refused", not grim("locked"))
+    for request in ({"request": "state"}, {"request": "do", "action": "exit"}, {"request": "subscribe"}, {"request": "do", "action": "exec", "command": "true"}):
+        check("the socket refuses", not ask(request)["ok"], request["request"])
+    pointer.tap("q", ALT)
+    pointer.tap("w", ALT)
+    time.sleep(0.5)
+    check("keybinds do nothing", corner() == colour)
+
+    first = lockers()
+    os.kill(first[0], signal.SIGKILL)
+    time.sleep(0.4)
+    seen = {p for row in pixels(0, 0, 1920, 1200) for p in row}
+    check("a crash shows no windows", len(seen) == 1 and (0xFF, 0, 0) not in seen, seen)
+    check("and stays locked", not ask({"request": "state"})["ok"])
+    until("the locker comes back", lambda: corner() == colour, 6)
+    second = lockers()
+    check("as a new one", second and second != first, second)
+    shot("locked")
+
+    pointer.tap("\n")
+    until("unlocking works", lambda: ask({"request": "state"})["ok"], 4)
+    time.sleep(0.8)
+    check("windows are back, and none closed", focused() is not None and corner() != colour)
+    check("screenshots work again", grim("after"))
+    apps.pop().kill()
+    time.sleep(1)
+
+
 def talking():
     """Subscribing, and settings changed over the socket."""
     s = socket.socket(socket.AF_UNIX)
@@ -571,12 +624,13 @@ def main():
     check("fullscreen covers the screen", windows()[focused()]["rect"]["w"] == 1920)
     do("fullscreen")
 
-    for bad in ("nonsense", '{"request":"do","action":"focus"}', '{"request":"do","action":"exec","command":"loginctl lock-session"}'):
+    for bad in ("nonsense", '{"request":"do","action":"focus"}', '{"request":"do","action":"exec","command":"systemctl suspend"}'):
         check("bad request refused", not ask(bad)["ok"])
 
     scripting(pointer)
     arranging(pointer)
     talking()
+    locking(pointer)
     effects(pointer)
 
     os.kill(apps[0].pid, signal.SIGKILL)

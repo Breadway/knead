@@ -197,6 +197,12 @@ impl Pipeline {
             let first = shrink(area.size, 1);
             let row = |y: i32| rows.offset + rows.sign * y;
             gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, screen as u32);
+            // Taking a screenshot leaves this switched off.
+            gl.ReadBuffer(if screen == 0 {
+                ffi::BACK
+            } else {
+                ffi::COLOR_ATTACHMENT0
+            });
             gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, self.framebuffer);
             attach(gl, &self.levels[0]);
             gl.BlitFramebuffer(

@@ -18,7 +18,10 @@ use knead_ipc::Stats;
 use knead_render::{Blur, Effects, Nested, Shadow};
 use smithay::{
     backend::winit::WinitEvent,
-    desktop::{PopupManager, Window, WindowSurfaceType},
+    desktop::{
+        PopupManager, Window, WindowSurfaceType,
+        utils::{send_frames_surface_tree, under_from_surface_tree},
+    },
     input::{Seat, SeatState},
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::{
@@ -41,11 +44,14 @@ use smithay::{
         cursor_shape::CursorShapeManagerState,
         dmabuf::{DmabufFeedbackBuilder, DmabufState},
         fractional_scale::FractionalScaleManagerState,
+        image_capture_source::{ImageCaptureSourceState, OutputCaptureSourceState},
+        image_copy_capture::ImageCopyCaptureState,
         output::OutputManagerState,
         selection::{
             data_device::DataDeviceState, ext_data_control,
             primary_selection::PrimarySelectionState, wlr_data_control,
         },
+        session_lock::SessionLockManagerState,
         shell::{
             wlr_layer::{Layer, WlrLayerShellState},
             xdg::{ToplevelSurface, XdgShellState, decoration::XdgDecorationState},
@@ -58,7 +64,9 @@ use smithay::{
 };
 use tracing::{info, warn};
 
-use crate::{input::Held, ipc::IpcServer, layers::Layers, scripts::Scripts};
+use crate::{
+    capture::Capture, input::Held, ipc::IpcServer, layers::Layers, lock::Lock, scripts::Scripts,
+};
 
 /// How long to wait before telling apps to carry on when there was nothing
 /// new to draw, and so no refresh to pace them.
@@ -97,6 +105,8 @@ pub struct Knead {
     pub binds: Vec<Bind>,
     pub scripts: Scripts,
     pub layers: Layers,
+    pub lock: Lock,
+    pub capture: Capture,
     pub subscribers: Vec<std::os::unix::net::UnixStream>,
     pub last_told: serde_json::Value,
 
@@ -117,6 +127,8 @@ pub struct Knead {
     pub compositor: CompositorState,
     pub xdg: XdgShellState,
     pub layer_shell: WlrLayerShellState,
+    pub lock_manager: SessionLockManagerState,
+    _capture_source: ImageCaptureSourceState,
     pub shm: ShmState,
     pub dmabuf: DmabufState,
     pub seats: SeatState<Knead>,
@@ -224,6 +236,13 @@ impl Knead {
             binds: Vec::new(),
             scripts: Scripts::default(),
             layers: Layers::default(),
+            lock: Lock::default(),
+            capture: Capture {
+                outputs: OutputCaptureSourceState::new::<Self>(&dh),
+                copies: ImageCopyCaptureState::new::<Self>(&dh),
+                sessions: Vec::new(),
+                frames: Vec::new(),
+            },
             subscribers: Vec::new(),
             last_told: serde_json::Value::Null,
             gfx,
@@ -241,6 +260,8 @@ impl Knead {
             compositor: CompositorState::new::<Self>(&dh),
             xdg: XdgShellState::new::<Self>(&dh),
             layer_shell: WlrLayerShellState::new::<Self>(&dh),
+            lock_manager: SessionLockManagerState::new::<Self, _>(&dh, |_| true),
+            _capture_source: ImageCaptureSourceState::new(),
             shm,
             dmabuf,
             seats,
@@ -327,6 +348,7 @@ impl Knead {
 
     pub fn after_events(&mut self) {
         self.stats.wakeups += 1;
+        self.check_locker();
         self.tell_scripts();
         if let Err(error) = self.display.flush_clients() {
             warn!("could not reach an app: {error}");
@@ -371,6 +393,7 @@ impl Knead {
         let size = self.screen_size();
         self.world.set_screen(Rect::new(0.0, 0.0, size.w, size.h));
         self.arrange_layers();
+        self.resize_lock();
     }
 
     // Windows
@@ -454,9 +477,12 @@ impl Knead {
     /// Give the keyboard to the window the layout says is focused.
     pub fn refocus(&mut self) {
         let window = self.world.focused().and_then(|id| self.toplevel(id));
-        let surface = self
-            .layer_focus()
-            .or_else(|| window.map(|t| t.wl_surface().clone()));
+        let surface = if self.locked() {
+            self.lock_surface()
+        } else {
+            self.layer_focus()
+                .or_else(|| window.map(|t| t.wl_surface().clone()))
+        };
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
@@ -467,6 +493,10 @@ impl Knead {
 
     pub fn act(&mut self, action: &Action) -> Result<(), String> {
         match action {
+            // What BOS's binds and apps use to lock.
+            Action::Exec { command } if command.trim() == "loginctl lock-session" => {
+                self.start_locker();
+            }
             Action::Exec { command } => {
                 // The panel does what these apps do, when there is one.
                 if let Some(open) = in_panel(command)
@@ -483,6 +513,7 @@ impl Knead {
                 self.spawn(&["sh".into(), "-c".into(), command.clone()]);
             }
             Action::Exit => self.signal.stop(),
+            Action::Lock => self.start_locker(),
             Action::Call(id) => self.call_script(*id),
             Action::Panel { open } => {
                 if self.subscribers.is_empty() {
@@ -567,6 +598,11 @@ impl Knead {
 
     /// What is under a point.
     pub fn under(&self, at: Point<f64, Logical>) -> Option<Hit> {
+        if self.locked() {
+            let surface = self.lock_surface()?;
+            let found = under_from_surface_tree(&surface, at, (0, 0), WindowSurfaceType::ALL);
+            return found.map(|(s, p)| Hit::Layer(s, p.to_f64()));
+        }
         if let Some(hit) = self.layer_under(at, &[Layer::Overlay, Layer::Top]) {
             return Some(hit);
         }
@@ -643,15 +679,28 @@ impl Knead {
             self.configure_windows();
         }
 
-        let items = self.scene();
-        let scale = self.scale();
-        let drawn = match self.gfx.draw(&items, scale) {
-            Ok(drawn) => drawn,
-            Err(error) => {
-                warn!("{error:#}");
-                false
-            }
+        let items = if self.locked() {
+            self.lock_scene()
+        } else {
+            self.scene()
         };
+        let mut picture = None;
+        let wanted = !self.capture.frames.is_empty();
+        let scale = self.scale();
+        let (drawn, draw_worked) =
+            match self.gfx.draw(&items, scale, wanted.then_some(&mut picture)) {
+                Ok(drawn) => (drawn, true),
+                Err(error) => {
+                    warn!("{error:#}");
+                    (false, false)
+                }
+            };
+        if wanted {
+            self.deliver_captures(picture.as_deref());
+        }
+        if self.locked() && draw_worked {
+            self.lock_shown();
+        }
         self.popups.cleanup();
         if was_moving || relaid {
             self.repoint();
@@ -668,10 +717,34 @@ impl Knead {
         self.time_frame(begun.elapsed());
     }
 
+    pub fn uptime(&self) -> Duration {
+        self.started.elapsed()
+    }
+
+    /// Let go of any menu or drag an app is holding on to.
+    pub fn drop_grabs(&mut self) {
+        let serial = SERIAL_COUNTER.next_serial();
+        if let Some(pointer) = self.seat.get_pointer() {
+            pointer.unset_grab(self, serial, smithay::backend::input::InputTime::now());
+        }
+        if let Some(keyboard) = self.seat.get_keyboard() {
+            keyboard.unset_grab(self);
+        }
+    }
+
     /// Tell the apps on screen they can draw again. Hidden ones are left to
     /// sleep.
     fn release_apps(&mut self) {
         let time = self.started.elapsed();
+        if self.locked() {
+            if let Some(surface) = self.lock_surface() {
+                let output = self.output.clone();
+                send_frames_surface_tree(&surface, &self.output, time, None, |_, _| {
+                    Some(output.clone())
+                });
+            }
+            return;
+        }
         for placed in self.world.visible() {
             if let Some(window) = self.windows.get(&placed.id) {
                 window.send_frame(&self.output, time, None, |_, _| Some(self.output.clone()));
