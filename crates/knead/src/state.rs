@@ -65,7 +65,8 @@ use smithay::{
 use tracing::{info, warn};
 
 use crate::{
-    capture::Capture, input::Held, ipc::IpcServer, layers::Layers, lock::Lock, scripts::Scripts,
+    capture::Capture, input::Held, ipc::IpcServer, layers::Layers, lock::Lock, scenes::Restoring,
+    scripts::Scripts,
 };
 
 /// How long to wait before telling apps to carry on when there was nothing
@@ -106,6 +107,7 @@ pub struct Knead {
     pub scripts: Scripts,
     pub layers: Layers,
     pub lock: Lock,
+    pub restoring: Option<Restoring>,
     pub capture: Capture,
     pub subscribers: Vec<std::os::unix::net::UnixStream>,
     pub last_told: serde_json::Value,
@@ -237,6 +239,7 @@ impl Knead {
             scripts: Scripts::default(),
             layers: Layers::default(),
             lock: Lock::default(),
+            restoring: None,
             capture: Capture {
                 outputs: OutputCaptureSourceState::new::<Self>(&dh),
                 copies: ImageCopyCaptureState::new::<Self>(&dh),
@@ -361,7 +364,10 @@ impl Knead {
             WinitEvent::Input(event) => self.input(event),
             WinitEvent::Redraw => self.redraw(),
             WinitEvent::CloseRequested => self.signal.stop(),
-            WinitEvent::Focus(false) => self.stop_repeat(),
+            WinitEvent::Focus(false) => {
+                self.stop_repeat();
+                self.end_hint();
+            }
             WinitEvent::Focus(true) => {}
         }
     }
@@ -422,6 +428,7 @@ impl Knead {
             |p| knead_core::Point { x: p.x, y: p.y },
         );
         self.world.open(id, float, Some(from));
+        self.place_in_scene(id);
         self.changed();
         self.refocus();
     }
@@ -515,6 +522,12 @@ impl Knead {
             Action::Exit => self.signal.stop(),
             Action::Lock => self.start_locker(),
             Action::Call(id) => self.call_script(*id),
+            Action::Scene { open } => {
+                if self.subscribers.is_empty() {
+                    return Err("nothing is keeping scenes".into());
+                }
+                self.broadcast("scene", &serde_json::json!({ "open": open }));
+            }
             Action::Panel { open } => {
                 if self.subscribers.is_empty() {
                     return Err("nothing is showing the panel".into());

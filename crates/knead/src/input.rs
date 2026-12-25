@@ -44,7 +44,14 @@ pub struct Held {
     swiping: Option<RegistrationToken>,
     /// A swipe or pinch on the touchpad that is ours, and its last scale.
     gesture: Option<f64>,
+    /// Super is down and nothing else has been pressed since.
+    alone: bool,
+    hint_timer: Option<RegistrationToken>,
+    hinting: bool,
 }
+
+/// How long to hold Super before the shortcuts show.
+const HINT_AFTER: Duration = Duration::from_millis(550);
 
 /// How far a press must move to become a drag.
 const DRAG_AFTER: f64 = 6.0;
@@ -103,6 +110,15 @@ impl Knead {
             if matches!(action, Action::Exec { .. }) {
                 warn!("not run: {why}");
             }
+        }
+    }
+
+    pub fn end_hint(&mut self) {
+        if let Some(token) = self.held.hint_timer.take() {
+            self.handle.remove(token);
+        }
+        if std::mem::take(&mut self.held.hinting) {
+            self.broadcast("hints", &serde_json::json!({ "show": false }));
         }
     }
 
@@ -180,7 +196,12 @@ impl Knead {
     }
 
     /// Keys while every workspace is on show. Apps see none of them.
-    fn overview_key(&mut self, name: &str, shift: bool) {
+    fn overview_key(&mut self, name: &str, shift: bool, text: Option<char>) {
+        // Typing searches.
+        if let Some(c) = text.filter(|c| c.is_alphabetic() || *c == '>') {
+            self.broadcast("panel", &serde_json::json!({ "open": "find", "type": c }));
+            return;
+        }
         let number = name.parse().ok().filter(|n| (1..=9).contains(n));
         let action = match (number, name) {
             (Some(n), _) if shift => Action::Move {
@@ -224,6 +245,7 @@ impl Knead {
             SERIAL_COUNTER.next_serial(),
             event.time(),
             |state, modifiers, key| {
+                state.held.alone = false;
                 if !pressed {
                     let ours = state.held.keys.iter().position(|k| *k == code);
                     return match ours {
@@ -242,6 +264,14 @@ impl Knead {
                 if state.locked() {
                     return FilterResult::Forward;
                 }
+                let main = Mods {
+                    logo: true,
+                    ..Mods::default()
+                };
+                state.held.alone = mods(modifiers) == main.super_to_alt()
+                    && names
+                        .iter()
+                        .any(|n| n.starts_with("Super_") || n.starts_with("Alt_"));
                 let bind = state.find_bind(mods(modifiers), |t| match t {
                     Trigger::Key(name) => names.iter().any(|n| n.eq_ignore_ascii_case(name)),
                     _ => false,
@@ -251,18 +281,31 @@ impl Knead {
                         state.held.keys.push(code);
                         FilterResult::Intercept(Some(Ok(bind)))
                     }
-                    None if state.world.overview() && !key.modified_sym().is_modifier_key() => {
+                    None if state.world.overview()
+                        && state.layer_focus().is_none()
+                        && !key.modified_sym().is_modifier_key() =>
+                    {
                         state.held.keys.push(code);
                         let name = names.into_iter().next().unwrap_or_default();
-                        FilterResult::Intercept(Some(Err((name, modifiers.shift))))
+                        let text = key.modified_sym().key_char();
+                        FilterResult::Intercept(Some(Err((name, modifiers.shift, text))))
                     }
                     None => FilterResult::Forward,
                 }
             },
         );
+        self.end_hint();
+        if self.held.alone && !self.subscribers.is_empty() {
+            self.held.hint_timer = self.timer(HINT_AFTER, |state| {
+                state.held.hint_timer = None;
+                state.held.hinting = true;
+                state.broadcast("hints", &serde_json::json!({ "show": true }));
+                TimeoutAction::Drop
+            });
+        }
         let bind = match bind.flatten() {
             Some(Ok(bind)) => bind,
-            Some(Err((name, shift))) => return self.overview_key(&name, shift),
+            Some(Err((name, shift, text))) => return self.overview_key(&name, shift, text),
             None => return,
         };
         self.act_or_warn(&bind.action);
@@ -421,6 +464,7 @@ impl Knead {
         };
         if state == ButtonState::Pressed {
             self.held.pressed_at = Some(self.pointer_at);
+            self.end_hint();
         }
         if state == ButtonState::Pressed && self.held.mouse.is_none() && !self.locked() {
             let bind = self.find_bind(mods(&keyboard.modifier_state()), |t| {

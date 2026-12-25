@@ -333,6 +333,113 @@ component Pad inherits VerticalLayout {
     Sub { text: root.hint; }
 }
 
+export struct SceneTile {
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    icon: image,
+}
+
+export struct SceneCard {
+    name: string,
+    tiles: [SceneTile],
+}
+
+component Scenes inherits VerticalLayout {
+    in property <[SceneCard]> scenes;
+    in property <bool> can-save;
+    in property <string> trouble;
+    spacing: 8px;
+    Title { text: "Scenes"; note: "A workspace and its windows, ready to bring back"; }
+    for line in ceil(root.scenes.length / 3): HorizontalLayout {
+        spacing: 10px;
+        alignment: start;
+        for column in min(3, root.scenes.length - line * 3): Rectangle {
+            property <SceneCard> card: root.scenes[line * 3 + column];
+            width: 236px;
+            height: 158px;
+            border-radius: 14px;
+            background: open.has-hover ? Theme.raise2 : Theme.raise;
+            accessible-role: button;
+            accessible-label: "Open " + card.name;
+            accessible-action-default => { Act.run("scene:" + card.name); }
+            open := Press { clicked => { Act.run("scene:" + card.name); } }
+            for tile in card.tiles: Rectangle {
+                x: 10px + 216px * tile.x + 2px;
+                y: 10px + 104px * tile.y + 2px;
+                width: 216px * tile.w - 4px;
+                height: 104px * tile.h - 4px;
+                border-radius: 8px;
+                background: Theme.raise2.mix(Theme.fg, 92%);
+                Glyph { name: "panel"; picture: tile.icon; tint: Theme.accent; size: 22px; }
+            }
+            Words { x: 12px; y: 122px; width: 180px; text: card.name; font-size: 15px; overflow: elide; }
+            bin := Press {
+                x: parent.width - 36px;
+                y: 118px;
+                width: 28px;
+                height: 28px;
+                clicked => { Act.run("scene-remove:" + card.name); }
+                accessible-role: button;
+                accessible-label: "Delete " + card.name;
+                accessible-action-default => { Act.run("scene-remove:" + card.name); }
+                Glyph { name: "x"; tint: bin.has-hover ? Theme.red : Theme.mute; size: 14px; }
+            }
+        }
+    }
+    if root.scenes.length == 0: Sub { text: "None saved yet."; }
+    Section { text: root.can-save ? "Save this workspace" : "Open some windows on this workspace to save it."; }
+    if root.can-save: Field {
+        placeholder: "Name it, then press Enter";
+        accepted => { Act.edit("scene-save", self.text); self.text = ""; }
+        init => { self.take-focus(); }
+    }
+    if root.trouble != "": Sub { text: root.trouble; color: Theme.amber; }
+}
+
+export struct Sheet {
+    groups: [Group],
+}
+
+// Every shortcut, shown while Super is held.
+export component Hints inherits Window {
+    in property <[Sheet]> columns;
+    out property <length> tall: all.preferred-height;
+    title: "Shortcuts";
+    background: transparent;
+    default-font-family: Theme.font;
+    all := HorizontalLayout {
+        x: 0;
+        width: root.width;
+        padding: 26px;
+        padding-top: 6px;
+        spacing: 30px;
+        for column in root.columns: VerticalLayout {
+            width: (root.width - 142px) / 4;
+            alignment: start;
+            for group in column.groups: VerticalLayout {
+                Section { text: group.title; }
+                for item in group.items: HorizontalLayout {
+                    height: 27px;
+                    spacing: 10px;
+                    Words { text: item.title; font-size: 12.5px; overflow: elide; horizontal-stretch: 1; }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 21px;
+                            width: keys.preferred-width + 16px;
+                            border-radius: 7px;
+                            background: Theme.raise2;
+                            keys := Words { text: item.end; font-size: 12px; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 component Live inherits VerticalLayout {
     in property <string> what;
     in property <string> big;
@@ -400,6 +507,10 @@ export component Panel inherits Window {
     in property <[Item]> kinds;
     in property <string> pad-hint;
 
+    in property <[SceneCard]> scenes;
+    in property <bool> scene-can-save;
+    in property <string> scene-trouble;
+
     in property <string> live-what;
     in property <string> live-big;
     in property <float> live-part;
@@ -431,6 +542,7 @@ export component Panel inherits Window {
             if root.view == "find": Find { groups: root.groups; query: root.query; }
             if root.view == "clip": Clip { items: root.clips; filters: root.clip-filters; }
             if root.view == "pad": Pad { kinds: root.kinds; hint: root.pad-hint; }
+            if root.view == "scenes": Scenes { scenes: root.scenes; can-save: root.scene-can-save; trouble: root.scene-trouble; }
             if root.view == "live": Live { what: root.live-what; big: root.live-big; part: root.live-part; buttons: root.live-buttons; }
         }
     }

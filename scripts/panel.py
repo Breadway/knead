@@ -61,6 +61,56 @@ def notify(*args):
     return subprocess.run(["notify-send", *args], capture_output=True, text=True, timeout=10).stdout
 
 
+def scenes(keys):
+    terminal("beside", "-o", "background=#602050")
+    do("resize_dir", x=200, y=0)
+    time.sleep(0.8)
+    before = sorted(w["rect"]["w"] for w in smoke.placed_rects())
+    keys.tap("d", ALT)
+    time.sleep(0.9)
+    write(keys, "desk")
+    keys.tap("\n")
+    time.sleep(0.9)
+    shot("scenes")
+    keys.tap("esc")
+    time.sleep(0.6)
+
+    old = set(windows())
+    do("scene", open="desk")
+    until("a scene opens its windows", lambda: len(set(windows()) - old) == 2, 6)
+    time.sleep(1)
+    shot("scene-open")
+    new = set(windows()) - old
+    after = sorted(w["rect"]["w"] for i, w in windows().items() if i in new)
+    check("arranged as they were", after == before, (before, after))
+    check("on a workspace of their own", smoke.active() == 2, smoke.active())
+    for _ in new:
+        do("close")
+        time.sleep(0.4)
+    keys.tap("1", ALT)
+    time.sleep(0.8)
+
+    keys.key(ALT, 1)
+    time.sleep(1.2)
+    shot("hints")
+    check("holding Super shows the shortcuts", pixels(960, 1190, 1, 1)[0][0] not in ((0x20, 0x50, 0x60), (0x60, 0x20, 0x50)))
+    keys.key(ALT, 0)
+    time.sleep(0.7)
+    check("and letting go hides them", pixels(960, 1150, 1, 1)[0][0] in ((0x20, 0x50, 0x60), (0x60, 0x20, 0x50)))
+
+    do("overview")
+    time.sleep(0.7)
+    write(keys, "zzt")
+    time.sleep(0.7)
+    shot("overview-find")
+    check("typing in the overview searches", panel_height() > 60, panel_height())
+    keys.tap("esc")
+    time.sleep(0.5)
+    if ask({"request": "state"})["data"].get("overview"):
+        do("overview")
+    time.sleep(0.6)
+
+
 def main():
     db = prepare()
     keys = smoke.Input()
@@ -157,6 +207,8 @@ def main():
     check("but an urgent notification stays", pixels(1700, 5, 1, 1)[0][0] != (0x20, 0x50, 0x60))
     do("fullscreen")
     time.sleep(0.7)
+
+    scenes(keys)
 
     pid = subprocess.check_output(["pgrep", "-n", "bread-shell"], text=True).strip()
     pss = next(line for line in open(f"/proc/{pid}/smaps_rollup") if line.startswith("Pss:"))

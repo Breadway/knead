@@ -12,23 +12,27 @@ use std::{
 use anyhow::Result;
 use calloop::RegistrationToken;
 use chrono::{Datelike, Local, Timelike};
+use knead_ipc::Scene;
 use serde_json::{Value, json};
 use slint::{
     Color, ComponentHandle, Image, ModelRc, PhysicalSize, SharedString, VecModel,
-    platform::software_renderer::MinimalSoftwareWindow,
+    platform::{WindowEvent, software_renderer::MinimalSoftwareWindow},
 };
 
 use crate::{
-    Act, Bar, Day, Group, Item, Message, Note, Panel, Sender, Space, Theme, Toast,
+    Act, Bar, Day, Group, Hints, Item, Message, Note, Panel, SceneCard, SceneTile, Sender, Sheet,
+    Space, Theme, Toast,
     find::{self, Hit},
     host::{App, Host, Place},
     keep, knead,
     notices::{self, Notice},
+    scenes,
     system::{self, Topic},
 };
 
 const BAR: &str = "bread-shell";
 const PANEL: &str = "bread-shell-panel";
+const HINTS: &str = "bread-shell-hints";
 const TOAST: &str = "bread-shell-toast";
 const TOAST_WIDTH: u32 = 340;
 /// Notifications we made ourselves are numbered from here.
@@ -72,6 +76,8 @@ pub struct Shell {
     panel_window: Window,
     toast: Toast,
     toast_window: Window,
+    hints: Hints,
+    hints_window: Window,
 
     view: String,
     /// The middle of what the panel rises from.
@@ -114,6 +120,8 @@ pub struct Shell {
     clip_filter: &'static str,
     note: String,
     note_kind: String,
+    scenes: Vec<Scene>,
+    scene_trouble: String,
 }
 
 fn list<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
@@ -203,10 +211,12 @@ impl Shell {
         let (bar, bar_window) = crate::host::component(Bar::new)?;
         let (panel, panel_window) = crate::host::component(Panel::new)?;
         let (toast, toast_window) = crate::host::component(Toast::new)?;
+        let (hints, hints_window) = crate::host::component(Hints::new)?;
         host.open(BAR, &bar_window, Place::Bar, (0, 40), false)?;
         bar.show()?;
         panel.show()?;
         toast.show()?;
+        hints.show()?;
         let clicked = to.clone();
         bar.on_pressed(move |what, x| {
             let _ = clicked.send(Message::Bar(what.into(), x));
@@ -239,6 +249,10 @@ impl Shell {
             panel_window,
             toast,
             toast_window,
+            hints,
+            hints_window,
+            scenes: scenes::load(),
+            scene_trouble: String::new(),
             view: String::new(),
             anchor: 0.0,
             panel_at: (0, 0),
@@ -302,6 +316,7 @@ impl Shell {
             self.bar.global::<Theme>(),
             self.panel.global::<Theme>(),
             self.toast.global::<Theme>(),
+            self.hints.global::<Theme>(),
         ] {
             if let Some(c) = get("panel_colour") {
                 theme.set_bg(c);
@@ -429,6 +444,7 @@ impl Shell {
             "clock" => 660,
             "find" => 620,
             "live" => 320,
+            "scenes" => 760,
             _ => 520,
         }
     }
@@ -439,6 +455,7 @@ impl Shell {
         }
         let known = [
             "control", "wifi", "bt", "system", "media", "clock", "find", "clip", "pad", "live",
+            "scenes",
         ];
         if !known.contains(&view) {
             tracing::warn!("there is no panel called {view}");
@@ -476,6 +493,10 @@ impl Shell {
             "control" => self.to.job(|| Message::Brightness(system::brightness())),
             "media" => self.read(Topic::Media),
             "system" => self.sample(),
+            "scenes" => {
+                self.scenes = scenes::load();
+                self.scene_trouble.clear();
+            }
             _ => {}
         }
         // Away first, so that a text field on it starts empty and focused.
@@ -547,6 +568,7 @@ impl Shell {
             "clip" => self.fill_clips(),
             "pad" => self.fill_pad(),
             "live" => self.fill_live(),
+            "scenes" => self.fill_scenes(),
             _ => {}
         }
     }
@@ -766,7 +788,8 @@ impl Shell {
     }
 
     fn fill_find(&mut self) {
-        let mut groups = find::search(&self.query, &self.apps, &self.state);
+        let names: Vec<String> = self.scenes.iter().map(|s| s.name.clone()).collect();
+        let mut groups = find::search(&self.query, &self.apps, &names, &self.state);
         if !self.files.1.is_empty() && self.files.0 == self.query.trim() {
             let after = groups
                 .iter()
@@ -882,6 +905,156 @@ impl Shell {
             None => "Press Enter to save".into(),
         };
         self.panel.set_pad_hint(hint.into());
+    }
+
+    fn fill_scenes(&mut self) {
+        let mut cards = Vec::new();
+        for scene in self.scenes.clone() {
+            let tiles = scenes::tiles(&scene.layout);
+            let tiles = tiles.into_iter().map(|(slot, r)| SceneTile {
+                x: r.x as f32,
+                y: r.y as f32,
+                w: r.w as f32,
+                h: r.h as f32,
+                icon: scene
+                    .windows
+                    .get(slot)
+                    .map(|w| self.icon_of(&w.app))
+                    .unwrap_or_default(),
+            });
+            cards.push(SceneCard {
+                name: scene.name.as_str().into(),
+                tiles: list(tiles.collect()),
+            });
+        }
+        self.panel.set_scenes(list(cards));
+        let spaces = self.state["workspaces"].as_array();
+        let here = spaces.and_then(|s| s.iter().find(|s| s["active"] == true));
+        let some = here.is_some_and(|s| s["windows"].as_array().is_some_and(|w| !w.is_empty()));
+        self.panel.set_scene_can_save(some);
+        self.panel
+            .set_scene_trouble(self.scene_trouble.as_str().into());
+    }
+
+    fn save_scene(&mut self, name: &str) {
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        let asked = knead::ask(&json!({ "request": "save_scene" }));
+        let saved = asked.and_then(|scene| {
+            let mut scene: Scene = serde_json::from_value(scene.unwrap_or_default())?;
+            scene.name = short(name, 40);
+            self.scenes.retain(|s| s.name != scene.name);
+            self.scenes.push(scene);
+            scenes::store(&self.scenes)
+        });
+        self.scene_trouble = match saved {
+            Ok(()) => String::new(),
+            Err(error) => format!("Not saved: {error}"),
+        };
+    }
+
+    fn open_scene(&mut self, host: &mut HostOf, name: &str) {
+        self.close(host);
+        self.scenes = scenes::load();
+        let scene = self
+            .scenes
+            .iter()
+            .find(|s| s.name.eq_ignore_ascii_case(name));
+        let asked = match scene {
+            Some(scene) => knead::ask(&json!({ "request": "restore_scene", "scene": scene })),
+            None => Err(anyhow::anyhow!("there is no scene called {name}")),
+        };
+        if let Err(error) = asked {
+            tracing::warn!("scene: {error}");
+        }
+    }
+
+    /// Every shortcut, in columns of about the same height.
+    fn show_hints(&mut self, host: &mut HostOf) {
+        let binds = knead::ask(&json!({ "request": "binds" }));
+        let binds = binds.ok().flatten().unwrap_or_default();
+        let mut groups: Vec<(String, Vec<Item>)> = Vec::new();
+        for bind in binds.as_array().into_iter().flatten() {
+            let text = |v: &Value| v.as_str().unwrap_or("").to_owned();
+            let (mut label, category) = (text(&bind["label"]), text(&bind["category"]));
+            let mut keys: Vec<String> = bind["keys"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(text)
+                .collect();
+            let key = keys.pop().unwrap_or_default();
+            // One line is enough for all the workspaces, and for the arrows.
+            let digit = key.len() == 1 && key.starts_with(|c: char| c.is_ascii_digit());
+            let arrow = ["left", "right", "up", "down"].contains(&key.to_lowercase().as_str());
+            if (digit && key != "1")
+                || (arrow && !key.eq_ignore_ascii_case("left"))
+                || label.contains("vim")
+                || key.len() == 1 && "hjkl".contains(&key)
+            {
+                continue;
+            }
+            // Super is already down, so it goes without saying.
+            if !keys.is_empty() {
+                keys.remove(0);
+            }
+            keys.push(if digit {
+                label = label
+                    .trim_end_matches(|c: char| c.is_ascii_digit() || c == ' ')
+                    .to_owned();
+                "1 to 9".into()
+            } else if arrow {
+                label = label.trim_end_matches(" left").to_owned();
+                "Arrows".into()
+            } else {
+                scenes::key_name(&key)
+            });
+            // The app's name in brackets, or a longer explanation.
+            let label = match label.strip_prefix("Screenshot: ") {
+                Some(rest) => rest.replace("->", "to"),
+                None => label.split([':', '(']).next().unwrap_or("").to_owned(),
+            };
+            let label = label.replace("the focused window", "window");
+            let line = Item {
+                end: keys.join(" ").into(),
+                ..item("", "", label.replace("Exit Hyprland", "Log out").trim())
+            };
+            match groups.iter_mut().find(|(name, _)| *name == category) {
+                Some((_, items)) => items.push(line),
+                None => groups.push((category, vec![line])),
+            }
+        }
+        groups.retain(|(name, _)| name != "media");
+        groups.sort_by_key(|(_, items)| std::cmp::Reverse(items.len()));
+        let mut columns: Vec<(usize, Vec<Group>)> = vec![(0, Vec::new()); 4];
+        for (name, items) in groups {
+            let least = columns.iter_mut().min_by_key(|(n, _)| *n);
+            let (count, column) = least.expect("there are four");
+            *count += items.len() + 2;
+            let mut title = name;
+            if let Some(first) = title.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            column.push(Group {
+                title: title.into(),
+                items: list(items),
+            });
+        }
+        let columns = columns.into_iter().map(|(_, groups)| Sheet {
+            groups: list(groups),
+        });
+        self.hints.set_columns(list(columns.collect()));
+        let w = (host.width - 40).clamp(400, 1180) as u32;
+        self.hints_window.set_size(PhysicalSize::new(w, 100));
+        let _ = self.hints.show();
+        let h = (self.hints.get_tall().ceil() as u32).clamp(40, host.height().max(200) as u32 - 60);
+        if !host.is_open(HINTS)
+            && let Err(error) = host.open(HINTS, &self.hints_window, Place::Bottom, (w, h), false)
+        {
+            tracing::warn!("{error}");
+        }
     }
 
     fn fill_live(&mut self) {
@@ -1212,6 +1385,14 @@ impl Shell {
                 self.close(host);
                 self.start_timer(host, rest.parse().unwrap_or(60));
             }
+            "scene" => self.open_scene(host, rest),
+            "scene-remove" => {
+                self.scenes.retain(|s| s.name != rest);
+                if let Err(error) = scenes::store(&self.scenes) {
+                    self.scene_trouble = format!("Not deleted: {error}");
+                }
+                self.refresh(host);
+            }
             "timer-pause" => {
                 if let Some(t) = &mut self.timer {
                     match t.paused.take() {
@@ -1397,6 +1578,7 @@ impl Shell {
                 self.selected = 0;
             }
             "pad" => self.note = text,
+            "scene-save" => self.save_scene(&text),
             "wifi-password" => {
                 let name = std::mem::take(&mut self.asking);
                 self.join(name, Some(text));
@@ -1452,7 +1634,31 @@ impl Shell {
             "settings" => self.settings(&event.data),
             "panel" => {
                 let view = event.data["open"].as_str().unwrap_or("").to_owned();
-                self.open(host, &view, None);
+                match event.data["type"].as_str() {
+                    // Typed in the overview, perhaps several letters at once.
+                    Some(text) => {
+                        if self.view != view {
+                            self.open(host, &view, None);
+                        }
+                        let text: SharedString = text.into();
+                        self.panel_window
+                            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+                        self.panel_window
+                            .dispatch_event(WindowEvent::KeyReleased { text });
+                    }
+                    None => self.open(host, &view, None),
+                }
+            }
+            "scene" => {
+                let name = event.data["open"].as_str().unwrap_or("").to_owned();
+                self.open_scene(host, &name);
+            }
+            "hints" => {
+                if event.data["show"] == true {
+                    self.show_hints(host);
+                } else {
+                    host.close(HINTS);
+                }
             }
             "dismiss" if !self.view.is_empty() => self.close(host),
             _ => {}

@@ -38,6 +38,8 @@ struct Entry {
     layer: Layer,
     panel: bool,
     toast: bool,
+    /// Rises from the bottom of the screen.
+    low: bool,
     anchor: Anchor,
     motion: Motion,
     alpha: Spring,
@@ -78,7 +80,9 @@ impl Layers {
         }
         self.entries.retain(|e| {
             e.mapped
-                || if e.panel {
+                || if e.low {
+                    e.motion.moving()
+                } else if e.panel {
                     e.motion.now().h > 1.0
                 } else {
                     e.alpha.value > 0.004
@@ -186,8 +190,15 @@ impl Knead {
         }
         let panel = layer.namespace().starts_with(PANEL);
         let screen = self.screen_size();
+        let low = panel && state.anchor == Anchor::BOTTOM;
         let mut motion = Motion::at(rect);
-        if panel {
+        if low {
+            motion = Motion::at(Rect {
+                y: screen.h,
+                ..rect
+            });
+            motion.aim(rect);
+        } else if panel {
             // Rises out of the bar, or drops from the top if it is the bar.
             let w = if rect.w >= screen.w {
                 rect.w
@@ -207,6 +218,7 @@ impl Knead {
             layer: state.layer,
             panel,
             toast: layer.namespace() == TOAST,
+            low,
             anchor: state.anchor,
             motion,
             alpha,
@@ -215,6 +227,7 @@ impl Knead {
     }
 
     fn hide_layer(&mut self, layer: &LayerSurface) {
+        let bottom = self.screen_size().h;
         if self.layers.clicked.as_ref() == Some(layer) {
             self.layers.clicked = None;
         }
@@ -225,7 +238,10 @@ impl Knead {
             .find(|e| e.surface == *layer && e.mapped)
         {
             e.mapped = false;
-            if e.panel {
+            if e.low {
+                let r = e.motion.target();
+                e.motion.aim(Rect { y: bottom, ..r });
+            } else if e.panel {
                 let r = e.motion.target();
                 e.motion.aim(Rect { h: 0.0, ..r });
             } else {
@@ -265,10 +281,9 @@ impl Knead {
 
     /// Bars leave when a window fills the screen, unless a panel is open.
     pub fn aim_bars(&mut self) {
-        let open =
-            self.layers.entries.iter().any(|e| {
-                e.panel && !e.toast && e.mapped && e.motion.target().w < self.screen_size().w
-            });
+        let open = self.layers.entries.iter().any(|e| {
+            e.panel && !e.toast && !e.low && e.mapped && e.motion.target().w < self.screen_size().w
+        });
         let full = self
             .world
             .focused()
@@ -357,7 +372,9 @@ impl Knead {
                 let mut r = e.motion.now();
                 if *level == Layer::Top {
                     let away = self.layers.away();
-                    if e.toast {
+                    if e.low {
+                        // Above everything, wherever the bar is.
+                    } else if e.toast {
                         r.y *= 1.0 - away;
                     } else if e.anchor.contains(Anchor::BOTTOM) && !e.anchor.contains(Anchor::TOP) {
                         r.y += (screen.h - r.y) * away;
@@ -378,6 +395,10 @@ impl Knead {
                     frame_scale: 1.0,
                     blur: false,
                 }));
+                if e.low {
+                    // Reaches past the screen, so only its top is rounded.
+                    r.h += 40.0;
+                }
                 if e.panel {
                     items.push(Item::Panel(Panel {
                         key: ("layer", e.key),
@@ -386,7 +407,7 @@ impl Knead {
                         colour: self.world.look.panel,
                         alpha: 1.0,
                         border: None,
-                        join: Some(Join {
+                        join: (!e.low).then_some(Join {
                             left: r.x < 1.0,
                             right: r.x + r.w > screen.w - 1.0,
                         }),

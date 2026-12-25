@@ -180,7 +180,7 @@ fn rank(text: &str, query: &str) -> Option<u32> {
     (query.len() > 1 && initials.starts_with(query)).then_some(4)
 }
 
-const COMMANDS: [(&str, &str, &str, &str); 12] = [
+const COMMANDS: [(&str, &str, &str, &str); 13] = [
     (
         "Lock screen",
         "breadlock",
@@ -201,6 +201,7 @@ const COMMANDS: [(&str, &str, &str, &str); 12] = [
         "panel",
         "knead:stack",
     ),
+    ("Scenes", "Knead", "panel", "open:scenes"),
     ("New note", "breadpad", "note", "open:pad"),
     ("Clipboard history", "breadclip", "note", "open:clip"),
     ("Mute or unmute sound", "Sound", "mute", "mute"),
@@ -216,7 +217,12 @@ const COMMANDS: [(&str, &str, &str, &str); 12] = [
 ];
 
 /// Everything but files, which take longer and arrive later.
-pub fn search(query: &str, apps: &[App], state: &Value) -> Vec<(String, Vec<Hit>)> {
+pub fn search(
+    query: &str,
+    apps: &[App],
+    scenes: &[String],
+    state: &Value,
+) -> Vec<(String, Vec<Hit>)> {
     let raw = query.trim();
     let only_commands = raw.starts_with('>');
     let q = raw.trim_start_matches('>').trim().to_lowercase();
@@ -304,6 +310,19 @@ pub fn search(query: &str, apps: &[App], state: &Value) -> Vec<(String, Vec<Hit>
         }
         open.truncate(4);
         groups.push(("Open windows".into(), open));
+
+        let everyone = rank("scenes", &q).is_some();
+        let named = scenes
+            .iter()
+            .filter(|name| everyone || rank(name, &q).is_some());
+        let named = named.take(4).map(|name| Hit {
+            act: format!("scene:{name}"),
+            icon: "panel".into(),
+            title: name.clone(),
+            end: "Open".into(),
+            ..Hit::default()
+        });
+        groups.push(("Scenes".into(), named.collect()));
     }
     if only_commands || q.len() > 1 {
         let hits = COMMANDS
@@ -534,11 +553,14 @@ mod tests {
         let apps = [app("Text Editor", 39), app("Zen Browser", 7), app("Zed", 2)];
         let state = json!({ "workspaces": [{ "number": 2, "windows": [{ "id": 4 }] }],
             "windows": { "4": { "app": "kitty", "title": "zebra" } } });
-        let groups = search("ze", &apps, &state);
+        let groups = search("ze", &apps, &["Desk".into()], &state);
         assert_eq!(groups[0].0, "Apps");
         assert_eq!(groups[0].1[0].title, "Zen Browser");
         assert_eq!(groups[1].1[0].act, "show:4");
-        assert_eq!(search(">lock", &apps, &state)[0].1[0].title, "Lock screen");
-        assert!(search("qqqq", &apps, &state).is_empty());
+        assert_eq!(
+            search(">lock", &apps, &["Desk".into()], &state)[0].1[0].title,
+            "Lock screen"
+        );
+        assert!(search("qqqq", &apps, &["Desk".into()], &state).is_empty());
     }
 }

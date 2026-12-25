@@ -7,6 +7,7 @@ mod ipc;
 mod layers;
 mod lock;
 mod scene;
+mod scenes;
 mod scripts;
 mod state;
 
