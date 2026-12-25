@@ -12,4 +12,4 @@ mod timer;
 
 pub use blur::Blur;
 pub use nested::Nested;
-pub use scene::{Align, Border, Effects, Item, Label, Panel, Shadow, Window};
+pub use scene::{Align, Border, Effects, Item, Join, Label, Panel, Shadow, Window};

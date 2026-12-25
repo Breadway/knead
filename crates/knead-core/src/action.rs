@@ -103,6 +103,10 @@ pub enum Action {
     Show {
         window: WindowId,
     },
+    /// Open a part of the panel, such as `find` or `control`.
+    Panel {
+        open: String,
+    },
     /// Mouse only: move the window under the pointer.
     Drag,
     /// Mouse only: resize the window under the pointer.

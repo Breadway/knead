@@ -10,7 +10,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow};
-use knead_ipc::{MAX_LINE, Reply, Request};
+use knead_ipc::{Event, MAX_LINE, Reply, Request};
 use serde_json::{Value, json};
 use smithay::{
     reexports::calloop::{Interest, LoopHandle, Mode, PostAction, generic::Generic},
@@ -94,6 +94,16 @@ fn serve(stream: &mut &UnixStream, pending: &mut Vec<u8>, state: &mut Knead) -> 
     while let Some(end) = pending.iter().position(|b| *b == b'\n') {
         let line: Vec<u8> = pending.drain(..=end).collect();
         let reply = match serde_json::from_slice::<Request>(&line) {
+            Ok(Request::Subscribe) => {
+                let reply = Reply::done(Some(state.describe()));
+                if send(stream, &reply).is_err() {
+                    return PostAction::Remove;
+                }
+                if let Ok(copy) = stream.try_clone() {
+                    state.subscribers.push(copy);
+                }
+                continue;
+            }
             Ok(request) => state.answer(request),
             Err(error) => Reply::failed(format!("not understood: {error}")),
         };
@@ -109,7 +119,7 @@ fn serve(stream: &mut &UnixStream, pending: &mut Vec<u8>, state: &mut Knead) -> 
 }
 
 /// A client too slow to read its replies is dropped, never waited for.
-fn send(stream: &mut &UnixStream, reply: &Reply) -> std::io::Result<()> {
+fn send(stream: &mut &UnixStream, reply: &impl serde::Serialize) -> std::io::Result<()> {
     let mut line = serde_json::to_vec(reply)?;
     line.push(b'\n');
     stream.write_all(&line)
@@ -124,6 +134,17 @@ impl Knead {
                 Ok(()) => Reply::done(None),
                 Err(why) => Reply::failed(why),
             },
+            Request::Subscribe => Reply::done(None),
+            Request::Settings => Reply::done(Some(self.world.look.all())),
+            Request::Set { values } => match self.set_look(&values) {
+                Ok(()) => Reply::done(None),
+                Err(why) => Reply::failed(why),
+            },
+            Request::ShelfSpot { x, y } => {
+                self.world.set_shelf_spot(knead_core::Point { x, y });
+                self.changed();
+                Reply::done(None)
+            }
             Request::Do(action) => match self.act(&action) {
                 Ok(()) => Reply::done(None),
                 Err(why) => Reply::failed(why),
@@ -131,7 +152,34 @@ impl Knead {
         }
     }
 
-    fn describe(&self) -> Value {
+    /// Tell every subscriber. One that is too slow to keep up is dropped.
+    pub fn broadcast(&mut self, event: &str, data: &Value) {
+        let event = Event {
+            event: event.to_owned(),
+            data: data.clone(),
+        };
+        self.subscribers.retain(|stream| {
+            let kept = send(&mut &*stream, &event).is_ok();
+            if !kept {
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+            kept
+        });
+    }
+
+    /// Tell subscribers about the layout, if it is not what they last heard.
+    pub fn tell_subscribers(&mut self) {
+        if self.subscribers.is_empty() {
+            return;
+        }
+        let now = self.describe();
+        if now != self.last_told {
+            self.broadcast("state", &now);
+            self.last_told = now;
+        }
+    }
+
+    pub fn describe(&self) -> Value {
         let titles: serde_json::Map<String, Value> = self
             .windows
             .iter()

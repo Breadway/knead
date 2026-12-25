@@ -52,6 +52,15 @@ pub struct Panel {
     pub alpha: f32,
     /// Drawn around the outside.
     pub border: Option<Border>,
+    /// Flows into whatever is above it, with curves on both sides.
+    pub join: Option<Join>,
+}
+
+/// Which screen edges a joined shape touches. It flows into those as well.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Join {
+    pub left: bool,
+    pub right: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,6 +105,8 @@ pub struct Window {
     pub lifted: bool,
     /// Scales the corners, border and shadow.
     pub frame_scale: f64,
+    /// Blur what is behind its see-through parts.
+    pub blur: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -121,6 +132,9 @@ pub struct Effects {
     pub shadow: Option<Shadow>,
     pub blur: Option<Blur>,
 }
+
+/// Size of the curves where a joined shape meets its neighbours.
+const CURVE: f64 = 16.0;
 
 type Surface = WaylandSurfaceRenderElement<GlesRenderer>;
 type Fitted = CropRenderElement<RescaleRenderElement<Surface>>;
@@ -153,6 +167,9 @@ struct Snapshot {
     transform: Transform,
     /// As fractions of the window: x, y, width and height.
     place: [f64; 4],
+    /// The same in pixels, before it was cut to fit.
+    full: Rectangle<i32, Physical>,
+    full_src: Rectangle<f64, Buffer>,
 }
 
 struct PanelState {
@@ -259,37 +276,35 @@ impl SceneBuilder {
                 rows,
             };
 
-            let before = match &item.surface {
-                Some(surface) => {
-                    if item.frame_scale == 1.0 {
-                        popups(renderer, item, surface, area, scale, &mut out);
+            let before =
+                match &item.surface {
+                    Some(surface) => {
+                        if item.frame_scale == 1.0 {
+                            popups(renderer, item, surface, area, scale, &mut out);
+                        }
+                        let before = out.len();
+                        let program = &self.shaders.rounded;
+                        state.last = contents(
+                            renderer,
+                            item,
+                            surface,
+                            shape,
+                            scale,
+                            program,
+                            std::mem::take(&mut state.last),
+                            &mut out,
+                        );
+                        before
                     }
-                    let before = out.len();
-                    let program = &self.shaders.rounded;
-                    state.last = contents(
-                        renderer,
-                        item,
-                        surface,
-                        shape,
-                        scale,
-                        program,
-                        std::mem::take(&mut state.last),
-                        &mut out,
-                    );
-                    before
-                }
-                None => {
-                    let before = out.len();
-                    let program = &self.shaders.rounded;
-                    out.extend(
-                        state
-                            .last
-                            .iter()
-                            .map(|shot| shot.draw(shape, item.alpha, program)),
-                    );
-                    before
-                }
-            };
+                    None => {
+                        let before = out.len();
+                        let program = &self.shaders.rounded;
+                        out.extend(state.last.iter().filter_map(|shot| {
+                            shot.draw(shape, item.alpha, item.stretch, program)
+                        }));
+                        before
+                    }
+                };
             let see_through = !Rectangle::subtract_rects_many(
                 [area],
                 out[before..].iter().flat_map(|piece| {
@@ -359,7 +374,9 @@ impl SceneBuilder {
             let behind = areas[index + 1..].iter().any(|other| other.overlaps(area));
             let visible = area.intersection(screen).filter(|v| !v.is_empty());
             match (self.effects.blur, visible) {
-                (Some(blur), Some(visible)) if see_through && behind && !self.blur_failed => {
+                (Some(blur), Some(visible))
+                    if item.blur && see_through && behind && !self.blur_failed =>
+                {
                     match backdrop(renderer, &mut self.pipeline, state, visible, blur) {
                         Ok((pipeline, texture)) => {
                             out.push(Drawable::Backdrop(Backdrop {
@@ -446,6 +463,24 @@ impl SceneBuilder {
         }
         let mut uniforms = shape.uniforms();
         uniforms.push(Uniform::new("colour", panel.colour));
+        if let Some(join) = panel.join {
+            let curve = ((CURVE * scale).round() as i32).min(area.size.h);
+            uniforms.push(Uniform::new("curve", curve as f32));
+            uniforms.push(Uniform::new("left", f32::from(u8::from(join.left))));
+            uniforms.push(Uniform::new("right", f32::from(u8::from(join.right))));
+            out.push(Drawable::Ring(Ring {
+                program: self.shaders.joined.clone(),
+                id: fill.clone(),
+                commit: state.commit,
+                area: Rectangle::new(
+                    (area.loc.x - curve, area.loc.y).into(),
+                    (area.size.w + 2 * curve, area.size.h + curve).into(),
+                ),
+                alpha: panel.alpha,
+                uniforms,
+            }));
+            return;
+        }
         out.push(Drawable::Ring(Ring {
             program: self.shaders.fill.clone(),
             id: fill.clone(),
@@ -581,6 +616,8 @@ fn contents(
             WaylandSurfaceTexture::Texture(texture) => Some(texture.clone()),
             WaylandSurfaceTexture::SolidColor(_) => None,
         };
+        let (mut full, full_src) = (surface.geometry(output_scale), surface.src());
+        full.loc -= area.loc;
         let fitted = RescaleRenderElement::from_element(surface, area.loc, fit);
         let inner = CropRenderElement::from_element(fitted, output_scale, area)?;
         if let Some(texture) = texture {
@@ -597,6 +634,8 @@ fn contents(
                     f64::from(at.size.w) / w,
                     f64::from(at.size.h) / h,
                 ],
+                full,
+                full_src,
             });
         }
         Some(Drawable::Window(Content {
@@ -608,7 +647,16 @@ fn contents(
 }
 
 impl Snapshot {
-    fn draw(&self, shape: Shape, alpha: f32, program: &GlesTexProgram) -> Drawable {
+    fn draw(
+        &self,
+        shape: Shape,
+        alpha: f32,
+        stretch: bool,
+        program: &GlesTexProgram,
+    ) -> Option<Drawable> {
+        if !stretch && self.transform == Transform::Normal {
+            return self.cut(shape, alpha);
+        }
         let [x, y, w, h] = self.place;
         let area = shape.rect;
         let along =
@@ -621,7 +669,7 @@ impl Snapshot {
             (along(area.loc.x, x + w, area.size.w) - left).max(1),
             (along(area.loc.y, y + h, area.size.h) - top).max(1),
         );
-        Drawable::Picture(Picture {
+        Some(Drawable::Picture(Picture {
             id: self.id.clone(),
             commit: CommitCounter::default(),
             texture: self.texture.clone(),
@@ -630,7 +678,34 @@ impl Snapshot {
             transform: self.transform,
             alpha,
             rounded: Some((program.clone(), shape)),
-        })
+        }))
+    }
+
+    /// At its own size, cut off where the shape ends.
+    fn cut(&self, shape: Shape, alpha: f32) -> Option<Drawable> {
+        let mut full = self.full;
+        full.loc += shape.rect.loc;
+        let area = full.intersection(shape.rect).filter(|a| !a.is_empty())?;
+        let kx = self.full_src.size.w / f64::from(full.size.w);
+        let ky = self.full_src.size.h / f64::from(full.size.h);
+        let src = Rectangle::new(
+            (
+                self.full_src.loc.x + f64::from(area.loc.x - full.loc.x) * kx,
+                self.full_src.loc.y + f64::from(area.loc.y - full.loc.y) * ky,
+            )
+                .into(),
+            (f64::from(area.size.w) * kx, f64::from(area.size.h) * ky).into(),
+        );
+        Some(Drawable::Picture(Picture {
+            id: self.id.clone(),
+            commit: CommitCounter::default(),
+            texture: self.texture.clone(),
+            src,
+            area,
+            transform: self.transform,
+            alpha,
+            rounded: None,
+        }))
     }
 }
 

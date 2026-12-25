@@ -253,6 +253,27 @@ impl Look {
         Ok(true)
     }
 
+    /// Every setting, by the name `set` takes.
+    pub fn all(&self) -> Value {
+        serde_json::json!({
+            "gaps_in": self.gap_in,
+            "gaps_out": self.gap_out,
+            "border_size": self.border,
+            "active_border": rgba(self.active_border),
+            "inactive_border": rgba(self.inactive_border),
+            "panel_colour": rgba(self.panel),
+            "text_colour": rgba(self.text),
+            "rounding": self.rounding,
+            "shadow_enabled": self.shadow_enabled,
+            "shadow_range": self.shadow.range,
+            "shadow_render_power": self.shadow.power,
+            "blur_enabled": self.blur_enabled,
+            "blur_size": self.blur.size,
+            "blur_passes": self.blur.passes,
+            "spring": self.spring,
+        })
+    }
+
     /// Dark or light, whichever can be read on top of the accent colour.
     pub fn on_accent(&self) -> [f32; 4] {
         let [r, g, b, _] = self.active_border;
@@ -296,6 +317,19 @@ pub fn parse_look(text: &str) -> anyhow::Result<(Look, Vec<String>)> {
         .filter_map(|(key, value)| look.set(key, value).err())
         .collect();
     Ok((look, skipped))
+}
+
+/// The reverse of `parse_rgba`.
+fn rgba([r, g, b, a]: [f32; 4]) -> String {
+    let byte = |c: f32| (c * 255.0).round().clamp(0.0, 255.0) as u8;
+    let full = |c: f32| byte(if a > 0.0 { c / a } else { 0.0 });
+    format!(
+        "rgba({:02x}{:02x}{:02x}{:02x})",
+        full(r),
+        full(g),
+        full(b),
+        byte(a)
+    )
 }
 
 /// Hyprland's `rgba(rrggbbaa)`, as premultiplied floats.
@@ -373,6 +407,19 @@ mod tests {
     #[test]
     fn built_in_binds_are_valid() {
         assert_eq!(knead_binds().len(), 5);
+    }
+
+    #[test]
+    fn settings_read_back_as_they_were_set() {
+        let mut look = Look::default();
+        look.set("active_border", &"rgba(88c0d080)".into()).unwrap();
+        let all = look.all();
+        assert_eq!(all["active_border"], "rgba(88c0d080)");
+        let mut copy = Look::default();
+        for (key, value) in all.as_object().unwrap() {
+            assert_eq!(copy.set(key, value), Ok(true), "{key}");
+        }
+        assert_eq!(copy.all(), all);
     }
 
     #[test]

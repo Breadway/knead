@@ -105,6 +105,9 @@ impl CompositorHandler for Knead {
             }
             return;
         }
+        if self.commit_layer(&root) {
+            return;
+        }
         let waiting = self
             .waiting
             .iter()
@@ -209,6 +212,7 @@ impl XdgShellHandler for Knead {
 
     fn title_changed(&mut self, surface: ToplevelSurface) {
         let shown = self.id_of(surface.wl_surface()).is_some_and(|id| {
+            self.scripts.dirty = true;
             self.world.zoomed()
                 || self
                     .world
@@ -329,12 +333,15 @@ impl Knead {
         }
     }
 
-    fn keep_on_screen(&self, popup: &PopupSurface) {
+    pub fn keep_on_screen(&self, popup: &PopupSurface) {
         let kind = PopupKind::Xdg(popup.clone());
-        let Some(rect) = find_popup_root_surface(&kind)
-            .ok()
-            .and_then(|root| self.id_of(&root))
-            .and_then(|id| self.world.target(id))
+        let Ok(root) = find_popup_root_surface(&kind) else {
+            return;
+        };
+        let window = self.id_of(&root).and_then(|id| self.world.target(id));
+        let Some(origin) = self
+            .layer_origin(&root)
+            .or_else(|| window.map(|r| (r.x.round() as i32, r.y.round() as i32).into()))
         else {
             return;
         };
@@ -344,7 +351,7 @@ impl Knead {
         let size = mode.size.to_f64().to_logical(self.scale()).to_i32_round();
         let mut screen = Rectangle::from_size(size);
         screen.loc -= get_popup_toplevel_coords(&kind);
-        screen.loc -= (rect.x.round() as i32, rect.y.round() as i32).into();
+        screen.loc -= origin;
         popup.with_pending_state(|state| {
             state.geometry = state.positioner.get_unconstrained_geometry(screen);
         });

@@ -23,7 +23,12 @@ Apps started inside can talk to the control socket:
 ```sh
 knead msg '{"request":"state"}'
 knead msg '{"request":"do","action":"focus","workspace":2}'
+knead msg '{"request":"set","values":{"gaps_out":20}}'
 ```
+
+`subscribe` keeps the connection open and sends the state, settings and events as
+they change. A subscriber that stops reading is dropped, so it can never hold
+Knead up. `set` lasts until the config is next loaded.
 
 ## Windows
 

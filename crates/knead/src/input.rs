@@ -80,6 +80,7 @@ fn mods(m: &ModifiersState) -> Mods {
 fn surface_of(hit: Option<Hit>) -> Option<(WlSurface, Point<f64, Logical>)> {
     match hit? {
         Hit::Window(_, surface) => surface,
+        Hit::Layer(surface, at) => Some((surface, at)),
         _ => None,
     }
 }
@@ -418,6 +419,10 @@ impl Knead {
                 *t == Trigger::Button(button)
             });
             let hit = self.under(self.pointer_at);
+            self.click_layer(match &hit {
+                Some(Hit::Layer(surface, _)) => Some(surface),
+                _ => None,
+            });
             let id = match &hit {
                 Some(Hit::Window(id, _) | Hit::Picture(id) | Hit::Tab(id)) => Some(*id),
                 _ => None,

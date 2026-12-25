@@ -177,11 +177,25 @@ impl Knead {
         self.run_effects();
     }
 
+    /// Change settings by name, or none of them if one is wrong.
+    pub fn set_look(&mut self, values: &serde_json::Map<String, Value>) -> Result<(), String> {
+        let mut look = self.world.look.clone();
+        for (key, value) in values {
+            if !look.set(key, value)? {
+                return Err(format!("there is no setting called \"{key}\""));
+            }
+        }
+        self.use_look(look);
+        Ok(())
+    }
+
     fn use_look(&mut self, look: Look) {
         if self.world.look != look {
             self.world.set_look(look);
             self.apply_effects();
             self.changed();
+            let all = self.world.look.all();
+            self.broadcast("settings", &all);
         }
     }
 
@@ -261,7 +275,8 @@ impl Knead {
         self.run_effects();
     }
 
-    fn fire(&self, event: &str, data: &Value) {
+    fn fire(&mut self, event: &str, data: &Value) {
+        self.broadcast(event, data);
         if let Some(runtime) = &self.scripts.runtime
             && runtime.listens(event)
         {
@@ -293,13 +308,9 @@ impl Knead {
     fn run_effect(&mut self, effect: Effect) {
         match effect {
             Effect::Set(values) => {
-                let mut look = self.world.look.clone();
-                for (key, value) in &values {
-                    if let Err(why) = look.set(key, value) {
-                        warn!("script: {why}");
-                    }
+                if let Err(why) = self.set_look(&values) {
+                    warn!("script: {why}");
                 }
-                self.use_look(look);
             }
             Effect::Bind(mut bind) => {
                 bind.mods = bind.mods.super_to_alt();
@@ -364,6 +375,7 @@ impl Knead {
         if !std::mem::take(&mut self.scripts.dirty) {
             return;
         }
+        self.tell_subscribers();
         let mut now = Seen::default();
         for space in self.world.state() {
             if space.active {
@@ -380,7 +392,7 @@ impl Knead {
             return;
         }
         let before = std::mem::replace(&mut self.scripts.seen, now.clone());
-        if self.scripts.runtime.is_none() {
+        if self.scripts.runtime.is_none() && self.subscribers.is_empty() {
             return;
         }
         for (id, workspace) in &now.windows {

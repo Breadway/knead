@@ -8,6 +8,7 @@ use crate::{
     action::{Action, Direction, WorkspaceRef},
     config::Look,
     geom::{Point, Rect},
+    motion::Motion,
     spring::Spring,
     tree::{Node, Side},
 };
@@ -19,7 +20,6 @@ type WorkspaceId = u64;
 
 /// Space between workspaces while they slide past.
 const WORKSPACE_GAP: f64 = 60.0;
-const PIXEL: f64 = 0.2;
 const FRACTION: f64 = 0.0005;
 /// Height of a row of tabs, and the space it takes above a stack.
 const TAB: f64 = 32.0;
@@ -56,67 +56,6 @@ impl Workspace {
 
     fn is_empty(&self) -> bool {
         self.history.is_empty()
-    }
-}
-
-#[derive(Debug, Clone)]
-struct Motion {
-    x: Spring,
-    y: Spring,
-    w: Spring,
-    h: Spring,
-}
-
-impl Motion {
-    fn at(r: Rect) -> Self {
-        Self {
-            x: Spring::at(r.x, PIXEL),
-            y: Spring::at(r.y, PIXEL),
-            w: Spring::at(r.w, PIXEL),
-            h: Spring::at(r.h, PIXEL),
-        }
-    }
-
-    fn all(&mut self) -> [&mut Spring; 4] {
-        [&mut self.x, &mut self.y, &mut self.w, &mut self.h]
-    }
-
-    fn now(&self) -> Rect {
-        Rect::new(
-            self.x.value,
-            self.y.value,
-            self.w.value.max(1.0),
-            self.h.value.max(1.0),
-        )
-    }
-
-    fn target(&self) -> Rect {
-        Rect::new(self.x.target, self.y.target, self.w.target, self.h.target)
-    }
-
-    fn aim(&mut self, r: Rect) {
-        self.x.target = r.x;
-        self.y.target = r.y;
-        self.w.target = r.w;
-        self.h.target = r.h;
-    }
-
-    /// Carry position and speed over to another coordinate space.
-    fn map(&mut self, scale: f64, x: f64, y: f64) {
-        for (spring, offset) in [
-            (&mut self.x, x),
-            (&mut self.y, y),
-            (&mut self.w, 0.0),
-            (&mut self.h, 0.0),
-        ] {
-            spring.value = spring.value * scale + offset;
-            spring.target = spring.target * scale + offset;
-            spring.velocity *= scale;
-        }
-    }
-
-    fn moving(&self) -> bool {
-        !(self.x.settled() && self.y.settled() && self.w.settled() && self.h.settled())
     }
 }
 
@@ -1378,7 +1317,11 @@ impl World {
             }
             Action::Layout { layout } => return Err(format!("unknown layout \"{layout}\"")),
             Action::Drag | Action::Resize => return Err("that only works with the mouse".into()),
-            Action::Exec { .. } | Action::Close | Action::Exit | Action::Call(_) => {
+            Action::Exec { .. }
+            | Action::Close
+            | Action::Exit
+            | Action::Panel { .. }
+            | Action::Call(_) => {
                 return Err("not a layout action".into());
             }
         }
