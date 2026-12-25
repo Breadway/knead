@@ -26,6 +26,8 @@ use smithay::{
 use crate::state::{Hit, Knead};
 
 const PANEL: &str = "bread-shell";
+/// A notification. It stays when the bar leaves, and moves up in its place.
+const TOAST: &str = "bread-shell-toast";
 const PANEL_RADIUS: f64 = 20.0;
 /// Render keys for layers start here, well clear of window ids.
 const FIRST_KEY: u64 = 1 << 40;
@@ -35,6 +37,7 @@ struct Entry {
     key: u64,
     layer: Layer,
     panel: bool,
+    toast: bool,
     anchor: Anchor,
     motion: Motion,
     alpha: Spring,
@@ -203,6 +206,7 @@ impl Knead {
             key: FIRST_KEY + self.layers.next,
             layer: state.layer,
             panel,
+            toast: layer.namespace() == TOAST,
             anchor: state.anchor,
             motion,
             alpha,
@@ -261,11 +265,10 @@ impl Knead {
 
     /// Bars leave when a window fills the screen, unless a panel is open.
     pub fn aim_bars(&mut self) {
-        let open = self
-            .layers
-            .entries
-            .iter()
-            .any(|e| e.panel && e.mapped && e.motion.target().w < self.screen_size().w);
+        let open =
+            self.layers.entries.iter().any(|e| {
+                e.panel && !e.toast && e.mapped && e.motion.target().w < self.screen_size().w
+            });
         let full = self
             .world
             .focused()
@@ -315,11 +318,14 @@ impl Knead {
     pub fn layer_under(&self, at: Point<f64, Logical>, levels: &[Layer]) -> Option<Hit> {
         for level in levels {
             for e in self.layers.entries.iter().rev() {
-                let hidden = *level == Layer::Top && self.layers.away() > 0.5;
-                if e.layer != *level || !e.mapped || hidden {
+                let away = *level == Layer::Top && self.layers.away() > 0.5;
+                if e.layer != *level || !e.mapped || (away && !e.toast) {
                     continue;
                 }
-                let r = e.motion.target();
+                let mut r = e.motion.target();
+                if away {
+                    r.y = 0.0;
+                }
                 let origin = Point::from((r.x, r.y));
                 if let Some((surface, offset)) =
                     e.surface.surface_under(at - origin, WindowSurfaceType::ALL)
@@ -351,7 +357,9 @@ impl Knead {
                 let mut r = e.motion.now();
                 if *level == Layer::Top {
                     let away = self.layers.away();
-                    if e.anchor.contains(Anchor::BOTTOM) && !e.anchor.contains(Anchor::TOP) {
+                    if e.toast {
+                        r.y *= 1.0 - away;
+                    } else if e.anchor.contains(Anchor::BOTTOM) && !e.anchor.contains(Anchor::TOP) {
                         r.y += (screen.h - r.y) * away;
                     } else {
                         // Far enough to take the curves below a bar with it.

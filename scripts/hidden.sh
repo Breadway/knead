@@ -22,7 +22,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
-unset WAYLAND_DISPLAY DISPLAY SWAYSOCK DBUS_SESSION_BUS_ADDRESS
+unset WAYLAND_DISPLAY DISPLAY SWAYSOCK
+# Kept only when it is a private one made for a test.
+[ -n "${KNEAD_SHELL:-}" ] || unset DBUS_SESSION_BUS_ADDRESS
 unset HYPRLAND_INSTANCE_SIGNATURE HYPRLAND_CMD KITTY_LISTEN_ON KITTY_PID KITTY_WINDOW_ID
 
 wait_for() {
@@ -47,6 +49,8 @@ XDG_RUNTIME_DIR=$run/o WLR_BACKENDS=headless WLR_RENDERER=gles2 \
 pids+=($!)
 wait_for "$run/o/wayland-1"
 
+# No bar unless a test asks, so that window positions stay simple.
+export KNEAD_SHELL=${KNEAD_SHELL:-}
 export KNEAD_LOGFILE=${KNEAD_LOGFILE:-$run/knead.log}
 # A copy, so that tests can change it.
 mkdir "$run/config" "$run/lua"

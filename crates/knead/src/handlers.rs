@@ -43,9 +43,11 @@ use smithay::{
             data_device::{
                 DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler, set_data_device_focus,
             },
+            ext_data_control,
             primary_selection::{
                 PrimarySelectionHandler, PrimarySelectionState, set_primary_focus,
             },
+            wlr_data_control,
         },
         shell::xdg::{
             PopupSurface, PositionerState, SurfaceCachedState, ToplevelSurface, XdgShellHandler,
@@ -437,6 +439,18 @@ impl DataDeviceHandler for Knead {
 impl PrimarySelectionHandler for Knead {
     fn primary_selection_state(&mut self) -> &mut PrimarySelectionState {
         &mut self.primary
+    }
+}
+
+impl ext_data_control::DataControlHandler for Knead {
+    fn data_control_state(&mut self) -> &mut ext_data_control::DataControlState {
+        &mut self.ext_control
+    }
+}
+
+impl wlr_data_control::DataControlHandler for Knead {
+    fn data_control_state(&mut self) -> &mut wlr_data_control::DataControlState {
+        &mut self.wlr_control
     }
 }
 

@@ -1,0 +1,301 @@
+//! breadclip's history and breadpad's notes, in the files those apps use.
+
+use std::{fs, io::Write, path::PathBuf, process::Command, time::Duration};
+
+use anyhow::{Context, Result};
+use chrono::{DateTime, Datelike, Days, Local, NaiveTime, TimeDelta, TimeZone, Utc};
+use rusqlite::{Connection, OpenFlags, params};
+use serde_json::json;
+
+use crate::find::home;
+
+fn data(app: &str) -> PathBuf {
+    std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home().join(".local/share"))
+        .join(app)
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Clip {
+    pub id: i64,
+    pub text: String,
+    pub image: Option<PathBuf>,
+    pub kind: String,
+    pub age: i64,
+    pub pinned: bool,
+}
+
+/// Never creates the file: that is breadclip's job.
+fn history() -> Result<Connection> {
+    let db = Connection::open_with_flags(
+        data("breadclip").join("history.db"),
+        OpenFlags::SQLITE_OPEN_READ_WRITE,
+    )?;
+    db.busy_timeout(Duration::from_secs(2))?;
+    Ok(db)
+}
+
+pub fn clips() -> Vec<Clip> {
+    let read = || -> Result<Vec<Clip>> {
+        let db = history()?;
+        let mut rows = db.prepare(
+            "SELECT id, timestamp, mime_type, content, image_path, pinned FROM history
+             WHERE is_primary = 0 ORDER BY pinned DESC, timestamp DESC, id DESC LIMIT 200",
+        )?;
+        let now = Utc::now().timestamp();
+        let clips = rows.query_map([], |row| {
+            Ok(Clip {
+                id: row.get(0)?,
+                age: now - row.get::<_, i64>(1)?,
+                kind: row.get(2)?,
+                text: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                image: row.get::<_, Option<String>>(4)?.map(PathBuf::from),
+                pinned: row.get(5)?,
+            })
+        })?;
+        Ok(clips.collect::<rusqlite::Result<_>>()?)
+    };
+    read().unwrap_or_else(|error| {
+        tracing::debug!("no clipboard history: {error}");
+        Vec::new()
+    })
+}
+
+pub fn pin(id: i64, pinned: bool) -> Result<()> {
+    history()?.execute(
+        "UPDATE history SET pinned = ?1 WHERE id = ?2",
+        params![pinned, id],
+    )?;
+    Ok(())
+}
+
+pub fn forget(clip: &Clip) -> Result<()> {
+    history()?.execute("DELETE FROM history WHERE id = ?1", [clip.id])?;
+    if let Some(image) = &clip.image {
+        let _ = fs::remove_file(image);
+    }
+    Ok(())
+}
+
+pub fn age(seconds: i64) -> String {
+    match seconds {
+        ..60 => "Just now".into(),
+        60..3600 => format!("{} min ago", seconds / 60),
+        3600..86400 => format!("{} h ago", seconds / 3600),
+        _ => format!("{} d ago", seconds / 86400),
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Note {
+    pub kind: &'static str,
+    pub body: String,
+    pub time: Option<DateTime<Local>>,
+}
+
+const TASKS: [&str; 13] = [
+    "buy", "fix", "call", "email", "finish", "write", "clean", "book", "send", "test", "update",
+    "pack", "make",
+];
+
+fn clock(word: &str) -> Option<NaiveTime> {
+    let word = word.to_lowercase();
+    let (digits, half) = if let Some(d) = word.strip_suffix("pm") {
+        (d, Some(12))
+    } else if let Some(d) = word.strip_suffix("am") {
+        (d, Some(0))
+    } else {
+        (word.as_str(), None)
+    };
+    let (hour, minute) = digits.split_once(':').unwrap_or((digits, "0"));
+    let (mut hour, minute): (u32, u32) = (hour.parse().ok()?, minute.parse().ok()?);
+    if let Some(add) = half {
+        if !(1..=12).contains(&hour) {
+            return None;
+        }
+        hour = hour % 12 + add;
+    }
+    NaiveTime::from_hms_opt(hour, minute, 0)
+}
+
+/// Works out what kind of note this is, and when it is for.
+pub fn read_note(text: &str, now: DateTime<Local>) -> Note {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let low: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
+    let mut used = vec![false; words.len()];
+    let (mut day, mut at, mut time) = (None, None, None);
+    let mut i = 0;
+    while i < words.len() {
+        let next = low.get(i + 1).map(String::as_str).unwrap_or("");
+        let after = low.get(i + 2).map(String::as_str).unwrap_or("");
+        let mut take = 0;
+        match low[i].as_str() {
+            "in" => {
+                let each = match after.trim_end_matches('s') {
+                    "second" | "sec" => 1,
+                    "minute" | "min" => 60,
+                    "hour" => 3600,
+                    "day" => 86400,
+                    "week" => 604_800,
+                    _ => 0,
+                };
+                if let Some(n) = next
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|n| (1..=10_000).contains(n))
+                    && each > 0
+                {
+                    time = Some(now + TimeDelta::seconds(n * each));
+                    take = 3;
+                }
+            }
+            "at" => {
+                let spaced = format!("{next}{after}");
+                if matches!(after, "am" | "pm") && clock(&spaced).is_some() {
+                    at = clock(&spaced);
+                    take = 3;
+                } else if let Some(t) = clock(next) {
+                    at = Some(t);
+                    take = 2;
+                }
+            }
+            "today" => (day, take) = (Some(0), 1),
+            "tonight" => {
+                day = Some(0);
+                at = at.or(NaiveTime::from_hms_opt(20, 0, 0));
+                take = 1;
+            }
+            "tomorrow" => (day, take) = (Some(1), 1),
+            word => {
+                // Only a full name: "sun" and "sat" are ordinary words.
+                if word.ends_with("day")
+                    && let Ok(wanted) = word.parse::<chrono::Weekday>()
+                {
+                    let ahead =
+                        7 + wanted.num_days_from_monday() - now.weekday().num_days_from_monday();
+                    day = Some(u64::from((ahead - 1) % 7 + 1));
+                    take = 1;
+                    if i > 0 && matches!(low[i - 1].as_str(), "on" | "next") {
+                        used[i - 1] = true;
+                    }
+                }
+            }
+        }
+        for flag in used.iter_mut().skip(i).take(take) {
+            *flag = true;
+        }
+        i += take.max(1);
+    }
+    if time.is_none() && (day.is_some() || at.is_some()) {
+        let clock = at.unwrap_or(NaiveTime::from_hms_opt(7, 0, 0).expect("a real time"));
+        let date = now.date_naive() + Days::new(day.unwrap_or(0));
+        time = Local.from_local_datetime(&date.and_time(clock)).earliest();
+        // "At 7" in the evening means tomorrow.
+        if day.is_none() && time.is_some_and(|t| t <= now) {
+            time = time.map(|t| t + Days::new(1));
+        }
+    }
+    let kept = words.iter().zip(&used).filter(|(_, used)| !**used);
+    let rest: Vec<&str> = kept.map(|(w, _)| *w).collect();
+    let body = if rest.is_empty() {
+        text.trim().to_owned()
+    } else {
+        rest.join(" ")
+    };
+    let start = low.first().map(String::as_str).unwrap_or("");
+    let kind = if time.is_some() {
+        "reminder"
+    } else if text.trim_end().ends_with('?') {
+        "question"
+    } else if start == "idea:" || text.to_lowercase().starts_with("what if") {
+        "idea"
+    } else if TASKS.contains(&start) {
+        "todo"
+    } else {
+        "note"
+    };
+    Note { kind, body, time }
+}
+
+/// Adds a note, and a timer for it if it has a time.
+pub fn save(note: &Note) -> Result<()> {
+    let dir = data("breadpad");
+    fs::create_dir_all(&dir)?;
+    let nanos = Utc::now().timestamp_nanos_opt().unwrap_or(0);
+    let id = format!("{:06x}", (nanos >> 10) & 0xff_ffff);
+    let time = note.time.map(|t| t.with_timezone(&Utc));
+    let line = json!({
+        "id": id, "body": note.body, "type": note.kind, "time": time.map(|t| t.to_rfc3339()),
+        "rrule": null, "done": false, "workspace": null, "created": Utc::now().to_rfc3339(),
+        "snoozed_until": null, "completed": null, "tags": [], "caldav_uid": null,
+    });
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("notes.jsonl"))?;
+    // In one write, so that another writer cannot land in the middle.
+    file.write_all(format!("{line}\n").as_bytes())?;
+    if let Some(time) = note.time {
+        let status = Command::new("systemd-run")
+            .args(["--user", "--quiet", "--unit"])
+            .arg(format!("breadpad-reminder-{id}"))
+            .arg("--timer-property")
+            .arg(format!("OnCalendar={}", time.format("%Y-%m-%d %H:%M:%S")))
+            .args(["--timer-property", "Persistent=true"])
+            .args(["--timer-property", "AccuracySec=1s"])
+            .args(["--", "breadpad", "fire", &id])
+            .status()
+            .context("systemd-run")?;
+        anyhow::ensure!(status.success(), "the reminder could not be scheduled");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(text: &str) -> (String, &'static str, Option<String>) {
+        // A Saturday afternoon.
+        let now = Local.with_ymd_and_hms(2026, 12, 26, 15, 0, 0).unwrap();
+        let n = read_note(text, now);
+        let time = n.time.map(|t| t.format("%d %H:%M").to_string());
+        (n.body, n.kind, time)
+    }
+
+    #[test]
+    fn notes_understand_times() {
+        let check = |text, body: &str, kind, time: Option<&str>| {
+            assert_eq!(
+                at(text),
+                (body.into(), kind, time.map(Into::into)),
+                "{text}"
+            );
+        };
+        check(
+            "pack calculator at 7pm",
+            "pack calculator",
+            "reminder",
+            Some("26 19:00"),
+        );
+        check("call mum at 9 am", "call mum", "reminder", Some("27 09:00"));
+        check("tea in 5 minutes", "tea", "reminder", Some("26 15:05"));
+        check(
+            "dentist tomorrow at 14:30",
+            "dentist",
+            "reminder",
+            Some("27 14:30"),
+        );
+        check("bins on monday", "bins", "reminder", Some("28 07:00"));
+        check("film on saturday", "film", "reminder", Some("02 07:00"));
+        check("buy milk", "buy milk", "todo", None);
+        check("why is it slow?", "why is it slow?", "question", None);
+        check("meet at the park", "meet at the park", "note", None);
+        check("sit in 2 chairs", "sit in 2 chairs", "note", None);
+        check("sun hat", "sun hat", "note", None);
+        check("at 25:00", "at 25:00", "note", None);
+        check("tomorrow", "tomorrow", "reminder", Some("27 07:00"));
+    }
+}

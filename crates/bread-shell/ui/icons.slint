@@ -1,0 +1,138 @@
+// Drawn on a 24 by 24 grid with a line 2 wide.
+export global Icons {
+    public pure function named(name: string) -> string {
+        if (name == "arrow") {
+            return "M5 19L19 5M10 5h9v9";
+        }
+        if (name == "bell") {
+            return "M6 9a6 6 0 0 1 12 0c0 6 2 7 2 7H4s2-1 2-7M10 20a2 2 0 0 0 4 0";
+        }
+        if (name == "bolt") {
+            return "M13 2L4 14h7l-1 8 9-12h-7z";
+        }
+        if (name == "boot") {
+            return "M4 12a8 8 0 1 0 2.5-5.8L4 8.5M4 3.5v5h5";
+        }
+        if (name == "box") {
+            return "M4 6h16v12H4z";
+        }
+        if (name == "bt") {
+            return "M7 7l10 10-5 5V2l5 5L7 17";
+        }
+        if (name == "calc") {
+            return "M6 3h12v18H6zM9 7h6M9 12h.01M12 12h.01M15 12h.01M9 16h.01M12 16h.01M15 16h.01";
+        }
+        if (name == "cam") {
+            return "M3 8h4l2-3h6l2 3h4v11H3zM12 10a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7";
+        }
+        if (name == "check") {
+            return "M5 12.5l4.5 4.5L19 7.5";
+        }
+        if (name == "cloud") {
+            return "M7 18a4.5 4.5 0 0 1-.5-9A6 6 0 0 1 18 10a4 4 0 0 1-.5 8z";
+        }
+        if (name == "cpu") {
+            return "M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4";
+        }
+        if (name == "folder") {
+            return "M3 6h6l2 2.5h10V19H3z";
+        }
+        if (name == "gear") {
+            return "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1";
+        }
+        if (name == "globe") {
+            return "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18";
+        }
+        if (name == "hide") {
+            return "M4 7h16v10H4zM4 17L14 7M10 17L20 7";
+        }
+        if (name == "lock") {
+            return "M6 11h12v9H6zM8.5 11V7.5a3.5 3.5 0 0 1 7 0V11";
+        }
+        if (name == "mark") {
+            return "M4 21h16M8 16l7-10 4 3-7 9H8z";
+        }
+        if (name == "moon") {
+            return "M20 14A8.5 8.5 0 1 1 10 4a7 7 0 0 0 10 10";
+        }
+        if (name == "music") {
+            return "M9 18V5l11-2v13M6.5 15.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5M17.5 13.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5";
+        }
+        if (name == "mute") {
+            return "M4 9v6h4l5 4V5L8 9zM17 9.5l5 5M22 9.5l-5 5";
+        }
+        if (name == "next") {
+            return "M5 5v14l11-7zM19 5v14";
+        }
+        if (name == "note") {
+            return "M5 3h14v18H5zM9 8h6M9 12h6M9 16h3";
+        }
+        if (name == "nowifi") {
+            return "M3 3l18 18M9 16a5 5 0 0 1 6 0M12 19.5v.01M5.5 12.5a10 10 0 0 1 5-2.4M2 9a15 15 0 0 1 4.5-2.8M22 9a15 15 0 0 0-11-3.9";
+        }
+        if (name == "panel") {
+            return "M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5";
+        }
+        if (name == "pause") {
+            return "M8 5v14M16 5v14";
+        }
+        if (name == "pen") {
+            return "M4 20l4-1L19 8l-3-3L5 16z";
+        }
+        if (name == "phones") {
+            return "M4 15v-3a8 8 0 0 1 16 0v3M4 14h3v6H4zM17 14h3v6h-3z";
+        }
+        if (name == "pin") {
+            return "M9 3h6l-1 6 4 4H6l4-4zM12 13v8";
+        }
+        if (name == "pip") {
+            return "M3 5h18v14H3zM12 12h6v4h-6z";
+        }
+        if (name == "play") {
+            return "M7 4l13 8-13 8z";
+        }
+        if (name == "power") {
+            return "M12 3v9M6.5 7a8 8 0 1 0 11 0";
+        }
+        if (name == "prev") {
+            return "M19 5v14L8 12zM5 5v14";
+        }
+        if (name == "screen") {
+            return "M3 5h18v11H3zM9 20h6M12 16v4";
+        }
+        if (name == "search") {
+            return "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14M20 20l-4-4";
+        }
+        if (name == "shelf") {
+            return "M4 13h4l2 3h4l2-3h4M4 13v6h16v-6M12 3v8M8.5 7.5L12 11l3.5-3.5";
+        }
+        if (name == "shield") {
+            return "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z";
+        }
+        if (name == "sun") {
+            return "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.4 1.4M17.6 17.6L19 19M5 19l1.4-1.4M17.6 6.4L19 5";
+        }
+        if (name == "term") {
+            return "M5 7l5 5-5 5M12.5 18H19";
+        }
+        if (name == "text") {
+            return "M5 7V4h14v3M12 4v16M9 20h6";
+        }
+        if (name == "tray") {
+            return "M4 13h4l2 3h4l2-3h4M4 13v6h16v-6M12 3v8M8.5 7.5L12 11l3.5-3.5";
+        }
+        if (name == "undo") {
+            return "M9 6L4 11l5 5M4 11h10a5 5 0 0 1 0 10h-3";
+        }
+        if (name == "vol") {
+            return "M4 9v6h4l5 4V5L8 9zM17 9a4 4 0 0 1 0 6M19.5 6.5a8 8 0 0 1 0 11";
+        }
+        if (name == "wifi") {
+            return "M2 9a15 15 0 0 1 20 0M5.5 12.5a10 10 0 0 1 13 0M9 16a5 5 0 0 1 6 0M12 19.5v.01";
+        }
+        if (name == "x") {
+            return "M6 6l12 12M18 6L6 18";
+        }
+        return "";
+    }
+}

@@ -1,0 +1,626 @@
+//! Puts Slint windows on layer-shell surfaces.
+//!
+//! Knead moves and shapes the panel, so nothing here animates: a surface is
+//! drawn when its contents change and otherwise left alone. That suits
+//! Slint's software renderer, which needs no graphics driver in this process.
+
+use std::{cell::RefCell, rc::Rc, time::Duration};
+
+use anyhow::{Context, Result};
+use calloop::{
+    EventLoop, LoopHandle, RegistrationToken,
+    timer::{TimeoutAction, Timer},
+};
+use calloop_wayland_source::WaylandSource;
+use slint::{
+    LogicalPosition, PhysicalSize, PlatformError, SharedString,
+    platform::{
+        Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
+        software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType},
+    },
+};
+use smithay_client_toolkit::{
+    compositor::{CompositorHandler, CompositorState},
+    delegate_compositor, delegate_keyboard, delegate_layer, delegate_output, delegate_pointer,
+    delegate_registry, delegate_seat, delegate_shm,
+    output::{OutputHandler, OutputState},
+    reexports::client::{
+        Connection, QueueHandle,
+        globals::registry_queue_init,
+        protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
+    },
+    registry::{ProvidesRegistryState, RegistryState},
+    registry_handlers,
+    seat::{
+        Capability, SeatHandler, SeatState,
+        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers},
+        pointer::{PointerEvent, PointerEventKind, PointerHandler},
+    },
+    shell::{
+        WaylandSurface,
+        wlr_layer::{
+            Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
+            LayerSurfaceConfigure,
+        },
+    },
+    shm::{Shm, ShmHandler, slot::SlotPool},
+};
+
+thread_local! {
+    static MADE: RefCell<Option<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(None) };
+}
+
+struct Shared;
+
+impl Platform for Shared {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        MADE.set(Some(window.clone()));
+        Ok(window)
+    }
+
+    /// A blinking cursor would wake the whole desktop twice a second.
+    fn cursor_flash_cycle(&self) -> Duration {
+        Duration::ZERO
+    }
+}
+
+/// Makes a component, and returns the window Slint made for it.
+pub fn component<T>(
+    make: impl FnOnce() -> Result<T, PlatformError>,
+) -> Result<(T, Rc<MinimalSoftwareWindow>)> {
+    let made = make().map_err(|e| anyhow::anyhow!("{e}"))?;
+    let window = MADE.take().context("Slint made no window")?;
+    Ok((made, window))
+}
+
+/// Where a surface goes, measured from the top of the screen.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Place {
+    /// Across the top, keeping other windows out.
+    Bar,
+    /// This far from the left.
+    Left(i32),
+    /// Against the right edge.
+    Right,
+}
+
+struct Surface {
+    name: &'static str,
+    layer: LayerSurface,
+    window: Rc<MinimalSoftwareWindow>,
+    pool: SlotPool,
+    size: (u32, u32),
+    place: Place,
+    configured: bool,
+}
+
+pub trait App: Sized + 'static {
+    fn message(&mut self, host: &mut Host<Self>, message: crate::Message);
+    /// Escape was pressed on a surface.
+    fn escape(&mut self, host: &mut Host<Self>);
+}
+
+pub struct Host<A: App> {
+    pub app: Option<A>,
+    pub handle: LoopHandle<'static, Host<A>>,
+    qh: QueueHandle<Self>,
+    registry: RegistryState,
+    seats: SeatState,
+    outputs: OutputState,
+    compositor: CompositorState,
+    layer_shell: LayerShell,
+    shm: Shm,
+    surfaces: Vec<Surface>,
+    keyboard: Option<wl_keyboard::WlKeyboard>,
+    pointer: Option<wl_pointer::WlPointer>,
+    typing_in: Option<wl_surface::WlSurface>,
+    held: Modifiers,
+    pub width: i32,
+}
+
+pub fn run<A: App>(
+    messages: calloop::channel::Channel<crate::Message>,
+    start: impl FnOnce(&mut Host<A>) -> Result<A>,
+) -> Result<()> {
+    slint::platform::set_platform(Box::new(Shared)).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let connection = Connection::connect_to_env().context("no Wayland display")?;
+    let (globals, queue) = registry_queue_init::<Host<A>>(&connection)?;
+    let qh = queue.handle();
+    let mut events: EventLoop<Host<A>> = EventLoop::try_new()?;
+    WaylandSource::new(connection, queue)
+        .insert(events.handle())
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let mut host = Host {
+        app: None,
+        handle: events.handle(),
+        registry: RegistryState::new(&globals),
+        seats: SeatState::new(&globals, &qh),
+        outputs: OutputState::new(&globals, &qh),
+        compositor: CompositorState::bind(&globals, &qh)?,
+        layer_shell: LayerShell::bind(&globals, &qh).context("layer-shell is not supported")?,
+        shm: Shm::bind(&globals, &qh)?,
+        qh,
+        surfaces: Vec::new(),
+        keyboard: None,
+        pointer: None,
+        typing_in: None,
+        held: Modifiers::default(),
+        width: 1920,
+    };
+    let app = start(&mut host)?;
+    host.app = Some(app);
+    events
+        .handle()
+        .insert_source(messages, |event, (), host| {
+            if let calloop::channel::Event::Msg(message) = event {
+                host.with_app(|app, host| app.message(host, message));
+            }
+        })
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    loop {
+        slint::platform::update_timers_and_animations();
+        host.draw();
+        let wait = slint::platform::duration_until_next_timer_update();
+        events.dispatch(wait, &mut host)?;
+        if host.surfaces.iter().all(|s| s.name != "bread-shell") {
+            return Ok(());
+        }
+    }
+}
+
+impl<A: App> Host<A> {
+    pub fn with_app(&mut self, work: impl FnOnce(&mut A, &mut Self)) {
+        if let Some(mut app) = self.app.take() {
+            work(&mut app, self);
+            self.app = Some(app);
+        }
+    }
+
+    /// The height of the screen.
+    pub fn height(&self) -> i32 {
+        let outputs = self.outputs.outputs();
+        outputs
+            .filter_map(|o| self.outputs.info(&o)?.logical_size)
+            .map(|(_, h)| h)
+            .next()
+            .unwrap_or(1080)
+    }
+
+    /// Deliver a message after a while.
+    pub fn later(&mut self, wait: Duration, message: crate::Message) -> Option<RegistrationToken> {
+        let mut message = Some(message);
+        self.handle
+            .insert_source(Timer::from_duration(wait), move |_, (), host| {
+                if let Some(message) = message.take() {
+                    host.with_app(|app, host| app.message(host, message));
+                }
+                TimeoutAction::Drop
+            })
+            .ok()
+    }
+
+    pub fn cancel(&mut self, timer: Option<RegistrationToken>) {
+        if let Some(timer) = timer {
+            self.handle.remove(timer);
+        }
+    }
+
+    pub fn is_open(&self, name: &str) -> bool {
+        self.surfaces.iter().any(|s| s.name == name)
+    }
+
+    pub fn open(
+        &mut self,
+        name: &'static str,
+        window: &Rc<MinimalSoftwareWindow>,
+        place: Place,
+        size: (u32, u32),
+        keyboard: bool,
+    ) -> Result<()> {
+        let surface = self.compositor.create_surface(&self.qh);
+        let layer =
+            self.layer_shell
+                .create_layer_surface(&self.qh, surface, Layer::Top, Some(name), None);
+        if keyboard {
+            layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+        }
+        if place == Place::Bar {
+            layer.set_exclusive_zone(size.1 as i32);
+        }
+        let surface = Surface {
+            name,
+            layer,
+            window: window.clone(),
+            pool: SlotPool::new((size.0.max(64) * size.1.max(16) * 4) as usize, &self.shm)?,
+            size,
+            place,
+            configured: false,
+        };
+        surface.arrange();
+        surface.layer.commit();
+        self.surfaces.push(surface);
+        window.request_redraw();
+        Ok(())
+    }
+
+    /// Move or resize. Knead animates the change.
+    pub fn arrange(&mut self, name: &str, place: Place, size: (u32, u32)) {
+        if let Some(s) = self.surfaces.iter_mut().find(|s| s.name == name)
+            && (s.place, s.size) != (place, size)
+        {
+            (s.place, s.size) = (place, size);
+            s.arrange();
+            s.window.request_redraw();
+        }
+    }
+
+    pub fn close(&mut self, name: &str) {
+        self.surfaces.retain(|s| {
+            if s.name == name {
+                s.window.dispatch_event(WindowEvent::PointerExited);
+            }
+            s.name != name
+        });
+    }
+
+    fn draw(&mut self) {
+        for s in &mut self.surfaces {
+            if s.configured && s.size.0 > 0 && s.size.1 > 0 {
+                s.draw();
+            }
+        }
+    }
+
+    fn of(&self, surface: &wl_surface::WlSurface) -> Option<&Surface> {
+        self.surfaces
+            .iter()
+            .find(|s| s.layer.wl_surface() == surface)
+    }
+
+    fn key(&mut self, event: &KeyEvent, make: impl Fn(SharedString) -> WindowEvent, press: bool) {
+        if press && event.keysym == Keysym::Escape {
+            return self.with_app(App::escape);
+        }
+        let Some(surface) = self.typing_in.clone().and_then(|s| {
+            let s = self.of(&s)?;
+            Some(s.window.clone())
+        }) else {
+            return;
+        };
+        if let Some(text) = text_of(event) {
+            surface.dispatch_event(make(text));
+        }
+    }
+}
+
+impl Surface {
+    fn arrange(&self) {
+        let (anchor, left) = match self.place {
+            Place::Bar => (Anchor::TOP | Anchor::LEFT | Anchor::RIGHT, 0),
+            Place::Left(x) => (Anchor::TOP | Anchor::LEFT, x),
+            Place::Right => (Anchor::TOP | Anchor::RIGHT, 0),
+        };
+        self.layer.set_anchor(anchor);
+        self.layer.set_margin(0, 0, 0, left);
+        let width = if self.place == Place::Bar {
+            0
+        } else {
+            self.size.0
+        };
+        self.layer.set_size(width, self.size.1);
+    }
+
+    fn draw(&mut self) {
+        let (w, h) = self.size;
+        self.window.set_size(PhysicalSize::new(w, h));
+        let (layer, pool) = (&self.layer, &mut self.pool);
+        self.window.draw_if_needed(|renderer| {
+            let (w, h) = (w as i32, h as i32);
+            // Slint writes red first, which Wayland calls ABGR.
+            let made = pool.create_buffer(w, h, w * 4, wl_shm::Format::Abgr8888);
+            let Ok((buffer, bytes)) = made else {
+                tracing::warn!("no memory to draw with");
+                return;
+            };
+            bytes.fill(0);
+            // SAFETY: a pixel is four plain bytes, valid whatever they hold.
+            let (_, pixels, _) = unsafe { bytes.align_to_mut::<PremultipliedRgbaColor>() };
+            renderer.render(pixels, w as usize);
+            if buffer.attach_to(layer.wl_surface()).is_ok() {
+                layer.wl_surface().damage_buffer(0, 0, w, h);
+                layer.commit();
+            }
+        });
+    }
+}
+
+fn text_of(event: &KeyEvent) -> Option<SharedString> {
+    let key = match event.keysym {
+        Keysym::Return | Keysym::KP_Enter => Key::Return,
+        Keysym::BackSpace => Key::Backspace,
+        Keysym::Tab => Key::Tab,
+        Keysym::ISO_Left_Tab => Key::Backtab,
+        Keysym::Delete => Key::Delete,
+        Keysym::Up => Key::UpArrow,
+        Keysym::Down => Key::DownArrow,
+        Keysym::Left => Key::LeftArrow,
+        Keysym::Right => Key::RightArrow,
+        Keysym::Home => Key::Home,
+        Keysym::End => Key::End,
+        Keysym::Page_Up => Key::PageUp,
+        Keysym::Page_Down => Key::PageDown,
+        Keysym::Shift_L | Keysym::Shift_R => Key::Shift,
+        Keysym::Control_L | Keysym::Control_R => Key::Control,
+        Keysym::Alt_L | Keysym::Alt_R => Key::Alt,
+        Keysym::Super_L | Keysym::Super_R => Key::Meta,
+        other => {
+            // With Ctrl held, the text is a control code. Slint wants the letter.
+            let c = other.key_char()?;
+            return (!c.is_control()).then(|| c.to_string().into());
+        }
+    };
+    Some(key.into())
+}
+
+impl<A: App> CompositorHandler for Host<A> {
+    fn scale_factor_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: i32,
+    ) {
+    }
+    fn transform_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: wl_output::Transform,
+    ) {
+    }
+    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {}
+    fn surface_enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+    fn surface_leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+}
+
+impl<A: App> OutputHandler for Host<A> {
+    fn output_state(&mut self) -> &mut OutputState {
+        &mut self.outputs
+    }
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+}
+
+impl<A: App> LayerShellHandler for Host<A> {
+    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
+        self.surfaces.retain(|s| s.layer != *layer);
+    }
+
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        layer: &LayerSurface,
+        configure: LayerSurfaceConfigure,
+        _: u32,
+    ) {
+        let Some(s) = self.surfaces.iter_mut().find(|s| s.layer == *layer) else {
+            return;
+        };
+        let (w, h) = configure.new_size;
+        if s.place == Place::Bar && w > 0 {
+            self.width = w as i32;
+            s.size = (w, if h > 0 { h } else { s.size.1 });
+        }
+        s.configured = true;
+        s.window.request_redraw();
+    }
+}
+
+impl<A: App> SeatHandler for Host<A> {
+    fn seat_state(&mut self) -> &mut SeatState {
+        &mut self.seats
+    }
+    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+
+    fn new_capability(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        seat: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
+        if capability == Capability::Keyboard && self.keyboard.is_none() {
+            let repeat = Box::new(|host: &mut Self, _: &wl_keyboard::WlKeyboard, event| {
+                host.key(&event, |text| WindowEvent::KeyPressRepeated { text }, true);
+            });
+            self.keyboard = self
+                .seats
+                .get_keyboard_with_repeat(qh, &seat, None, self.handle.clone(), repeat)
+                .ok();
+        }
+        if capability == Capability::Pointer && self.pointer.is_none() {
+            self.pointer = self.seats.get_pointer(qh, &seat).ok();
+        }
+    }
+
+    fn remove_capability(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
+        match capability {
+            Capability::Keyboard => self.keyboard = None,
+            Capability::Pointer => self.pointer = None,
+            _ => {}
+        }
+    }
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+}
+
+impl<A: App> KeyboardHandler for Host<A> {
+    fn enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        surface: &wl_surface::WlSurface,
+        _: u32,
+        _: &[u32],
+        _: &[Keysym],
+    ) {
+        self.typing_in = Some(surface.clone());
+        if let Some(s) = self.of(surface) {
+            s.window
+                .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        }
+    }
+
+    fn leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        surface: &wl_surface::WlSurface,
+        _: u32,
+    ) {
+        if let Some(s) = self.of(surface) {
+            s.window
+                .dispatch_event(WindowEvent::WindowActiveChanged(false));
+        }
+        self.typing_in = None;
+    }
+
+    fn press_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        event: KeyEvent,
+    ) {
+        self.key(&event, |text| WindowEvent::KeyPressed { text }, true);
+    }
+
+    fn repeat_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        event: KeyEvent,
+    ) {
+        self.key(&event, |text| WindowEvent::KeyPressRepeated { text }, true);
+    }
+
+    fn release_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        event: KeyEvent,
+    ) {
+        self.key(&event, |text| WindowEvent::KeyReleased { text }, false);
+    }
+
+    fn update_modifiers(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        modifiers: Modifiers,
+        _: RawModifiers,
+        _: u32,
+    ) {
+        self.held = modifiers;
+    }
+}
+
+impl<A: App> PointerHandler for Host<A> {
+    fn pointer_frame(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_pointer::WlPointer,
+        events: &[PointerEvent],
+    ) {
+        for event in events {
+            let Some(window) = self.of(&event.surface).map(|s| s.window.clone()) else {
+                continue;
+            };
+            let position = LogicalPosition::new(event.position.0 as f32, event.position.1 as f32);
+            let which = |button| match button {
+                0x110 => PointerEventButton::Left,
+                0x111 => PointerEventButton::Right,
+                0x112 => PointerEventButton::Middle,
+                _ => PointerEventButton::Other,
+            };
+            window.dispatch_event(match event.kind {
+                PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                    WindowEvent::PointerMoved { position }
+                }
+                PointerEventKind::Leave { .. } => WindowEvent::PointerExited,
+                PointerEventKind::Press { button, .. } => WindowEvent::PointerPressed {
+                    position,
+                    button: which(button),
+                },
+                PointerEventKind::Release { button, .. } => WindowEvent::PointerReleased {
+                    position,
+                    button: which(button),
+                },
+                PointerEventKind::Axis {
+                    horizontal,
+                    vertical,
+                    ..
+                } => WindowEvent::PointerScrolled {
+                    position,
+                    delta_x: -horizontal.absolute as f32 * 3.0,
+                    delta_y: -vertical.absolute as f32 * 3.0,
+                },
+            });
+        }
+    }
+}
+
+impl<A: App> ShmHandler for Host<A> {
+    fn shm_state(&mut self) -> &mut Shm {
+        &mut self.shm
+    }
+}
+
+impl<A: App> ProvidesRegistryState for Host<A> {
+    fn registry(&mut self) -> &mut RegistryState {
+        &mut self.registry
+    }
+    registry_handlers![OutputState, SeatState];
+}
+
+delegate_compositor!(@<A: App> Host<A>);
+delegate_output!(@<A: App> Host<A>);
+delegate_shm!(@<A: App> Host<A>);
+delegate_seat!(@<A: App> Host<A>);
+delegate_keyboard!(@<A: App> Host<A>);
+delegate_pointer!(@<A: App> Host<A>);
+delegate_layer!(@<A: App> Host<A>);
+delegate_registry!(@<A: App> Host<A>);

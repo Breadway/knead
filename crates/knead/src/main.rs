@@ -55,6 +55,7 @@ fn run(command: &[String]) -> Result<ExitCode> {
     }
     let mut events: EventLoop<Knead> = EventLoop::try_new()?;
     let mut state = Knead::new(&events, Display::new()?)?;
+    state.start_shell();
     if !command.is_empty() {
         state.spawn(command);
     }

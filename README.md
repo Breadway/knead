@@ -48,6 +48,27 @@ top edge puts it away. Three fingers sideways, or Super and two fingers, move
 between workspaces, and a pinch opens the overview. A nested Knead only gets the
 Super version, because the desktop outside keeps three finger swipes.
 
+## The bar and panel
+
+Knead starts `bread-shell` if it is next to the `knead` program, and starts it
+again if it crashes. `KNEAD_SHELL` names another program, or nothing for no bar.
+
+| Opens from | Panel |
+|---|---|
+| Super+Space | Search: apps, open windows, files by meaning, sums, timers, and commands after `>` |
+| Super+V | Clipboard history, from breadclip |
+| Super+U | A new note for breadpad, which works out its type and time |
+| Super+Shift+N, or the clock | Notifications and a calendar |
+| The bar | Control panel, Wi-Fi, Bluetooth, sound, media, system |
+
+`breadbox`, `breadclip` and `breadpad` in `binds.json` open these instead of the
+separate apps. Lua and the socket can open any of them with
+`{ action = "panel", open = "control" }`.
+
+Knead draws the shape and moves it. The shell draws only what is inside, on the
+CPU, and only when that changes. In a nested Knead the desktop outside usually
+owns notifications already, so they keep going there.
+
 ## Lua
 
 Knead runs `~/.config/knead/init.lua` (or the one in `KNEAD_LUA_DIR`) after the
@@ -122,6 +143,7 @@ but the rest needs plugins tied to its internals.
 | `knead-lua` | Runs the user's Lua, with limits |
 | `knead-render` | Everything that touches a graphics API |
 | `knead` | The compositor: Wayland, input and the socket |
+| `bread-shell` | The bar, search, clipboard, notes and notifications, in Slint |
 
 ## Targets
 
@@ -160,6 +182,7 @@ two are not directly comparable.
 ```sh
 cargo test --workspace
 scripts/hidden.sh scripts/smoke.py
+scripts/panel.sh
 ```
 
 The second drives a real build with keyboard and mouse events inside a hidden

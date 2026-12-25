@@ -42,7 +42,10 @@ use smithay::{
         dmabuf::{DmabufFeedbackBuilder, DmabufState},
         fractional_scale::FractionalScaleManagerState,
         output::OutputManagerState,
-        selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
+        selection::{
+            data_device::DataDeviceState, ext_data_control,
+            primary_selection::PrimarySelectionState, wlr_data_control,
+        },
         shell::{
             wlr_layer::{Layer, WlrLayerShellState},
             xdg::{ToplevelSurface, XdgShellState, decoration::XdgDecorationState},
@@ -119,6 +122,8 @@ pub struct Knead {
     pub seats: SeatState<Knead>,
     pub data_device: DataDeviceState,
     pub primary: PrimarySelectionState,
+    pub ext_control: ext_data_control::DataControlState,
+    pub wlr_control: wlr_data_control::DataControlState,
     pub popups: PopupManager,
     _protocols: Protocols,
 }
@@ -158,6 +163,7 @@ impl Knead {
                 serial_number: "0".into(),
             },
         );
+        let primary = PrimarySelectionState::new::<Self>(&dh);
         let (mut gfx, winit) = Nested::open(&output)?;
         output.create_global::<Self>(&dh);
         output.change_current_state(None, Some(Transform::Flipped180), None, Some((0, 0).into()));
@@ -239,7 +245,17 @@ impl Knead {
             dmabuf,
             seats,
             data_device: DataDeviceState::new::<Self>(&dh),
-            primary: PrimarySelectionState::new::<Self>(&dh),
+            ext_control: ext_data_control::DataControlState::new::<Self, _>(
+                &dh,
+                Some(&primary),
+                |_| true,
+            ),
+            wlr_control: wlr_data_control::DataControlState::new::<Self, _>(
+                &dh,
+                Some(&primary),
+                |_| true,
+            ),
+            primary,
             popups: PopupManager::default(),
             _protocols: Protocols {
                 _outputs: OutputManagerState::new_with_xdg_output::<Self>(&dh),
@@ -452,6 +468,13 @@ impl Knead {
     pub fn act(&mut self, action: &Action) -> Result<(), String> {
         match action {
             Action::Exec { command } => {
+                // The panel does what these apps do, when there is one.
+                if let Some(open) = in_panel(command)
+                    && !self.subscribers.is_empty()
+                {
+                    let open = open.into();
+                    return self.act(&Action::Panel { open });
+                }
                 if let Some(word) = session_wide(command) {
                     return Err(format!(
                         "{word} would act on the desktop outside this window"
@@ -480,6 +503,49 @@ impl Knead {
             }
         }
         Ok(())
+    }
+
+    /// Keep the bar and panel running. It leaves by itself when we do.
+    pub fn start_shell(&self) {
+        let program = std::env::var_os("KNEAD_SHELL").map_or_else(
+            || {
+                let beside = std::env::current_exe().ok()?.with_file_name("bread-shell");
+                beside.exists().then_some(beside)
+            },
+            |path| Some(PathBuf::from(path)).filter(|p| !p.as_os_str().is_empty()),
+        );
+        let Some(program) = program else {
+            info!("bread-shell was not found, so there is no bar");
+            return;
+        };
+        let mut command = Command::new(&program);
+        command
+            .env("WAYLAND_DISPLAY", &self.socket)
+            .env("KNEAD_SOCKET", self.ipc.path())
+            .env("XDG_CURRENT_DESKTOP", "Knead")
+            .env_remove("DISPLAY")
+            .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
+            .stdin(Stdio::null());
+        std::thread::spawn(move || {
+            let mut quick = 0;
+            while quick < 5 {
+                let begun = Instant::now();
+                match command.status() {
+                    Ok(status) => warn!("bread-shell stopped: {status}"),
+                    Err(error) => {
+                        warn!("{}: {error}", program.display());
+                        return;
+                    }
+                }
+                quick = if begun.elapsed() < Duration::from_secs(10) {
+                    quick + 1
+                } else {
+                    0
+                };
+                std::thread::sleep(Duration::from_millis(100 << quick));
+            }
+            warn!("bread-shell keeps stopping, so it will not be started again");
+        });
     }
 
     pub fn spawn(&self, command: &[String]) {
@@ -692,6 +758,16 @@ pub fn set_tiled(state: &mut smithay::wayland::shell::xdg::ToplevelState, on: bo
         State::TiledBottom,
     ] {
         set(state, edge, on);
+    }
+}
+
+/// The part of the panel that takes the place of an app.
+fn in_panel(command: &str) -> Option<&'static str> {
+    match command.trim().trim_start_matches("bash -c ") {
+        "breadbox" => Some("find"),
+        "breadclip" => Some("clip"),
+        "breadpad" => Some("pad"),
+        _ => None,
     }
 }
 

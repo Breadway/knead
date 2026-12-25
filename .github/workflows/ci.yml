@@ -16,11 +16,12 @@ jobs:
       - name: Install system libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libwayland-dev libegl-dev libgbm-dev libdrm-dev libudev-dev
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libegl-dev libgbm-dev libdrm-dev libudev-dev libfontconfig-dev
       - name: Install Rust
         run: |
-          rustup toolchain install stable --profile minimal --component clippy,rustfmt
-          rustup default stable
+          # Pinned, so that new lints arrive when we choose.
+          rustup toolchain install 1.97.1 --profile minimal --component clippy,rustfmt
+          rustup default 1.97.1
       - name: Graphics code stays in knead-render
         run: scripts/check-graphics.sh
       - run: cargo fmt --all --check

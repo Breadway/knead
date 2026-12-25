@@ -124,7 +124,8 @@ pub fn knead_binds() -> Vec<Bind> {
             {"action":"tuck","key":"S"},
             {"action":"pip","key":"O"},
             {"action":"stack","key":"G"},
-            {"action":"stack_next","key":"Tab","mods":["SUPER","SHIFT"]}
+            {"action":"stack_next","key":"Tab","mods":["SUPER","SHIFT"]},
+            {"action":"panel","open":"clock","key":"N","mods":["SUPER","SHIFT"]}
         ]}"#,
     )
     .map(|(binds, _)| binds)
@@ -406,7 +407,7 @@ mod tests {
 
     #[test]
     fn built_in_binds_are_valid() {
-        assert_eq!(knead_binds().len(), 5);
+        assert_eq!(knead_binds().len(), 6);
     }
 
     #[test]
