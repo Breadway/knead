@@ -120,6 +120,10 @@ impl Knead {
         match request {
             Request::State => Reply::done(Some(self.describe())),
             Request::Stats => Reply::done(serde_json::to_value(self.take_stats()).ok()),
+            Request::Reload => match self.reload() {
+                Ok(()) => Reply::done(None),
+                Err(why) => Reply::failed(why),
+            },
             Request::Do(action) => match self.act(&action) {
                 Ok(()) => Reply::done(None),
                 Err(why) => Reply::failed(why),
@@ -144,6 +148,6 @@ impl Knead {
                 Some((id.0.to_string(), json!({ "app": app, "title": title })))
             })
             .collect();
-        json!({ "workspaces": self.world.state(), "windows": titles })
+        json!({ "workspaces": self.world.state(), "windows": titles, "config_error": self.scripts.error })
     }
 }

@@ -12,7 +12,7 @@ use std::{
 use anyhow::{Context, Result, anyhow};
 use knead_core::{
     Action, Rect, WindowId, World,
-    config::{self, Bind, Look},
+    config::{Bind, Look},
 };
 use knead_ipc::Stats;
 use knead_render::{Blur, Border, Effects, Item, Nested, Shadow};
@@ -52,7 +52,7 @@ use smithay::{
 };
 use tracing::{info, warn};
 
-use crate::{input::Held, ipc::IpcServer};
+use crate::{input::Held, ipc::IpcServer, scripts::Scripts};
 
 /// How long to wait before telling apps to carry on when there was nothing
 /// new to draw, and so no refresh to pace them.
@@ -75,6 +75,7 @@ pub struct Knead {
     pub waiting: Vec<Window>,
     next_id: u64,
     pub binds: Vec<Bind>,
+    pub scripts: Scripts,
 
     pub gfx: Nested,
     pub output: Output,
@@ -186,15 +187,15 @@ impl Knead {
             .insert_source(winit, |event, _, state| state.window_event(event))
             .map_err(|e| anyhow!("{e}"))?;
 
-        let (binds, look) = load_config();
         let mut state = Self {
             started: Instant::now(),
             signal: events.get_signal(),
-            world: World::new(Rect::new(0.0, 0.0, 1.0, 1.0), look),
+            world: World::new(Rect::new(0.0, 0.0, 1.0, 1.0), Look::default()),
             windows: HashMap::new(),
             waiting: Vec::new(),
             next_id: 1,
-            binds,
+            binds: Vec::new(),
+            scripts: Scripts::default(),
             gfx,
             output,
             redraw_queued: false,
@@ -231,6 +232,7 @@ impl Knead {
         state.watch_battery_saver();
         state.apply_effects();
         state.resized();
+        state.start_config();
         info!(
             wayland = %state.socket.display(),
             control = %state.ipc.path().display(),
@@ -239,16 +241,16 @@ impl Knead {
         Ok(state)
     }
 
-    fn apply_effects(&mut self) {
+    pub fn apply_effects(&mut self) {
         let look = &self.world.look;
         self.gfx.set_effects(Effects {
             rounding: look.rounding,
-            shadow: look.shadow.map(|s| Shadow {
+            shadow: look.shadow().map(|s| Shadow {
                 range: s.range,
                 power: s.power,
                 colour: SHADOW,
             }),
-            blur: look.blur.filter(|_| !self.battery_saver).map(|b| Blur {
+            blur: look.blur().filter(|_| !self.battery_saver).map(|b| Blur {
                 size: b.size,
                 passes: b.passes,
             }),
@@ -284,6 +286,7 @@ impl Knead {
 
     pub fn after_events(&mut self) {
         self.stats.wakeups += 1;
+        self.tell_scripts();
         if let Err(error) = self.display.flush_clients() {
             warn!("could not reach an app: {error}");
         }
@@ -369,6 +372,7 @@ impl Knead {
     /// Something about the layout changed: tell apps at the next frame.
     pub fn changed(&mut self) {
         self.layout_dirty = true;
+        self.scripts.dirty = true;
         self.queue_redraw();
     }
 
@@ -417,6 +421,7 @@ impl Knead {
                 self.spawn(&["sh".into(), "-c".into(), command.clone()]);
             }
             Action::Exit => self.signal.stop(),
+            Action::Call(id) => self.call_script(*id),
             Action::Close => {
                 let id = self.world.focused().ok_or("no window is focused")?;
                 if let Some(toplevel) = self.toplevel(id) {
@@ -661,55 +666,6 @@ fn session_wide(command: &str) -> Option<&str> {
         .split(|c: char| c.is_whitespace() || ";&|()'\"".contains(c))
         .map(|word| word.rsplit('/').next().unwrap_or(word))
         .find(|word| ["loginctl", "systemctl", "hyprctl", "breadlock"].contains(word))
-}
-
-fn config_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("KNEAD_CONFIG_DIR") {
-        return Some(dir.into());
-    }
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")))?;
-    Some(base.join("hypr"))
-}
-
-/// Reads the files BOS already has. Anything missing falls back to defaults.
-fn load_config() -> (Vec<Bind>, Look) {
-    let read = |name: &str| {
-        let path = config_dir()?.join(name);
-        std::fs::read_to_string(&path)
-            .map_err(|e| warn!("{}: {e}", path.display()))
-            .ok()
-    };
-    let mut binds = Vec::new();
-    if let Some(text) = read("binds.json") {
-        match config::parse_binds(&text) {
-            Ok((good, skipped)) => {
-                binds = good;
-                for why in skipped {
-                    warn!("binds.json, {why}");
-                }
-            }
-            Err(error) => warn!("binds.json: {error}"),
-        }
-    }
-    // The desktop outside keeps Super for itself.
-    for bind in &mut binds {
-        bind.mods = bind.mods.super_to_alt();
-    }
-    let look = read("settings.json")
-        .and_then(|text| {
-            config::parse_look(&text)
-                .map_err(|e| warn!("settings.json: {e}"))
-                .ok()
-        })
-        .unwrap_or_default();
-    info!(
-        binds = binds.len(),
-        "config loaded, with Alt in place of Super"
-    );
-    (binds, look)
 }
 
 #[cfg(test)]

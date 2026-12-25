@@ -1,0 +1,15 @@
+[package]
+name = "knead-lua"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Runs the user's Lua inside Knead, with limits"
+
+[dependencies]
+knead-core.workspace = true
+mlua = { version = "0.9", features = ["lua54", "vendored", "serialize"] }
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true

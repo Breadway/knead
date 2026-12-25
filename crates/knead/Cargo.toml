@@ -11,7 +11,9 @@ description = "Wayland compositor for Bread OS"
 anyhow.workspace = true
 knead-core.workspace = true
 knead-ipc.workspace = true
+knead-lua.workspace = true
 knead-render.workspace = true
+rustix = { version = "1", features = ["fs"] }
 serde_json.workspace = true
 smithay.workspace = true
 tracing.workspace = true

@@ -12,6 +12,7 @@ publish = false
 [workspace.dependencies]
 knead-core = { path = "crates/knead-core" }
 knead-ipc = { path = "crates/knead-ipc" }
+knead-lua = { path = "crates/knead-lua" }
 knead-render = { path = "crates/knead-render" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }

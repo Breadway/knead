@@ -3,6 +3,7 @@
 mod handlers;
 mod input;
 mod ipc;
+mod scripts;
 mod state;
 
 use std::{

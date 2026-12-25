@@ -19,6 +19,8 @@ pub enum Request {
     State,
     /// Counters for checking that an idle desktop really is idle.
     Stats,
+    /// Read the config again. Fails, and changes nothing, if it has a mistake.
+    Reload,
     /// Carry out an action, written as it would be in `binds.json`.
     Do(Action),
 }
