@@ -94,7 +94,7 @@ fn serve(stream: &mut &UnixStream, pending: &mut Vec<u8>, state: &mut Knead) -> 
     while let Some(end) = pending.iter().position(|b| *b == b'\n') {
         let line: Vec<u8> = pending.drain(..=end).collect();
         let reply = match serde_json::from_slice::<Request>(&line) {
-            Ok(Request::Subscribe) => {
+            Ok(Request::Subscribe) if !state.locked() => {
                 let reply = Reply::done(Some(state.describe()));
                 if send(stream, &reply).is_err() {
                     return PostAction::Remove;
@@ -127,6 +127,9 @@ fn send(stream: &mut &UnixStream, reply: &impl serde::Serialize) -> std::io::Res
 
 impl Knead {
     fn answer(&mut self, request: Request) -> Reply {
+        if self.locked() && !matches!(request, Request::Stats) {
+            return Reply::failed("the screen is locked");
+        }
         match request {
             Request::State => Reply::done(Some(self.describe())),
             Request::Stats => Reply::done(serde_json::to_value(self.take_stats()).ok()),

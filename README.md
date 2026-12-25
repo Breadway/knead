@@ -69,6 +69,13 @@ Knead draws the shape and moves it. The shell draws only what is inside, on the
 CPU, and only when that changes. In a nested Knead the desktop outside usually
 owns notifications already, so they keep going there.
 
+## Lock screen
+
+`lock`, or `loginctl lock-session` in a bind, starts breadlock, or the command
+in `KNEAD_LOCKER`. Until it unlocks, Knead shows nothing else, runs no binds, and
+refuses screenshots and the socket. If the locker crashes the screen stays
+locked and the locker is started again. A nested Knead locks only itself.
+
 ## Lua
 
 Knead runs `~/.config/knead/init.lua` (or the one in `KNEAD_LUA_DIR`) after the
@@ -181,6 +188,7 @@ two are not directly comparable.
 
 ```sh
 cargo test --workspace
+cargo build --release -p bread-shell --example locker
 scripts/hidden.sh scripts/smoke.py
 scripts/panel.sh
 ```

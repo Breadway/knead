@@ -51,6 +51,8 @@ wait_for "$run/o/wayland-1"
 
 # No bar unless a test asks, so that window positions stay simple.
 export KNEAD_SHELL=${KNEAD_SHELL:-}
+# Never the real locker: wrong passwords count against the real account.
+export KNEAD_LOCKER=${KNEAD_LOCKER:-$root/target/release/examples/locker}
 export KNEAD_LOGFILE=${KNEAD_LOGFILE:-$run/knead.log}
 # A copy, so that tests can change it.
 mkdir "$run/config" "$run/lua"

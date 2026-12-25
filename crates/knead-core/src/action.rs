@@ -87,6 +87,8 @@ pub enum Action {
         #[serde(default)]
         y: f64,
     },
+    /// Lock the screen.
+    Lock,
     /// Show every workspace at once, or go back.
     Overview,
     /// Put the focused window away in the bar, or bring the last one back.
