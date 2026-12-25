@@ -9,10 +9,12 @@ description = "Wayland compositor for Bread OS"
 
 [dependencies]
 anyhow.workspace = true
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 knead-core.workspace = true
 knead-ipc.workspace = true
 knead-lua.workspace = true
 knead-render.workspace = true
+libc = "0.2"
 rustix = { version = "1", features = ["fs"] }
 serde.workspace = true
 serde_json.workspace = true

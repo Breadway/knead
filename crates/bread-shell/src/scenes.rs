@@ -12,8 +12,9 @@ use knead_ipc::Scene;
 
 use crate::find::home;
 
-fn file() -> PathBuf {
-    let dir = std::env::var_os("KNEAD_LUA_DIR").map_or_else(
+/// Where Knead keeps what is chosen in the shell.
+pub fn folder() -> PathBuf {
+    std::env::var_os("KNEAD_LUA_DIR").map_or_else(
         || {
             std::env::var_os("XDG_CONFIG_HOME")
                 .map(PathBuf::from)
@@ -22,8 +23,11 @@ fn file() -> PathBuf {
                 .join("knead")
         },
         PathBuf::from,
-    );
-    dir.join("scenes.json")
+    )
+}
+
+fn file() -> PathBuf {
+    folder().join("scenes.json")
 }
 
 pub fn load() -> Vec<Scene> {

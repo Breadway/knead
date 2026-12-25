@@ -53,6 +53,7 @@ impl Knead {
         items.append(&mut preview);
         self.plates(&mut items);
         self.draw_layers(&[Layer::Bottom, Layer::Background], &mut items);
+        self.draw_wallpaper(&mut items);
         items
     }
 

@@ -6,7 +6,7 @@ use smithay::{
         allocator::{Fourcc, dmabuf::Dmabuf, format::FormatSet},
         egl::{self, EGLDevice},
         renderer::{
-            ExportMem, ImportDma, ImportMemWl,
+            ExportMem, ImportDma, ImportMem, ImportMemWl,
             damage::OutputDamageTracker,
             gles::{GlesRenderer, GlesTarget},
         },
@@ -66,6 +66,23 @@ impl Nested {
             self.scene.effects = effects;
             self.damage = OutputDamageTracker::from_output(&self.output);
         }
+    }
+
+    /// Put up a new picture, in rows of red, green, blue and opacity. The
+    /// one before stays below it until it is dropped.
+    pub fn set_wallpaper(&mut self, pixels: &[u8], size: (i32, i32)) -> Result<()> {
+        let renderer = self.backend.renderer();
+        let texture = renderer.import_memory(pixels, Fourcc::Abgr8888, size.into(), false)?;
+        self.scene.set_wallpaper(texture);
+        Ok(())
+    }
+
+    pub fn drop_old_wallpaper(&mut self) {
+        self.scene.wallpapers.truncate(1);
+    }
+
+    pub fn clear_wallpaper(&mut self) {
+        self.scene.wallpapers.clear();
     }
 
     /// How many times a blur has been made, rather than reused.

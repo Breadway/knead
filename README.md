@@ -87,6 +87,14 @@ offers to annotate, copy the text (this needs `tesseract`), or pin the picture
 above every window. Drag a pin to move it, scroll to resize it, and double
 click to annotate it. Files go to `~/Pictures/Screenshots`.
 
+## Wallpaper and colours
+
+Super+Shift+W shows the pictures in `~/Pictures/Wallpapers` and
+`~/Pictures/Backgrounds`. Choosing one recolours the bar, panel and borders.
+Dark, light, or with the sun, which is light from 7:00 to 18:00. The choice is
+kept in `~/.config/knead/look.json`, which wins over `settings.json`. Until you
+choose, Knead shows the picture breadpaper has set.
+
 ## Lock screen
 
 `lock`, or `loginctl lock-session` in a bind, starts breadlock, or the command

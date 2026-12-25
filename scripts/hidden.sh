@@ -64,6 +64,7 @@ if [ -z "${KNEAD_POWER_PROFILE:-}" ]; then
     export KNEAD_POWER_PROFILE=$run/profile
 fi
 export HOME=$run/home XDG_CONFIG_HOME=$run/home/.config
+unset XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
 # An absolute display path lets Knead keep its own runtime directory.
 XDG_RUNTIME_DIR=$run/k WAYLAND_DISPLAY=$run/o/wayland-1 "$knead" 2>"$KNEAD_LOGFILE" &
 export KNEAD_PID=$!

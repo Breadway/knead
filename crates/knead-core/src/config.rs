@@ -136,7 +136,8 @@ pub fn knead_binds() -> Vec<Bind> {
             {"action":"stack","key":"G","label":"Stack with the next window","category":"windows"},
             {"action":"stack_next","key":"Tab","mods":["SUPER","SHIFT"],"label":"Next window in the stack","category":"windows"},
             {"action":"panel","open":"clock","key":"N","mods":["SUPER","SHIFT"],"label":"Notifications","category":"apps"},
-            {"action":"panel","open":"scenes","key":"D","label":"Scenes","category":"workspaces"}
+            {"action":"panel","open":"scenes","key":"D","label":"Scenes","category":"workspaces"},
+            {"action":"panel","open":"paper","key":"W","mods":["SUPER","SHIFT"],"label":"Change the wallpaper","category":"apps"}
         ]}"#,
     )
     .map(|(binds, _)| binds)
@@ -182,6 +183,8 @@ pub struct Look {
     pub blur_enabled: bool,
     pub blur: Blur,
     pub spring: SpringConfig,
+    /// The path of a picture, or nothing for plain colour.
+    pub wallpaper: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -219,6 +222,7 @@ impl Default for Look {
                 passes: 2,
             },
             spring: SpringConfig::default(),
+            wallpaper: String::new(),
         }
     }
 }
@@ -260,6 +264,12 @@ impl Look {
             "blur_size" => self.blur.size = number(0.0, 20.0)?,
             "blur_passes" => self.blur.passes = number(0.0, 5.0)? as usize,
             "spring" => self.spring = parse_spring(self.spring, value)?,
+            "wallpaper" => {
+                self.wallpaper = value
+                    .as_str()
+                    .ok_or("wallpaper must be the path of a picture")?
+                    .to_owned();
+            }
             _ => return Ok(false),
         }
         Ok(true)
@@ -283,6 +293,7 @@ impl Look {
             "blur_size": self.blur.size,
             "blur_passes": self.blur.passes,
             "spring": self.spring,
+            "wallpaper": self.wallpaper,
         })
     }
 
@@ -322,13 +333,19 @@ fn parse_spring(mut spring: SpringConfig, value: &Value) -> Result<SpringConfig,
 /// Reads `settings.json`. Wrong values keep their default and are reported.
 /// Settings that Knead does not have yet are ignored.
 pub fn parse_look(text: &str) -> anyhow::Result<(Look, Vec<String>)> {
-    let root: serde_json::Map<String, Value> = serde_json::from_str(text)?;
     let mut look = Look::default();
-    let skipped = root
+    let skipped = add_look(&mut look, text)?;
+    Ok((look, skipped))
+}
+
+/// Apply a file of settings on top of others. Returns what was wrong with any
+/// that were left out.
+pub fn add_look(look: &mut Look, text: &str) -> anyhow::Result<Vec<String>> {
+    let root: serde_json::Map<String, Value> = serde_json::from_str(text)?;
+    Ok(root
         .iter()
         .filter_map(|(key, value)| look.set(key, value).err())
-        .collect();
-    Ok((look, skipped))
+        .collect())
 }
 
 /// The reverse of `parse_rgba`.
@@ -418,7 +435,7 @@ mod tests {
 
     #[test]
     fn built_in_binds_are_valid() {
-        assert_eq!(knead_binds().len(), 7);
+        assert_eq!(knead_binds().len(), 8);
     }
 
     #[test]

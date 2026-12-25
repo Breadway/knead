@@ -180,7 +180,7 @@ fn rank(text: &str, query: &str) -> Option<u32> {
     (query.len() > 1 && initials.starts_with(query)).then_some(4)
 }
 
-const COMMANDS: [(&str, &str, &str, &str); 17] = [
+const COMMANDS: [(&str, &str, &str, &str); 18] = [
     (
         "Lock screen",
         "breadlock",
@@ -221,11 +221,12 @@ const COMMANDS: [(&str, &str, &str, &str); 17] = [
     ("Mute or unmute sound", "Sound", "mute", "mute"),
     ("Do not disturb", "Notifications", "moon", "dnd"),
     ("Clear notifications", "Notifications", "bell", "clear"),
+    ("Change wallpaper", "breadpaper", "screen", "open:paper"),
     (
-        "Change wallpaper",
-        "breadpaper",
-        "screen",
-        "exec:breadpaper library",
+        "Switch between light and dark",
+        "Appearance",
+        "sun",
+        "tone:",
     ),
     ("Settings", "BOS Settings", "gear", "exec:bos-settings"),
 ];

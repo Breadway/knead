@@ -38,6 +38,16 @@ pub enum Item {
     Window(Window),
     Panel(Panel),
     Label(Label),
+    /// Behind everything, wherever it comes in the order.
+    Wallpaper(Wallpaper),
+}
+
+/// The picture last given to the renderer, cut to fill `area`.
+#[derive(Debug, Clone, Copy)]
+pub struct Wallpaper {
+    pub area: Rectangle<f64, Logical>,
+    /// While below 1, the picture before it shows through.
+    pub alpha: f32,
 }
 
 /// A plain rounded shape.
@@ -197,9 +207,16 @@ pub(crate) struct SceneBuilder {
     pub effects: Effects,
     pipeline: Option<SharedPipeline>,
     blur_failed: bool,
+    /// Newest first.
+    pub wallpapers: Vec<(Id, GlesTexture)>,
 }
 
 impl SceneBuilder {
+    pub fn set_wallpaper(&mut self, texture: GlesTexture) {
+        self.wallpapers.insert(0, (Id::new(), texture));
+        self.wallpapers.truncate(2);
+    }
+
     pub fn new(renderer: &mut GlesRenderer) -> Result<Self, GlesError> {
         Ok(Self {
             windows: HashMap::new(),
@@ -210,6 +227,7 @@ impl SceneBuilder {
             effects: Effects::default(),
             pipeline: None,
             blur_failed: false,
+            wallpapers: Vec::new(),
         })
     }
 
@@ -233,9 +251,10 @@ impl SceneBuilder {
                 Item::Window(w) => physical(w.rect, scale),
                 Item::Panel(p) => physical(p.rect, scale),
                 Item::Label(_) => Rectangle::default(),
+                Item::Wallpaper(w) => physical(w.area, scale),
             })
             .collect();
-        let (mut out, mut under) = (Vec::new(), Vec::new());
+        let (mut out, mut under, mut back) = (Vec::new(), Vec::new(), Vec::new());
         for state in self.windows.values_mut() {
             state.seen = false;
         }
@@ -248,6 +267,22 @@ impl SceneBuilder {
                 }
                 Item::Label(label) => {
                     self.label(renderer, label, scale, &mut out);
+                    continue;
+                }
+                Item::Wallpaper(wall) => {
+                    let alphas = [wall.alpha, 1.0];
+                    for ((id, texture), alpha) in self.wallpapers.iter().zip(alphas) {
+                        back.push(Drawable::Picture(Picture {
+                            id: id.clone(),
+                            commit: CommitCounter::default(),
+                            src: filling(texture.size().to_f64(), area),
+                            texture: texture.clone(),
+                            area,
+                            transform: Transform::Normal,
+                            alpha,
+                            rounded: None,
+                        }));
+                    }
                     continue;
                 }
             };
@@ -409,6 +444,7 @@ impl SceneBuilder {
             .retain(|_, state| std::mem::take(&mut state.seen));
         self.text.sweep();
         out.extend(under);
+        out.extend(back);
         out
     }
 
@@ -537,6 +573,17 @@ impl SceneBuilder {
             rounded: None,
         }));
     }
+}
+
+/// The middle part of a picture that has the same shape as `area`.
+fn filling(size: Size<f64, Buffer>, area: Rectangle<i32, Physical>) -> Rectangle<f64, Buffer> {
+    let (w, h) = (f64::from(area.size.w), f64::from(area.size.h));
+    let k = (size.w / w).min(size.h / h);
+    let (cut_w, cut_h) = (w * k, h * k);
+    Rectangle::new(
+        ((size.w - cut_w) / 2.0, (size.h - cut_h) / 2.0).into(),
+        (cut_w, cut_h).into(),
+    )
 }
 
 fn backdrop(

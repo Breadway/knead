@@ -190,6 +190,69 @@ def screenshots(keys):
     time.sleep(0.3)
 
 
+def wallpapers(keys):
+    folder = HOME + "/Pictures/Wallpapers"
+    os.makedirs(folder)
+    for name, top, bottom in (("dawn", (250, 140, 40), (90, 30, 60)), ("sea", (20, 90, 200), (5, 20, 60))):
+        fade = Image.linear_gradient("L").resize((2400, 1200))
+        Image.composite(Image.new("RGB", fade.size, bottom), Image.new("RGB", fade.size, top), fade).save(f"{folder}/{name}.png")
+    # In the gap between two windows, where only the wallpaper shows.
+    x = max(round(w["rect"]["x"]) for w in windows().values() if w["rect"]["y"] == 50) - 6
+    behind = lambda: pixels(x, 1100, 1, 1)[0][0]
+    colour = lambda name: ask({"request": "settings"})["data"][name]
+    plain, dark = behind(), colour("panel_colour")
+    memory = smoke.memory()
+
+    keys.tap("w", ALT, smoke.SHIFT)
+    time.sleep(1.5)
+    shot("papers")
+    keys.click(960 - 360 + 16 + 100, 160)
+    until("a wallpaper shows", lambda: behind() != plain, 4)
+    seen = set()
+    end = time.monotonic() + 1.5
+    while time.monotonic() < end:
+        seen.add(behind())
+    check("fading in", len(seen) > 2, len(seen))
+    warm = behind()
+    check("the first one", warm[0] > warm[2], warm)
+    accent = colour("active_border")
+    check("the colours follow it", int(accent[5:7], 16) > int(accent[9:11], 16), accent)
+    shot("dawn")
+    keys.click(960 - 360 + 16 + 232 + 100, 160)
+    time.sleep(2)
+    cool = behind()
+    check("another replaces it", cool[2] > cool[0], cool)
+    accent = colour("active_border")
+    check("and its colours", int(accent[9:11], 16) > int(accent[5:7], 16), accent)
+    before = colour("panel_colour")
+    keys.tap("esc")
+    time.sleep(0.5)
+    frames = lambda: ask({"request": "stats"})["data"]["frames"]
+    drawn = frames()
+    time.sleep(1.2)
+    check("then nothing more is drawn", frames() - drawn <= 1, frames() - drawn)
+
+    do("panel", open="find")
+    time.sleep(0.6)
+    write(keys, "light")
+    time.sleep(0.4)
+    keys.tap("\n")
+    until("light mode has a light bar", lambda: sum(pixels(700, 20, 1, 1)[0][0]) > 600, 4)
+    do("panel", open="control")
+    time.sleep(0.9)
+    shot("light")
+    keys.tap("esc")
+    time.sleep(0.4)
+    do("panel", open="find")
+    time.sleep(0.6)
+    write(keys, "light")
+    time.sleep(0.4)
+    keys.tap("\n")
+    until("and back", lambda: colour("panel_colour") == before, 4)
+    time.sleep(0.8)
+    print(f"      Knead went from {memory:.0f} to {smoke.memory():.0f} MB")
+
+
 def main():
     db = prepare()
     keys = smoke.Input()
@@ -289,6 +352,7 @@ def main():
 
     scenes(keys)
     screenshots(keys)
+    wallpapers(keys)
 
     pid = subprocess.check_output(["pgrep", "-n", "bread-shell"], text=True).strip()
     pss = next(line for line in open(f"/proc/{pid}/smaps_rollup") if line.startswith("Pss:"))

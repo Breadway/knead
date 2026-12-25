@@ -21,6 +21,8 @@ use crate::state::Knead;
 const SETTLE: Duration = Duration::from_millis(100);
 /// Handlers can set each other off. Stop somewhere.
 const MAX_ROUNDS: usize = 32;
+/// Written by the wallpaper picker, beside the user's Lua.
+const LOOK_FILE: &str = "look.json";
 const JSON_FILES: [&str; 2] = ["binds.json", "settings.json"];
 
 #[derive(Default)]
@@ -41,6 +43,14 @@ struct Seen {
     focused: Option<u64>,
     workspace: usize,
     windows: BTreeMap<u64, usize>,
+}
+
+/// The picture BOS has up, for when Knead has not been given one.
+fn breadpaper() -> Option<String> {
+    let file = config_home()?.join("breadpaper/current.json");
+    let all: Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+    let first = all["outputs"].as_object()?.values().next()?;
+    first.as_str().map(ToOwned::to_owned)
 }
 
 /// Everything read from disk, before any of it is used.
@@ -108,6 +118,15 @@ fn load(state: Value) -> Loaded {
             }
             Err(error) => problems.push(format!("settings.json: {error}")),
         }
+    }
+    // Chosen in the panel, so it wins over the file above but not over Lua.
+    if let Some(text) = lua_dir().and_then(|d| std::fs::read_to_string(d.join(LOOK_FILE)).ok())
+        && let Err(error) = config::add_look(&mut look, &text)
+    {
+        warn!("{LOOK_FILE}: {error}");
+    }
+    if look.wallpaper.is_empty() {
+        look.wallpaper = breadpaper().unwrap_or_default();
     }
     let runtime = lua_dir()
         .map_or(Ok(None), |dir| Runtime::load(&dir, state))
@@ -193,6 +212,7 @@ impl Knead {
         if self.world.look != look {
             self.world.set_look(look);
             self.apply_effects();
+            self.use_wallpaper();
             self.changed();
             let all = self.world.look.all();
             self.broadcast("settings", &all);
@@ -237,7 +257,8 @@ impl Knead {
                 ours |= name.is_some_and(|name| {
                     (json == Some(event.wd()) && JSON_FILES.contains(&name))
                         || (lua == Some(event.wd())
-                            && Path::new(name).extension().is_some_and(|e| e == "lua"))
+                            && (name == LOOK_FILE
+                                || Path::new(name).extension().is_some_and(|e| e == "lua")))
                 });
             }
             if ours {

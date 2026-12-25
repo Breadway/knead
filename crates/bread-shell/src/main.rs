@@ -1,5 +1,6 @@
 //! The bar, and everything that rises out of it.
 
+mod colours;
 mod find;
 mod host;
 mod keep;
@@ -33,6 +34,10 @@ pub enum Message {
         kept: Result<std::path::PathBuf, String>,
         copy_only: bool,
     },
+    /// A wallpaper to choose from.
+    Paper(std::path::PathBuf, image::RgbImage),
+    /// New colours are in place, or why not.
+    Coloured(Option<String>),
     /// The text found in a capture.
     Lines(std::path::PathBuf, Result<Vec<shell::Line>, String>),
     /// The bar was clicked, with the middle of what was clicked.

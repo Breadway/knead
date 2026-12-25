@@ -89,7 +89,7 @@ pub struct Shots {
     next: u32,
 }
 
-fn shown(picture: &RgbImage) -> Image {
+pub(super) fn shown(picture: &RgbImage) -> Image {
     let (w, h) = picture.dimensions();
     Image::from_rgb8(SharedPixelBuffer::clone_from_slice(picture.as_raw(), w, h))
 }

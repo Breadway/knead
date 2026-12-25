@@ -10,6 +10,7 @@ mod scene;
 mod scenes;
 mod scripts;
 mod state;
+mod wallpaper;
 
 use std::{
     io::{BufRead, BufReader, Write},
@@ -26,7 +27,18 @@ const USAGE: &str = "Usage:
   knead [COMMAND...]   Run in a window, and start COMMAND inside it
   knead msg JSON       Send one request to a running Knead";
 
+/// By default the allocator holds on to big blocks once it has seen a few, so
+/// reading one wallpaper would cost tens of megabytes for good.
+fn give_memory_back() {
+    // SAFETY: called before there are any other threads.
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 256 * 1024);
+        libc::mallopt(libc::M_ARENA_MAX, 2);
+    }
+}
+
 fn main() -> ExitCode {
+    give_memory_back();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("-h" | "--help") => {
