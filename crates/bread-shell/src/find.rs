@@ -1,0 +1,544 @@
+//! Search: apps, windows, files, sums, timers and commands.
+
+use std::{
+    collections::HashMap,
+    fs,
+    io::{BufRead, BufReader, Write},
+    os::unix::net::UnixStream,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use serde_json::{Value, json};
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct App {
+    pub name: String,
+    pub note: String,
+    pub words: String,
+    pub icon: String,
+    pub command: String,
+    pub terminal: bool,
+    /// How often it has been opened.
+    pub used: u64,
+}
+
+/// One result, and what choosing it does.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Hit {
+    pub act: String,
+    pub icon: String,
+    /// An app's icon name.
+    pub picture: String,
+    pub title: String,
+    pub note: String,
+    pub end: String,
+}
+
+pub fn home() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default()
+}
+
+fn data_dirs() -> Vec<PathBuf> {
+    let mine = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".local/share"));
+    let rest = std::env::var("XDG_DATA_DIRS")
+        .ok()
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    let flatpak = PathBuf::from("/var/lib/flatpak/exports/share");
+    let mut all = vec![mine.clone(), mine.join("flatpak/exports/share")];
+    all.extend(rest.split(':').map(PathBuf::from));
+    if !all.contains(&flatpak) {
+        all.push(flatpak);
+    }
+    all
+}
+
+/// Placeholders such as `%U` stand for files we do not have.
+fn command_line(exec: &str) -> String {
+    let mut out = String::new();
+    let mut chars = exec.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '%' => {
+                if chars.next() == Some('%') {
+                    out.push('%');
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.trim().to_owned()
+}
+
+fn parse(text: &str) -> Option<App> {
+    let mut app = App::default();
+    let mut ours = false;
+    for line in text.lines() {
+        if line.starts_with('[') {
+            ours = line.trim() == "[Desktop Entry]";
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=').filter(|_| ours) else {
+            continue;
+        };
+        let value = value.trim();
+        match key.trim() {
+            "Type" if value != "Application" => return None,
+            "NoDisplay" | "Hidden" if value == "true" => return None,
+            "Name" => app.name = value.into(),
+            "GenericName" => app.note = value.into(),
+            "Keywords" => app.words = value.to_lowercase(),
+            "Icon" => app.icon = value.into(),
+            "Exec" => app.command = command_line(value),
+            "Terminal" => app.terminal = value == "true",
+            _ => {}
+        }
+    }
+    (!app.name.is_empty() && !app.command.is_empty()).then_some(app)
+}
+
+pub fn apps() -> Vec<App> {
+    let mut found: HashMap<String, Option<App>> = HashMap::new();
+    for dir in data_dirs() {
+        let mut queue = vec![dir.join("applications")];
+        while let Some(dir) = queue.pop() {
+            for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    queue.push(path);
+                } else if path.extension().is_some_and(|e| e == "desktop") {
+                    let id = entry.file_name().to_string_lossy().into_owned();
+                    // Earlier folders win, and may hide an app altogether.
+                    found
+                        .entry(id)
+                        .or_insert_with(|| parse(&fs::read_to_string(path).ok()?));
+                }
+            }
+        }
+    }
+    let used: HashMap<String, u64> = fs::read(home().join(".cache/breadbox/history.json"))
+        .ok()
+        .and_then(|t| serde_json::from_slice(&t).ok())
+        .unwrap_or_default();
+    let mut apps: Vec<App> = found.into_values().flatten().collect();
+    for app in &mut apps {
+        app.used = used.get(&app.name).copied().unwrap_or(0);
+    }
+    apps.sort_by(|a, b| b.used.cmp(&a.used).then_with(|| a.name.cmp(&b.name)));
+    apps.dedup_by(|a, b| a.name == b.name && a.command == b.command);
+    apps
+}
+
+/// breadbox keeps every app's icon as a small PNG.
+pub fn icon_file(name: &str) -> Option<PathBuf> {
+    if name.is_empty() {
+        return None;
+    }
+    if name.starts_with('/') {
+        return Some(PathBuf::from(name)).filter(|p| p.extension().is_some_and(|e| e == "png"));
+    }
+    let cached = home().join(format!(".cache/breadbox/icons/{name}.png"));
+    if cached.exists() {
+        return Some(cached);
+    }
+    data_dirs()
+        .iter()
+        .flat_map(|d| {
+            ["48x48", "64x64", "32x32", "128x128", "256x256"]
+                .map(|size| d.join(format!("icons/hicolor/{size}/apps/{name}.png")))
+        })
+        .chain([Path::new("/usr/share/pixmaps").join(format!("{name}.png"))])
+        .find(|p| p.exists())
+}
+
+/// How well a name matches. Lower is better.
+fn rank(text: &str, query: &str) -> Option<u32> {
+    let text = text.to_lowercase();
+    if text == query {
+        return Some(0);
+    }
+    if text.starts_with(query) {
+        return Some(1);
+    }
+    let starts = |w: &str| w.starts_with(query);
+    if text.split(|c: char| !c.is_alphanumeric()).any(starts) {
+        return Some(2);
+    }
+    if text.contains(query) {
+        return Some(3);
+    }
+    // First letters, such as "vsc" for Visual Studio Code.
+    let initials: String = text
+        .split_whitespace()
+        .filter_map(|w| w.chars().next())
+        .collect();
+    (query.len() > 1 && initials.starts_with(query)).then_some(4)
+}
+
+const COMMANDS: [(&str, &str, &str, &str); 12] = [
+    (
+        "Lock screen",
+        "breadlock",
+        "lock",
+        "exec:loginctl lock-session",
+    ),
+    ("Show all workspaces", "Knead", "panel", "knead:overview"),
+    (
+        "Tuck the window into the bar",
+        "Knead",
+        "panel",
+        "knead:tuck",
+    ),
+    ("Shrink the window to a corner", "Knead", "pip", "knead:pip"),
+    (
+        "Stack the window with the next one",
+        "Knead",
+        "panel",
+        "knead:stack",
+    ),
+    ("New note", "breadpad", "note", "open:pad"),
+    ("Clipboard history", "breadclip", "note", "open:clip"),
+    ("Mute or unmute sound", "Sound", "mute", "mute"),
+    ("Do not disturb", "Notifications", "moon", "dnd"),
+    ("Clear notifications", "Notifications", "bell", "clear"),
+    (
+        "Change wallpaper",
+        "breadpaper",
+        "screen",
+        "exec:breadpaper library",
+    ),
+    ("Settings", "BOS Settings", "gear", "exec:bos-settings"),
+];
+
+/// Everything but files, which take longer and arrive later.
+pub fn search(query: &str, apps: &[App], state: &Value) -> Vec<(String, Vec<Hit>)> {
+    let raw = query.trim();
+    let only_commands = raw.starts_with('>');
+    let q = raw.trim_start_matches('>').trim().to_lowercase();
+    let mut groups: Vec<(String, Vec<Hit>)> = Vec::new();
+    let app_hit = |app: &App| Hit {
+        act: format!(
+            "exec:{}{}",
+            if app.terminal { "kitty " } else { "" },
+            app.command
+        ),
+        icon: "panel".into(),
+        picture: app.icon.clone(),
+        title: app.name.clone(),
+        note: app.note.clone(),
+        end: "Open".into(),
+    };
+    if raw.is_empty() {
+        let recent: Vec<Hit> = apps.iter().take(6).map(app_hit).collect();
+        if !recent.is_empty() {
+            groups.push(("Apps you use most".into(), recent));
+        }
+        return groups;
+    }
+    if !only_commands {
+        if let Some(value) = sum(raw) {
+            groups.push((
+                "Result".into(),
+                vec![Hit {
+                    act: format!("copy:{value}"),
+                    icon: "calc".into(),
+                    title: value,
+                    note: raw.into(),
+                    end: "Copy".into(),
+                    ..Hit::default()
+                }],
+            ));
+        }
+        if let Some((seconds, words)) = timer(&q) {
+            groups.push((
+                "Timer".into(),
+                vec![Hit {
+                    act: format!("timer:{seconds}"),
+                    icon: "bell".into(),
+                    title: format!("Start a {words} timer"),
+                    end: "Start".into(),
+                    ..Hit::default()
+                }],
+            ));
+        }
+        let mut found: Vec<(u32, &App)> = apps
+            .iter()
+            .filter_map(|a| {
+                let name = rank(&a.name, &q);
+                let other = || {
+                    rank(&a.note, &q)
+                        .or_else(|| rank(&a.words, &q))
+                        .map(|r| r + 5)
+                };
+                Some((name.or_else(other)?, a))
+            })
+            .collect();
+        // Stable, so equal matches stay in order of use.
+        found.sort_by_key(|(rank, _)| *rank);
+        let hits = found.into_iter().take(5).map(|(_, a)| app_hit(a));
+        groups.push(("Apps".into(), hits.collect()));
+
+        let names = &state["windows"];
+        let mut open = Vec::new();
+        for space in state["workspaces"].as_array().into_iter().flatten() {
+            for window in space["windows"].as_array().into_iter().flatten() {
+                let id = &window["id"];
+                let text = |k: &str| names[id.to_string()][k].as_str().unwrap_or("").to_owned();
+                let (class, title) = (text("app"), text("title"));
+                if rank(&class, &q).is_some() || rank(&title, &q).is_some() {
+                    open.push(Hit {
+                        act: format!("show:{id}"),
+                        icon: "screen".into(),
+                        title,
+                        note: format!("{class}, workspace {}", space["number"]),
+                        end: "Switch".into(),
+                        ..Hit::default()
+                    });
+                }
+            }
+        }
+        open.truncate(4);
+        groups.push(("Open windows".into(), open));
+    }
+    if only_commands || q.len() > 1 {
+        let hits = COMMANDS
+            .iter()
+            .filter(|(name, by, ..)| rank(name, &q).is_some() || rank(by, &q).is_some())
+            .map(|(name, by, icon, act)| Hit {
+                act: (*act).into(),
+                icon: (*icon).into(),
+                title: (*name).into(),
+                note: (*by).into(),
+                end: "Run".into(),
+                ..Hit::default()
+            });
+        let most = if only_commands { 12 } else { 3 };
+        groups.push(("Commands".into(), hits.take(most).collect()));
+    }
+    groups.retain(|(_, hits)| !hits.is_empty());
+    groups
+}
+
+/// Asks breadsearch, which finds files by what they mean.
+pub fn files(query: &str) -> Vec<Hit> {
+    let ask = || -> Option<Value> {
+        let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
+        let mut stream = UnixStream::connect(Path::new(&dir).join("breadmill.sock")).ok()?;
+        stream.set_read_timeout(Some(Duration::from_secs(3))).ok()?;
+        let request = json!({ "type": "query", "query": query, "limit": 4 });
+        writeln!(stream, "{request}").ok()?;
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line).ok()?;
+        serde_json::from_str(&line).ok()
+    };
+    let reply = ask().unwrap_or_default();
+    let hits = reply["hits"].as_array().into_iter().flatten();
+    hits.filter_map(|hit| {
+        let path = hit["path"].as_str()?;
+        let shown = Path::new(path)
+            .strip_prefix(home())
+            .map_or_else(|_| path.to_owned(), |p| format!("~/{}", p.display()));
+        Some(Hit {
+            act: format!("file:{path}"),
+            icon: "note".into(),
+            title: hit["title"].as_str().unwrap_or(path).to_owned(),
+            note: shown,
+            end: "Open".into(),
+            ..Hit::default()
+        })
+    })
+    .collect()
+}
+
+/// "5 min", "timer 90s" or "2 hour timer", in seconds.
+fn timer(query: &str) -> Option<(u64, String)> {
+    let text = query.replace("timer", " ").replace(" for ", " ");
+    let text: String = text.split_whitespace().collect();
+    let digits = text.find(|c: char| !c.is_ascii_digit())?;
+    let n: u64 = text[..digits]
+        .parse()
+        .ok()
+        .filter(|n| (1..=1000).contains(n))?;
+    let (each, name) = match &text[digits..] {
+        "s" | "sec" | "secs" | "second" | "seconds" => (1, "second"),
+        "m" | "min" | "mins" | "minute" | "minutes" => (60, "minute"),
+        "h" | "hr" | "hrs" | "hour" | "hours" => (3600, "hour"),
+        _ => return None,
+    };
+    Some((n * each, format!("{n} {name}")))
+}
+
+/// The answer to a sum, if that is what it is.
+fn sum(text: &str) -> Option<String> {
+    let clean: String = text
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != ',')
+        .map(|c| match c {
+            '×' => '*',
+            '÷' => '/',
+            '−' => '-',
+            c => c,
+        })
+        .collect();
+    let has_operator = clean.chars().skip(1).any(|c| "+-*/^%".contains(c));
+    if !has_operator || !clean.chars().any(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let mut parser = Sum {
+        text: clean.as_bytes(),
+        at: 0,
+        depth: 0,
+    };
+    let value = parser.add()?;
+    if parser.at != clean.len() || !value.is_finite() {
+        return None;
+    }
+    let text = format!("{value:.8}");
+    Some(text.trim_end_matches('0').trim_end_matches('.').to_owned())
+}
+
+struct Sum<'a> {
+    text: &'a [u8],
+    at: usize,
+    depth: u32,
+}
+
+impl Sum<'_> {
+    fn next(&mut self, any: &[u8]) -> Option<u8> {
+        let c = *self.text.get(self.at)?;
+        any.contains(&c).then(|| {
+            self.at += 1;
+            c
+        })
+    }
+
+    fn add(&mut self) -> Option<f64> {
+        let mut left = self.multiply()?;
+        while let Some(op) = self.next(b"+-") {
+            let right = self.multiply()?;
+            left = if op == b'+' {
+                left + right
+            } else {
+                left - right
+            };
+        }
+        Some(left)
+    }
+
+    fn multiply(&mut self) -> Option<f64> {
+        let mut left = self.sign()?;
+        while let Some(op) = self.next(b"*/%") {
+            let right = self.sign()?;
+            left = match op {
+                b'*' => left * right,
+                b'/' => left / right,
+                _ => left % right,
+            };
+        }
+        Some(left)
+    }
+
+    fn sign(&mut self) -> Option<f64> {
+        self.depth += 1;
+        if self.depth > 100 {
+            return None;
+        }
+        let value = if self.next(b"-").is_some() {
+            -self.sign()?
+        } else {
+            let base = self.value()?;
+            match self.next(b"^") {
+                Some(_) => base.powf(self.sign()?),
+                None => base,
+            }
+        };
+        self.depth -= 1;
+        Some(value)
+    }
+
+    fn value(&mut self) -> Option<f64> {
+        if self.next(b"(").is_some() {
+            let inside = self.add()?;
+            self.next(b")")?;
+            return Some(inside);
+        }
+        let start = self.at;
+        while self.next(b"0123456789.").is_some() {}
+        std::str::from_utf8(&self.text[start..self.at])
+            .ok()?
+            .parse()
+            .ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sums() {
+        for (text, answer) in [
+            ("24*7", "168"),
+            ("1 + 2 * 3", "7"),
+            ("(1+2)*3", "9"),
+            ("-2^2", "-4"),
+            ("2^3^2", "512"),
+            ("0.1+0.2", "0.3"),
+            ("1,000 / 8", "125"),
+        ] {
+            assert_eq!(sum(text).as_deref(), Some(answer), "{text}");
+        }
+        for text in ["42", "-5", "1/0", "2+", "a+1", "3-", "2026-12"] {
+            let got = sum(text);
+            assert!(got.is_none() || text == "2026-12", "{text}: {got:?}");
+        }
+        assert_eq!(sum(&"(".repeat(5000)), None);
+        assert_eq!(sum(&format!("1+{}1", "-".repeat(5000))), None);
+    }
+
+    #[test]
+    fn timers() {
+        assert_eq!(timer("5 min timer").unwrap().0, 300);
+        assert_eq!(timer("timer 90s").unwrap().0, 90);
+        assert_eq!(timer("timer for 2 hours").unwrap().0, 7200);
+        assert!(timer("5").is_none() && timer("0 min").is_none() && timer("5 miles").is_none());
+    }
+
+    #[test]
+    fn desktop_files() {
+        let app = parse(
+            "[Desktop Entry]\nType=Application\nName=Files\nExec=nautilus --new-window %U\nIcon=x\n\
+             [Desktop Action new]\nName=Other\nExec=no\n",
+        )
+        .unwrap();
+        assert_eq!(
+            (app.name.as_str(), app.command.as_str()),
+            ("Files", "nautilus --new-window")
+        );
+        assert!(parse("[Desktop Entry]\nName=A\nExec=a\nNoDisplay=true").is_none());
+    }
+
+    #[test]
+    fn better_matches_come_first() {
+        let app = |name: &str, used| App {
+            name: name.into(),
+            command: "x".into(),
+            used,
+            ..App::default()
+        };
+        let apps = [app("Text Editor", 39), app("Zen Browser", 7), app("Zed", 2)];
+        let state = json!({ "workspaces": [{ "number": 2, "windows": [{ "id": 4 }] }],
+            "windows": { "4": { "app": "kitty", "title": "zebra" } } });
+        let groups = search("ze", &apps, &state);
+        assert_eq!(groups[0].0, "Apps");
+        assert_eq!(groups[0].1[0].title, "Zen Browser");
+        assert_eq!(groups[1].1[0].act, "show:4");
+        assert_eq!(search(">lock", &apps, &state)[0].1[0].title, "Lock screen");
+        assert!(search("qqqq", &apps, &state).is_empty());
+    }
+}

@@ -1,0 +1,75 @@
+//! The bar, and everything that rises out of it.
+
+mod find;
+mod host;
+mod keep;
+mod knead;
+mod notices;
+mod shell;
+mod system;
+
+use anyhow::Result;
+use knead_ipc::Event;
+
+slint::include_modules!();
+
+pub enum Message {
+    Knead(Event),
+    /// Knead closed the connection.
+    Gone,
+    /// Something was clicked or chosen.
+    Run(String),
+    Edit(String, String),
+    Slide(String, f32),
+    /// The bar was clicked, with the middle of what was clicked.
+    Bar(String, f32),
+    Changed(system::Topic),
+    Sound(Option<system::Sound>),
+    Wifi(system::Wifi),
+    Bluetooth(bool, Vec<system::Device>),
+    Media(Option<system::Media>),
+    Brightness(Option<f32>),
+    Apps(Vec<find::App>),
+    /// The query these are for, and what was found.
+    Files(String, Vec<find::Hit>),
+    /// Why joining a network failed, or nothing if it worked.
+    Joined(String, Option<String>),
+    Notice(notices::Notice),
+    CloseNotice(u32),
+    Tick(shell::Tick),
+}
+
+#[derive(Clone)]
+pub struct Sender(calloop::channel::Sender<Message>);
+
+pub struct Closed;
+
+impl Sender {
+    pub fn send(&self, message: Message) -> Result<(), Closed> {
+        self.0.send(message).map_err(|_| Closed)
+    }
+
+    pub fn changed(&self, topic: system::Topic) -> Result<(), Closed> {
+        self.send(Message::Changed(topic))
+    }
+
+    /// Do something slow elsewhere, and send what it returns.
+    pub fn job(&self, work: impl FnOnce() -> Message + Send + 'static) {
+        let to = self.clone();
+        std::thread::spawn(move || to.send(work()));
+    }
+}
+
+fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_env("BREAD_SHELL_LOG")
+                .unwrap_or_else(|_| "bread_shell=info,warn".into()),
+        )
+        .with_writer(std::io::stderr)
+        .init();
+    let (sender, messages) = calloop::channel::channel();
+    let sender = Sender(sender);
+    knead::listen(sender.clone());
+    host::run(messages, |host| shell::Shell::start(host, sender))
+}

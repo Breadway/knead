@@ -1,0 +1,450 @@
+import {
+    Act, Button, Field, Glyph, Graph, Group, Heading, Item, Press, Row, Section, Slide, Sub, Switch,
+    Theme, Tile, Toggle, Words
+} from "parts.slint";
+
+export struct Note {
+    id: string,
+    app: string,
+    title: string,
+    body: string,
+    at: string,
+    urgent: bool,
+    acts: [string],
+}
+
+export struct Day {
+    text: string,
+    today: bool,
+}
+
+component Title inherits HorizontalLayout {
+    in property <string> text;
+    in property <string> note;
+    min-height: 36px;
+    spacing: 10px;
+    Heading { text: root.text; horizontal-stretch: 1; }
+    if root.note != "": Sub { text: root.note; }
+    VerticalLayout { alignment: center; spacing: 0; HorizontalLayout { spacing: 6px; @children } }
+}
+
+component Rows inherits VerticalLayout {
+    in property <[Item]> items;
+    for item in root.items: Row {
+        item: item;
+        clicked => { Act.run(item.id); }
+    }
+}
+
+component Buttons inherits HorizontalLayout {
+    in property <[Item]> items;
+    spacing: 8px;
+    alignment: start;
+    for item in root.items: Button {
+        text: item.title;
+        icon: item.icon;
+        primary: item.on;
+        clicked => { Act.run(item.id); }
+    }
+}
+
+export component NoteCard inherits Rectangle {
+    in property <Note> note;
+    in property <bool> bare;
+    border-radius: 14px;
+    background: bare ? transparent : Theme.raise;
+    border-width: note.urgent && !bare ? 1.5px : 0;
+    border-color: Theme.red;
+    VerticalLayout {
+        padding: bare ? 4px : 12px;
+        padding-right: 34px;
+        spacing: 2px;
+        Sub { text: note.app + ", " + note.at; overflow: elide; }
+        Words { text: note.title; color: note.urgent ? Theme.red : Theme.fg; wrap: word-wrap; }
+        if note.body != "": Sub { text: note.body; wrap: word-wrap; }
+        if note.acts.length > 0: HorizontalLayout {
+            padding-top: 8px;
+            spacing: 8px;
+            alignment: start;
+            for act[i] in note.acts: Button {
+                small: true;
+                text: act;
+                clicked => { Act.run("act:" + note.id + ":" + i); }
+            }
+        }
+    }
+    close := Press {
+        x: parent.width - 34px;
+        y: 2px;
+        width: 30px;
+        height: 30px;
+        clicked => { Act.run("drop:" + note.id); }
+        accessible-role: button;
+        accessible-label: "Dismiss " + note.title;
+        accessible-action-default => { Act.run("drop:" + note.id); }
+        Glyph { name: "x"; tint: close.has-hover ? Theme.fg : Theme.mute; size: 14px; }
+    }
+}
+
+component Control inherits VerticalLayout {
+    in property <[Item]> quick;
+    in property <float> volume;
+    in property <bool> muted;
+    in property <float> brightness;
+    in property <[Item]> sinks;
+    in property <[Item]> power;
+    spacing: 8px;
+    Title { text: "Control panel"; Button { icon: "gear"; text: "Settings"; clicked => { Act.run("exec:bos-settings"); } } }
+    for pair in 2: HorizontalLayout {
+        spacing: 8px;
+        for side in 2: Tile {
+            width: (root.width - 8px) / 2;
+            item: root.quick[pair * 2 + side];
+            clicked => { Act.run(self.item.id); }
+        }
+    }
+    Slide { text: "Volume"; icon: root.muted ? "mute" : "vol"; value: root.volume; maximum: 150; moved(v) => { Act.slide("volume", v); } }
+    if root.brightness >= 0: Slide { text: "Brightness"; icon: "sun"; value: root.brightness; moved(v) => { Act.slide("brightness", v); } }
+    if root.sinks.length > 1: VerticalLayout {
+        Section { text: "Play sound through"; }
+        Rows { items: root.sinks; }
+    }
+    HorizontalLayout {
+        padding-top: 8px;
+        spacing: 8px;
+        for item in root.power: Button {
+            horizontal-stretch: 1;
+            text: item.title;
+            alarm: item.on;
+            clicked => { Act.run(item.id); }
+        }
+    }
+}
+
+component Wifi inherits VerticalLayout {
+    in property <bool> on;
+    in property <string> name;
+    in property <string> address;
+    in property <[Item]> networks;
+    in property <string> asking;
+    in property <string> trouble;
+    Toggle { title: true; text: "Wi-Fi"; on: root.on; clicked => { Act.run("wifi"); } }
+    if !root.on: Sub { text: "Turn Wi-Fi on to see nearby networks."; }
+    if root.on && root.name != "": Rectangle {
+        border-radius: 14px;
+        background: Theme.raise;
+        VerticalLayout {
+            padding: 12px;
+            Words { text: root.name; }
+            Sub { text: root.address != "" ? root.address : "Connecting"; }
+        }
+    }
+    if root.asking != "": VerticalLayout {
+        Section { text: "Password for " + root.asking; }
+        password := Field {
+            placeholder: "Password";
+            secret: true;
+            accepted => { Act.edit("wifi-password", self.text); }
+            init => { self.take-focus(); }
+        }
+    }
+    if root.trouble != "": Sub { text: root.trouble; color: Theme.amber; wrap: word-wrap; min-height: 28px; }
+    if root.on: Section { text: "Nearby"; }
+    if root.on: Rows { items: root.networks; }
+}
+
+component Bluetooth inherits VerticalLayout {
+    in property <bool> on;
+    in property <[Item]> devices;
+    Toggle { title: true; text: "Bluetooth"; on: root.on; clicked => { Act.run("bt"); } }
+    if !root.on: Sub { text: "Turn Bluetooth on to connect a device."; }
+    if root.on: Rows { items: root.devices; }
+    if root.on && root.devices.length == 0: Sub { text: "No devices are paired yet."; }
+    if root.on: HorizontalLayout {
+        padding-top: 10px;
+        alignment: start;
+        Button { text: "Pair a new device"; clicked => { Act.run("exec:bos-settings"); } }
+    }
+}
+
+component System inherits VerticalLayout {
+    in property <string> power;
+    in property <string> cpu;
+    in property <[float]> cpu-history;
+    in property <string> net;
+    in property <[float]> net-history;
+    in property <string> memory;
+    in property <float> memory-used;
+    spacing: 8px;
+    Title { text: "System"; note: root.power; }
+    Graph { text: "Processor"; end: root.cpu; values: root.cpu-history; }
+    Graph { text: "Network"; end: root.net; values: root.net-history; }
+    Rectangle {
+        height: 62px;
+        border-radius: 14px;
+        background: Theme.raise;
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+            HorizontalLayout { Words { text: "Memory"; horizontal-stretch: 1; } Words { text: root.memory; } }
+            Rectangle {
+                height: 6px;
+                border-radius: 3px;
+                background: Theme.raise2;
+                Rectangle { x: 0; width: parent.width * root.memory-used; border-radius: 3px; background: Theme.accent; }
+            }
+        }
+    }
+}
+
+component Media inherits VerticalLayout {
+    in property <string> title;
+    in property <string> artist;
+    in property <bool> playing;
+    in property <float> position;
+    in property <string> elapsed;
+    spacing: 12px;
+    VerticalLayout {
+        padding-top: 6px;
+        Heading { text: root.title; overflow: elide; }
+        Sub { text: root.artist; overflow: elide; }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        Button { icon: "prev"; clicked => { Act.run("media:previous"); } }
+        Button { icon: root.playing ? "pause" : "play"; primary: true; clicked => { Act.run("media:play-pause"); } }
+        Button { icon: "next"; clicked => { Act.run("media:next"); } }
+    }
+    if root.position >= 0: Slide { text: "Position"; icon: "music"; value: root.position; moved(v) => { Act.slide("position", v); } }
+    if root.position >= 0: Sub { text: root.elapsed; }
+}
+
+component Clock inherits HorizontalLayout {
+    in property <[Note]> notes;
+    in property <string> month;
+    in property <[Day]> days;
+    in property <bool> quiet;
+    spacing: 24px;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        width: root.width - 274px;
+        alignment: start;
+        spacing: 8px;
+        Title { text: "Notifications"; if root.notes.length > 0: Button { text: "Clear all"; clicked => { Act.run("clear"); } } }
+        for note in root.notes: NoteCard { note: note; }
+        if root.notes.length == 0: Sub { text: "Nothing new. Notifications you miss will wait here."; wrap: word-wrap; }
+    }
+    VerticalLayout {
+        width: 250px;
+        alignment: start;
+        Title { text: root.month; }
+        for week in ceil(root.days.length / 7): HorizontalLayout {
+            for column in 7: Rectangle {
+                property <Day> day: root.days[week * 7 + column];
+                height: 31px;
+                width: 250px / 7;
+                border-radius: 10px;
+                background: day.today ? Theme.accent : transparent;
+                Words {
+                    text: day.text;
+                    font-size: 12.5px;
+                    horizontal-alignment: center;
+                    color: day.today ? Theme.on : week == 0 ? Theme.mute : Theme.fg;
+                }
+            }
+        }
+        Rectangle { height: 12px; }
+        Toggle { text: "Do not disturb"; note: "Urgent ones still show"; on: root.quiet; clicked => { Act.run("dnd"); } }
+    }
+}
+
+component Find inherits VerticalLayout {
+    in property <[Group]> groups;
+    in property <int> selected;
+    in property <string> query;
+    spacing: 4px;
+    Field {
+        placeholder: "Search apps, files, windows and settings";
+        edited(text) => { Act.edit("find", text); }
+        accepted => { Act.run("go"); }
+        key(text, control) => {
+            if (text == Key.UpArrow) { Act.run("move:-1"); return true; }
+            if (text == Key.DownArrow || text == Key.Tab) { Act.run("move:1"); return true; }
+            return false;
+        }
+        init => { self.text = root.query; self.take-focus(); }
+    }
+    for group in root.groups: VerticalLayout {
+        Section { text: group.title; }
+        for item in group.items: Row {
+            item: item;
+            selected: item.on;
+            clicked => { Act.run(item.id); }
+        }
+    }
+    if root.groups.length == 0: Sub {
+        min-height: 40px;
+        text: root.query == "" ? "Type > for commands, or a sum like 24*7." : "No matches. Try an app, a window title or a setting.";
+    }
+}
+
+component Clip inherits VerticalLayout {
+    in property <[Item]> items;
+    in property <[Item]> filters;
+    spacing: 8px;
+    Title { text: "Clipboard"; for f in root.filters: Button { text: f.title; primary: f.on; small: true; clicked => { Act.run(f.id); } } }
+    Field {
+        placeholder: "Search what you copied";
+        edited(text) => { Act.edit("clip", text); }
+        accepted => { Act.run("go"); }
+        key(text, control) => {
+            if (text == Key.UpArrow) { Act.run("move:-1"); return true; }
+            if (text == Key.DownArrow) { Act.run("move:1"); return true; }
+            if (text == Key.Delete && self.text == "") { Act.run("clip-remove"); return true; }
+            if (control && text == "p") { Act.run("clip-pin"); return true; }
+            return false;
+        }
+        init => { self.take-focus(); }
+    }
+    VerticalLayout {
+        for item in root.items: Row { item: item; selected: item.on; clicked => { Act.run(item.id); } }
+        if root.items.length == 0: Sub { min-height: 40px; text: "Nothing here. Copy something and it will show up."; }
+    }
+    Sub { text: "Ctrl+P pins, Delete removes"; }
+}
+
+component Pad inherits VerticalLayout {
+    in property <[Item]> kinds;
+    in property <string> hint;
+    spacing: 12px;
+    Title { text: "New note"; }
+    Field {
+        placeholder: "Pack calculator at 7pm";
+        edited(text) => { Act.edit("pad", text); }
+        accepted => { Act.run("save-note"); }
+        init => { self.take-focus(); }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        for kind in root.kinds: Button { icon: kind.icon; text: kind.title; primary: kind.on; clicked => { Act.run(kind.id); } }
+    }
+    Sub { text: root.hint; }
+}
+
+component Live inherits VerticalLayout {
+    in property <string> what;
+    in property <string> big;
+    in property <float> part;
+    in property <[Item]> buttons;
+    padding-top: 6px;
+    Sub { text: root.what; }
+    Words { text: root.big; font-size: 48px; }
+    Rectangle {
+        height: 6px;
+        border-radius: 3px;
+        background: Theme.raise2;
+        Rectangle { x: 0; width: parent.width * clamp(root.part, 0, 1); border-radius: 3px; background: Theme.accent; }
+    }
+    Rectangle { height: 14px; }
+    Buttons { items: root.buttons; }
+}
+
+export component Panel inherits Window {
+    in property <string> view;
+    // Taller contents scroll.
+    in property <length> most: 900px;
+    out property <length> tall: min(contents.preferred-height, most);
+
+    in property <[Item]> quick;
+    in property <float> volume;
+    in property <bool> muted;
+    in property <float> brightness: -1;
+    in property <[Item]> sinks;
+    in property <[Item]> power;
+
+    in property <bool> wifi-on;
+    in property <string> wifi-name;
+    in property <string> wifi-address;
+    in property <[Item]> networks;
+    in property <string> wifi-asking;
+    in property <string> wifi-trouble;
+
+    in property <bool> bt-on;
+    in property <[Item]> devices;
+
+    in property <string> power-text;
+    in property <string> cpu;
+    in property <[float]> cpu-history;
+    in property <string> net;
+    in property <[float]> net-history;
+    in property <string> memory;
+    in property <float> memory-used;
+
+    in property <string> media-title;
+    in property <string> media-artist;
+    in property <bool> media-playing;
+    in property <float> media-position: -1;
+    in property <string> media-elapsed;
+
+    in property <[Note]> notes;
+    in property <string> month;
+    in property <[Day]> days;
+    in property <bool> quiet;
+
+    in property <[Group]> groups;
+    in property <string> query;
+    in property <[Item]> clips;
+    in property <[Item]> clip-filters;
+    in property <[Item]> kinds;
+    in property <string> pad-hint;
+
+    in property <string> live-what;
+    in property <string> live-big;
+    in property <float> live-part;
+    in property <[Item]> live-buttons;
+
+    title: "Panel";
+    background: transparent;
+    default-font-family: Theme.font;
+
+    Flickable {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        content-height: contents.preferred-height;
+        interactive: contents.preferred-height > root.most;
+        contents := VerticalLayout {
+            width: root.width;
+            padding: 8px;
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-bottom: 16px;
+            if root.view == "control": Control { quick: root.quick; volume: root.volume; muted: root.muted; brightness: root.brightness; sinks: root.sinks; power: root.power; }
+            if root.view == "wifi": Wifi { on: root.wifi-on; name: root.wifi-name; address: root.wifi-address; networks: root.networks; asking: root.wifi-asking; trouble: root.wifi-trouble; }
+            if root.view == "bt": Bluetooth { on: root.bt-on; devices: root.devices; }
+            if root.view == "system": System { power: root.power-text; cpu: root.cpu; cpu-history: root.cpu-history; net: root.net; net-history: root.net-history; memory: root.memory; memory-used: root.memory-used; }
+            if root.view == "media": Media { title: root.media-title; artist: root.media-artist; playing: root.media-playing; position: root.media-position; elapsed: root.media-elapsed; }
+            if root.view == "clock": Clock { notes: root.notes; month: root.month; days: root.days; quiet: root.quiet; }
+            if root.view == "find": Find { groups: root.groups; query: root.query; }
+            if root.view == "clip": Clip { items: root.clips; filters: root.clip-filters; }
+            if root.view == "pad": Pad { kinds: root.kinds; hint: root.pad-hint; }
+            if root.view == "live": Live { what: root.live-what; big: root.live-big; part: root.live-part; buttons: root.live-buttons; }
+        }
+    }
+}
+
+export component Toast inherits Window {
+    in property <Note> note;
+    out property <length> tall: card.preferred-height;
+    title: "Notification";
+    background: transparent;
+    default-font-family: Theme.font;
+    card := VerticalLayout {
+        width: root.width;
+        padding: 12px;
+        NoteCard { note: root.note; bare: true; }
+    }
+}

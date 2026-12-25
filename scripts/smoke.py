@@ -595,13 +595,14 @@ def main():
     check("leaves no sockets behind", not os.path.exists(os.environ["KNEAD_SOCKET"]))
 
 
-try:
-    main()
-finally:
-    for app in apps:
-        app.kill()
-    log = open(os.environ["KNEAD_LOGFILE"]).read()
-    check("nothing alarming in the log", "ERROR" not in log and "panicked" not in log)
-    if failures:
-        print(log[-3000:])
-sys.exit(bool(failures))
+if __name__ == "__main__":
+    try:
+        main()
+    finally:
+        for app in apps:
+            app.kill()
+        log = open(os.environ["KNEAD_LOGFILE"]).read()
+        check("nothing alarming in the log", "ERROR" not in log and "panicked" not in log)
+        if failures:
+            print(log[-3000:])
+    sys.exit(bool(failures))

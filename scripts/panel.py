@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Uses the bar and panel with real key and mouse events.
+
+Run it with: scripts/panel.sh [SCREENSHOT_DIR]
+It has its own message bus and home folder, and changes no real settings.
+"""
+
+import os
+import sqlite3
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(__file__))
+import smoke
+from smoke import ALT, ask, check, do, pixels, shot, terminal, until, windows
+
+HOME = os.environ["HOME"]
+DATA = HOME + "/.local/share"
+KEYS = dict(zip("qwertyuiop", range(16, 26))) | dict(zip("asdfghjkl", range(30, 39)))
+KEYS |= dict(zip("zxcvbnm", range(44, 51))) | dict(zip("1234567890", range(2, 12)))
+KEYS |= {" ": 57, "\n": 28, "esc": 1, "down": 108, "*": 9, "backspace": 14}
+smoke.KEYS = KEYS
+
+
+def write(keys, text):
+    for c in text:
+        keys.tap(c, *([smoke.SHIFT] if c == "*" else []))
+
+
+def prepare():
+    os.makedirs(DATA + "/breadclip")
+    db = sqlite3.connect(DATA + "/breadclip/history.db")
+    db.execute(
+        "CREATE TABLE history (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp INTEGER NOT NULL,"
+        " mime_type TEXT NOT NULL, content TEXT, image_path TEXT, content_hash TEXT NOT NULL UNIQUE,"
+        " pinned INTEGER NOT NULL DEFAULT 0, is_primary INTEGER NOT NULL DEFAULT 0)"
+    )
+    for i, text in enumerate(("first thing", "second thing", "https://bos.breadway.dev")):
+        row = (int(time.time()) - 600 + i, "text/plain", text, str(i))
+        db.execute("INSERT INTO history (timestamp, mime_type, content, content_hash) VALUES (?,?,?,?)", row)
+    db.commit()
+    os.makedirs(DATA + "/applications")
+    with open(DATA + "/applications/zztest.desktop", "w") as f:
+        f.write(f"[Desktop Entry]\nType=Application\nName=Zztest App\nExec=touch {HOME}/launched %U\n")
+    return db
+
+
+def panel_height():
+    """How far down the middle of the screen the panel reaches."""
+    column = [row[0] for row in pixels(960, 40, 1, 900)]
+    return next((i for i, p in enumerate(column) if p == (0x20, 0x50, 0x60)), 900)
+
+
+def pasted():
+    out = subprocess.run(["wl-paste", "-n"], capture_output=True, text=True, timeout=5)
+    return out.stdout
+
+
+def notify(*args):
+    return subprocess.run(["notify-send", *args], capture_output=True, text=True, timeout=10).stdout
+
+
+def main():
+    db = prepare()
+    keys = smoke.Input()
+    terminal("under", "-o", "background=#205060")
+    check("windows make room for the bar", windows()[1]["rect"]["y"] == 50, windows()[1]["rect"]["y"])
+    keys.move(960, 800)
+
+    keys.tap(" ", ALT)
+    time.sleep(0.9)
+    check("Super+Space opens search", panel_height() > 60, panel_height())
+    write(keys, "zzt")
+    time.sleep(0.6)
+    shot("find")
+    keys.tap("\n")
+    until("Enter opens an app", lambda: os.path.exists(HOME + "/launched"), 3)
+    time.sleep(0.7)
+    check("and closes the panel", panel_height() < 20, panel_height())
+
+    do("panel", open="find")
+    time.sleep(0.6)
+    write(keys, "24*7")
+    time.sleep(0.4)
+    keys.tap("\n")
+    time.sleep(0.5)
+    check("a sum is copied", pasted() == "168", pasted())
+
+    keys.tap("v", ALT)
+    time.sleep(0.8)
+    shot("clip")
+    keys.tap("down")
+    keys.tap("\n")
+    time.sleep(0.5)
+    check("clipboard history copies the chosen one", pasted() == "second thing", pasted())
+
+    keys.tap("u", ALT)
+    time.sleep(0.6)
+    write(keys, "buy milk")
+    time.sleep(0.4)
+    shot("pad")
+    keys.tap("\n")
+    time.sleep(0.6)
+    notes = open(DATA + "/breadpad/notes.jsonl").read()
+    check("a note is saved with its type", '"body":"buy milk"' in notes and '"type":"todo"' in notes)
+    shot("saved")
+
+    do("panel", open="find")
+    time.sleep(0.5)
+    write(keys, "3 s")
+    time.sleep(0.4)
+    keys.tap("\n")
+    time.sleep(1.2)
+    shot("timer")
+    time.sleep(3)
+    shot("timer-done")
+
+    notify("-u", "critical", "Battery low", "Plug in <b>soon</b> &amp; save")
+    time.sleep(0.9)
+    shot("notice")
+    near = pixels(1700, 60, 60, 60)
+    check("a notification shows", any(p != (0x20, 0x50, 0x60) for row in near for p in row))
+    do("panel", open="clock")
+    time.sleep(0.9)
+    shot("clock")
+    keys.tap("esc")
+    time.sleep(0.7)
+    check("Escape closes the panel", panel_height() < 20, panel_height())
+
+    do("panel", open="control")
+    time.sleep(0.9)
+    shot("control")
+    keys.click(500, 800)
+    time.sleep(0.7)
+    shot("dismissed")
+    check("clicking a window closes the panel", pixels(1700, 300, 1, 1)[0][0] == (0x20, 0x50, 0x60))
+    for view in ("system", "wifi", "bt"):
+        do("panel", open=view)
+        time.sleep(0.9)
+        shot(view)
+        keys.tap("esc")
+        time.sleep(0.5)
+
+    keys.tap("s", ALT)
+    time.sleep(0.9)
+    shot("shelf")
+    check("a window can go in the bar", smoke.placed("shelf") == [1])
+    keys.click(150, 20)
+    time.sleep(0.9)
+    check("clicking it there brings it back", smoke.focused() == 1, smoke.placed("shelf"))
+
+    do("fullscreen")
+    time.sleep(0.9)
+    shot("full")
+    check("the bar leaves for full screen", pixels(960, 5, 1, 1)[0][0] == (0x20, 0x50, 0x60))
+    check("but an urgent notification stays", pixels(1700, 5, 1, 1)[0][0] != (0x20, 0x50, 0x60))
+    do("fullscreen")
+    time.sleep(0.7)
+
+    pid = subprocess.check_output(["pgrep", "-n", "bread-shell"], text=True).strip()
+    pss = next(line for line in open(f"/proc/{pid}/smaps_rollup") if line.startswith("Pss:"))
+    print(f"      the shell uses {int(pss.split()[1]) / 1024:.0f} MB")
+    os.kill(int(pid), 9)
+    time.sleep(1.5)
+    again = subprocess.run(["pgrep", "-n", "bread-shell"], capture_output=True, text=True).stdout.strip()
+    check("the shell comes back after a crash", again not in ("", pid))
+    check("and the window under it stayed", 1 in windows() and windows()[1]["rect"]["y"] == 50)
+    db.close()
+    do("exit")
+    time.sleep(1)
+    check("it leaves with Knead", not os.path.exists(f"/proc/{again}"))
+
+
+try:
+    main()
+finally:
+    for app in smoke.apps:
+        app.kill()
+    log = open(os.environ["KNEAD_LOGFILE"]).read()
+    check("nothing alarming in the log", "ERROR" not in log and "panicked" not in log)
+    if smoke.failures:
+        print(log[-3000:])
+sys.exit(bool(smoke.failures))

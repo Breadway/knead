@@ -1,0 +1,1616 @@
+//! What the bar and panel show, and what happens when they are used.
+
+use std::{
+    collections::{HashMap, HashSet},
+    io::Write,
+    path::Path,
+    process::{Command, Stdio},
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+use anyhow::Result;
+use calloop::RegistrationToken;
+use chrono::{Datelike, Local, Timelike};
+use serde_json::{Value, json};
+use slint::{
+    Color, ComponentHandle, Image, ModelRc, PhysicalSize, SharedString, VecModel,
+    platform::software_renderer::MinimalSoftwareWindow,
+};
+
+use crate::{
+    Act, Bar, Day, Group, Item, Message, Note, Panel, Sender, Space, Theme, Toast,
+    find::{self, Hit},
+    host::{App, Host, Place},
+    keep, knead,
+    notices::{self, Notice},
+    system::{self, Topic},
+};
+
+const BAR: &str = "bread-shell";
+const PANEL: &str = "bread-shell-panel";
+const TOAST: &str = "bread-shell-toast";
+const TOAST_WIDTH: u32 = 340;
+/// Notifications we made ourselves are numbered from here.
+const OURS: u32 = 1 << 31;
+const HISTORY: usize = 50;
+const SAMPLES: usize = 60;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tick {
+    Minute,
+    Vitals,
+    /// Every second or two, while something on show needs it.
+    Second,
+    Toast,
+    Level,
+    Disarm,
+    Files,
+}
+
+type Window = Rc<MinimalSoftwareWindow>;
+type HostOf = Host<Shell>;
+
+struct Timer {
+    end: Instant,
+    total: Duration,
+    /// What was left when it was paused.
+    paused: Option<Duration>,
+}
+
+impl Timer {
+    fn left(&self) -> Duration {
+        self.paused
+            .unwrap_or_else(|| self.end.saturating_duration_since(Instant::now()))
+    }
+}
+
+pub struct Shell {
+    to: Sender,
+    bar: Bar,
+    panel: Panel,
+    panel_window: Window,
+    toast: Toast,
+    toast_window: Window,
+
+    view: String,
+    /// The middle of what the panel rises from.
+    anchor: f32,
+    panel_at: (i32, i32),
+    state: Value,
+    busy: HashSet<Topic>,
+    again: HashSet<Topic>,
+    ticking: bool,
+
+    sound: system::Sound,
+    heard: bool,
+    wifi: system::Wifi,
+    asking: String,
+    trouble: String,
+    bt: (bool, Vec<system::Device>),
+    battery: Option<system::Battery>,
+    load: system::Load,
+    history: (Vec<f32>, Vec<f32>),
+    media: Option<system::Media>,
+    media_at: Instant,
+    armed: String,
+
+    bus: Option<zbus::blocking::Connection>,
+    notices: Vec<Notice>,
+    showing: Option<Notice>,
+    toast_end: Option<RegistrationToken>,
+    level_end: Option<RegistrationToken>,
+    quiet: bool,
+    next: u32,
+    timer: Option<Timer>,
+
+    apps: Vec<find::App>,
+    icons: HashMap<String, Image>,
+    query: String,
+    files: (String, Vec<Hit>),
+    hits: Vec<Hit>,
+    selected: usize,
+    clips: Vec<keep::Clip>,
+    clip_filter: &'static str,
+    note: String,
+    note_kind: String,
+}
+
+fn list<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
+    ModelRc::new(VecModel::from(items))
+}
+
+fn colour(text: &str) -> Option<Color> {
+    let n = u32::from_str_radix(text.strip_prefix("rgba(")?.strip_suffix(')')?, 16).ok()?;
+    let [r, g, b, a] = n.to_be_bytes();
+    Some(Color::from_argb_u8(a, r, g, b))
+}
+
+/// Dark or light, whichever can be read on top.
+fn on(c: Color) -> Color {
+    let light = 0.3 * f32::from(c.red()) + 0.59 * f32::from(c.green()) + 0.11 * f32::from(c.blue());
+    if light > 115.0 {
+        Color::from_rgb_u8(6, 32, 27)
+    } else {
+        Color::from_rgb_u8(255, 255, 255)
+    }
+}
+
+fn item(id: impl Into<SharedString>, icon: &str, title: &str) -> Item {
+    Item {
+        id: id.into(),
+        icon: icon.into(),
+        title: title.into(),
+        ..Item::default()
+    }
+}
+
+fn short(text: &str, most: usize) -> String {
+    if text.chars().count() <= most {
+        return text.to_owned();
+    }
+    let kept: String = text.chars().take(most - 1).collect();
+    format!("{}\u{2026}", kept.trim_end())
+}
+
+fn clock(seconds: u64) -> String {
+    let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+fn picture(path: &Path, size: u32) -> Option<Image> {
+    let image = image::open(path).ok()?.thumbnail(size, size).into_rgba8();
+    let (w, h) = image.dimensions();
+    let pixels = slint::SharedPixelBuffer::clone_from_slice(image.as_raw(), w, h);
+    Some(Image::from_rgba8(pixels))
+}
+
+/// Start something that outlives us, without leaving a zombie.
+fn launch(command: &[&str]) {
+    let status = Command::new("setsid")
+        .arg("-f")
+        .args(command)
+        .stdin(Stdio::null())
+        .status();
+    if let Err(error) = status {
+        tracing::warn!("{command:?}: {error}");
+    }
+}
+
+fn copy(kind: Option<&str>, bytes: &[u8]) {
+    let mut command = Command::new("wl-copy");
+    if let Some(kind) = kind {
+        command.args(["--type", kind]);
+    }
+    let child = command.stdin(Stdio::piped()).spawn();
+    let written = child.and_then(|mut child| {
+        if let Some(mut input) = child.stdin.take() {
+            input.write_all(bytes)?;
+        }
+        child.wait()
+    });
+    if let Err(error) = written {
+        tracing::warn!("wl-copy: {error}");
+    }
+}
+
+impl Shell {
+    pub fn start(host: &mut HostOf, to: Sender) -> Result<Self> {
+        let (bar, bar_window) = crate::host::component(Bar::new)?;
+        let (panel, panel_window) = crate::host::component(Panel::new)?;
+        let (toast, toast_window) = crate::host::component(Toast::new)?;
+        host.open(BAR, &bar_window, Place::Bar, (0, 40), false)?;
+        bar.show()?;
+        panel.show()?;
+        toast.show()?;
+        let clicked = to.clone();
+        bar.on_pressed(move |what, x| {
+            let _ = clicked.send(Message::Bar(what.into(), x));
+        });
+        for act in [
+            bar.global::<Act>(),
+            panel.global::<Act>(),
+            toast.global::<Act>(),
+        ] {
+            let sender = to.clone();
+            act.on_run(move |what| {
+                let _ = sender.send(Message::Run(what.into()));
+            });
+            let sender = to.clone();
+            act.on_edit(move |what, text| {
+                let _ = sender.send(Message::Edit(what.into(), text.into()));
+            });
+            let sender = to.clone();
+            act.on_slide(move |what, value| {
+                let _ = sender.send(Message::Slide(what.into(), value));
+            });
+        }
+        let bus = notices::serve(to.clone())
+            .map_err(|error| tracing::info!("not showing notifications: {error}"))
+            .ok();
+        system::watch(&to);
+        let mut shell = Self {
+            bar,
+            panel,
+            panel_window,
+            toast,
+            toast_window,
+            view: String::new(),
+            anchor: 0.0,
+            panel_at: (0, 0),
+            state: Value::Null,
+            busy: HashSet::new(),
+            again: HashSet::new(),
+            ticking: false,
+            sound: system::Sound::default(),
+            heard: false,
+            wifi: system::Wifi::default(),
+            asking: String::new(),
+            trouble: String::new(),
+            bt: (false, Vec::new()),
+            battery: None,
+            load: system::Load::default(),
+            history: (vec![0.0; SAMPLES], vec![0.0; SAMPLES]),
+            media: None,
+            media_at: Instant::now(),
+            armed: String::new(),
+            bus,
+            notices: Vec::new(),
+            showing: None,
+            toast_end: None,
+            level_end: None,
+            quiet: false,
+            next: OURS,
+            timer: None,
+            apps: Vec::new(),
+            icons: HashMap::new(),
+            query: String::new(),
+            files: (String::new(), Vec::new()),
+            hits: Vec::new(),
+            selected: 0,
+            clips: Vec::new(),
+            clip_filter: "All",
+            note: String::new(),
+            note_kind: String::new(),
+            to,
+        };
+        if let Ok(Some(settings)) = knead::ask(&json!({ "request": "settings" })) {
+            shell.settings(&settings);
+        }
+        for topic in [
+            Topic::Sound,
+            Topic::Wifi,
+            Topic::Bluetooth,
+            Topic::Battery,
+            Topic::Media,
+        ] {
+            shell.read(topic);
+        }
+        shell.to.job(|| Message::Apps(find::apps()));
+        shell.minute(host);
+        shell.vitals(host);
+        Ok(shell)
+    }
+
+    fn settings(&self, all: &Value) {
+        let get = |name: &str| all[name].as_str().and_then(colour);
+        for theme in [
+            self.bar.global::<Theme>(),
+            self.panel.global::<Theme>(),
+            self.toast.global::<Theme>(),
+        ] {
+            if let Some(c) = get("panel_colour") {
+                theme.set_bg(c);
+            }
+            if let Some(c) = get("text_colour") {
+                theme.set_fg(c);
+            }
+            if let Some(c) = get("active_border") {
+                theme.set_accent(c);
+                theme.set_on(on(c));
+            }
+        }
+    }
+
+    fn icon(&mut self, name: &str) -> Image {
+        if let Some(image) = self.icons.get(name) {
+            return image.clone();
+        }
+        let image = find::icon_file(name)
+            .and_then(|path| picture(&path, 48))
+            .unwrap_or_default();
+        self.icons.insert(name.to_owned(), image.clone());
+        image
+    }
+
+    /// An app's icon, from the name its windows use.
+    fn icon_of(&mut self, class: &str) -> Image {
+        let low = class.to_lowercase();
+        let app = self
+            .apps
+            .iter()
+            .find(|a| a.icon.to_lowercase() == low || a.name.to_lowercase() == low);
+        let name = app.map_or_else(|| class.to_owned(), |a| a.icon.clone());
+        self.icon(&name)
+    }
+
+    // Reading the machine
+
+    /// Read something again, once, however many changes there were.
+    fn read(&mut self, topic: Topic) {
+        if topic == Topic::Battery {
+            self.battery = system::battery();
+            self.show_battery();
+            return;
+        }
+        if !self.busy.insert(topic) {
+            self.again.insert(topic);
+            return;
+        }
+        let full = !self.view.is_empty();
+        self.to.job(move || match topic {
+            Topic::Sound => Message::Sound(system::sound()),
+            Topic::Wifi if full => Message::Wifi(system::wifi(true)),
+            Topic::Wifi => Message::Wifi(system::wifi(false)),
+            Topic::Bluetooth => {
+                let (on, devices) = system::bluetooth();
+                Message::Bluetooth(on, devices)
+            }
+            _ => Message::Media(system::media()),
+        });
+    }
+
+    fn done(&mut self, topic: Topic) {
+        self.busy.remove(&topic);
+        if self.again.remove(&topic) {
+            self.read(topic);
+        }
+    }
+
+    fn show_battery(&self) {
+        let text = self.battery.as_ref().map(|b| {
+            let ac = if b.plugged { " AC" } else { "" };
+            format!("{:.0}%{ac}", b.percent)
+        });
+        self.bar.set_battery(text.unwrap_or_default().into());
+        let low = |b: &system::Battery| b.percent <= 15.0 && !b.plugged;
+        self.bar.set_low(self.battery.as_ref().is_some_and(low));
+    }
+
+    fn minute(&mut self, host: &mut HostOf) {
+        let now = Local::now();
+        self.bar.set_clock(now.format("%H:%M").to_string().into());
+        self.bar
+            .set_date(now.format("%a %-d %b").to_string().into());
+        let left =
+            60_000 - u64::from(now.second()) * 1000 - u64::from(now.timestamp_subsec_millis());
+        host.later(
+            Duration::from_millis(left + 20),
+            Message::Tick(Tick::Minute),
+        );
+    }
+
+    fn vitals(&mut self, host: &mut HostOf) {
+        self.sample();
+        host.later(Duration::from_secs(10), Message::Tick(Tick::Vitals));
+    }
+
+    fn sample(&mut self) {
+        self.load.sample();
+        let l = &self.load;
+        let push = |to: &mut Vec<f32>, value: f64| {
+            to.remove(0);
+            to.push(value as f32);
+        };
+        push(&mut self.history.0, l.busy / 100.0);
+        push(&mut self.history.1, l.down + l.up);
+        let part = 100.0 * l.memory.0 / l.memory.1.max(0.1);
+        let memory = match part {
+            90.0.. => "Full".into(),
+            75.0.. => "Busy".into(),
+            part => format!("{part:.0}%"),
+        };
+        let text = format!("{:.0}%  RAM {memory}", l.busy);
+        self.bar.set_vitals(text.into());
+    }
+
+    // The panel
+
+    fn width(&self) -> u32 {
+        match self.view.as_str() {
+            "control" | "media" => 380,
+            "wifi" => 360,
+            "bt" => 340,
+            "system" => 400,
+            "clock" => 660,
+            "find" => 620,
+            "live" => 320,
+            _ => 520,
+        }
+    }
+
+    fn open(&mut self, host: &mut HostOf, view: &str, anchor: Option<f32>) {
+        if self.view == view {
+            return self.close(host);
+        }
+        let known = [
+            "control", "wifi", "bt", "system", "media", "clock", "find", "clip", "pad", "live",
+        ];
+        if !known.contains(&view) {
+            tracing::warn!("there is no panel called {view}");
+            return;
+        }
+        self.view = view.to_owned();
+        // Opened by a key: rise from where its part of the bar is.
+        self.anchor = anchor.unwrap_or(match view {
+            "control" | "wifi" | "bt" | "system" => host.width as f32,
+            _ => host.width as f32 / 2.0,
+        });
+        self.armed.clear();
+        self.selected = 0;
+        match view {
+            "find" => {
+                self.query.clear();
+                self.files = Default::default();
+                self.to.job(|| Message::Apps(find::apps()));
+            }
+            "clip" => {
+                self.query.clear();
+                self.clip_filter = "All";
+                self.clips = keep::clips();
+            }
+            "pad" => {
+                self.note.clear();
+                self.note_kind.clear();
+            }
+            "wifi" => {
+                self.asking.clear();
+                self.trouble.clear();
+                self.read(Topic::Wifi);
+            }
+            "bt" => self.read(Topic::Bluetooth),
+            "control" => self.to.job(|| Message::Brightness(system::brightness())),
+            "media" => self.read(Topic::Media),
+            "system" => self.sample(),
+            _ => {}
+        }
+        // Away first, so that a text field on it starts empty and focused.
+        self.panel.set_view("".into());
+        self.panel.set_most((host.height() - 60).max(200) as f32);
+        self.fill();
+        self.panel.set_view(view.into());
+        let open = if view == "live" { "live:timer" } else { view };
+        self.bar.set_open(open.into());
+        self.fit(host);
+        self.tick(host);
+    }
+
+    fn close(&mut self, host: &mut HostOf) {
+        self.view.clear();
+        self.panel.set_view("".into());
+        self.bar.set_open("".into());
+        host.close(PANEL);
+        self.place_toast(host);
+    }
+
+    /// Size the panel to what is in it, below what it rises from.
+    fn fit(&mut self, host: &mut HostOf) {
+        if self.view.is_empty() {
+            return;
+        }
+        let w = self.width();
+        let h = self.panel_window.size().height.max(1);
+        self.panel_window.set_size(PhysicalSize::new(w, h));
+        // Slint only builds new parts when it draws or shows a window, and
+        // until then they have no height to measure.
+        let _ = self.panel.show();
+        let h = (self.panel.get_tall().ceil() as u32).max(40);
+        let (wide, x) = (host.width, self.anchor as i32 - w as i32 / 2);
+        let place = if x > wide - w as i32 - 36 {
+            Place::Right
+        } else if x < 36 {
+            Place::Left(0)
+        } else {
+            Place::Left(x)
+        };
+        self.panel_at = match place {
+            Place::Left(x) => (x, w as i32),
+            _ => (wide - w as i32, w as i32),
+        };
+        if host.is_open(PANEL) {
+            host.arrange(PANEL, place, (w, h));
+        } else if let Err(error) = host.open(PANEL, &self.panel_window, place, (w, h), true) {
+            tracing::warn!("{error}");
+        }
+        self.place_toast(host);
+    }
+
+    fn refresh(&mut self, host: &mut HostOf) {
+        self.fill();
+        self.fit(host);
+    }
+
+    /// Give the open view its contents.
+    fn fill(&mut self) {
+        match self.view.as_str() {
+            "control" => self.fill_control(),
+            "wifi" => self.fill_wifi(),
+            "bt" => self.fill_bt(),
+            "system" => self.fill_system(),
+            "media" => self.fill_media(),
+            "clock" => self.fill_clock(),
+            "find" => self.fill_find(),
+            "clip" => self.fill_clips(),
+            "pad" => self.fill_pad(),
+            "live" => self.fill_live(),
+            _ => {}
+        }
+    }
+
+    fn fill_control(&mut self) {
+        let network = self.wifi.networks.iter().find(|n| n.active);
+        let connected = self.bt.1.iter().filter(|d| d.connected).count();
+        let tile = |id: &str, icon: &str, title: &str, on: bool, note: String| Item {
+            note: note.into(),
+            on,
+            ..item(id, icon, title)
+        };
+        let state = |on: bool| if on { "On" } else { "Off" }.to_owned();
+        self.panel.set_quick(list(vec![
+            tile(
+                "wifi",
+                if self.wifi.on { "wifi" } else { "nowifi" },
+                "Wi-Fi",
+                self.wifi.on,
+                network.map_or_else(|| state(self.wifi.on), |n| n.name.clone()),
+            ),
+            tile(
+                "bt",
+                "bt",
+                "Bluetooth",
+                self.bt.0,
+                if connected > 0 {
+                    format!("{connected} connected")
+                } else {
+                    state(self.bt.0)
+                },
+            ),
+            tile(
+                "dnd",
+                "moon",
+                "Do not disturb",
+                self.quiet,
+                state(self.quiet),
+            ),
+            tile("open:clip", "note", "Clipboard", false, "History".into()),
+        ]));
+        self.panel.set_volume(self.sound.volume);
+        self.panel.set_muted(self.sound.muted);
+        let sinks = self.sound.sinks.iter().map(|(name, title, on)| Item {
+            on: *on,
+            end: if *on { "In use".into() } else { "".into() },
+            ..item(format!("sink:{name}"), "vol", title)
+        });
+        self.panel.set_sinks(list(sinks.collect()));
+        let power = [
+            ("lock", "Lock"),
+            ("suspend", "Suspend"),
+            ("reboot", "Restart"),
+            ("poweroff", "Shut down"),
+        ];
+        let power = power.map(|(id, title)| {
+            let armed = self.armed == id;
+            Item {
+                on: armed,
+                ..item(
+                    format!("power:{id}"),
+                    "",
+                    if armed { "Sure?" } else { title },
+                )
+            }
+        });
+        self.panel.set_power(list(power.to_vec()));
+    }
+
+    fn fill_wifi(&mut self) {
+        let active = self.wifi.networks.iter().find(|n| n.active);
+        self.panel.set_wifi_on(self.wifi.on);
+        self.panel
+            .set_wifi_name(active.map(|n| n.name.as_str()).unwrap_or("").into());
+        self.panel
+            .set_wifi_address(self.wifi.address.as_str().into());
+        self.panel.set_wifi_asking(self.asking.as_str().into());
+        self.panel.set_wifi_trouble(self.trouble.as_str().into());
+        let networks = self.wifi.networks.iter().take(8).map(|n| {
+            let kind = match (n.saved, n.secured) {
+                (true, _) => "Saved",
+                (_, true) => "Secured",
+                _ => "Open",
+            };
+            Item {
+                on: n.active,
+                note: format!("{kind}, {}%", n.signal).into(),
+                end: if n.active {
+                    "Connected".into()
+                } else {
+                    "".into()
+                },
+                ..item(format!("net:{}", n.name), "wifi", &n.name)
+            }
+        });
+        self.panel.set_networks(list(networks.collect()));
+    }
+
+    fn fill_bt(&mut self) {
+        self.panel.set_bt_on(self.bt.0);
+        let devices = self.bt.1.iter().take(10).map(|d| Item {
+            on: d.connected,
+            note: d
+                .battery
+                .as_ref()
+                .map_or_else(
+                    || if d.connected { "Connected" } else { "Paired" }.to_owned(),
+                    |b| format!("Battery {b}%"),
+                )
+                .into(),
+            end: if d.connected { "Disconnect" } else { "Connect" }.into(),
+            ..item(format!("dev:{}", d.address), "bt", &d.name)
+        });
+        self.panel.set_devices(list(devices.collect()));
+    }
+
+    fn fill_system(&mut self) {
+        let l = &self.load;
+        let power = self.battery.as_ref().map(|b| match b.hours {
+            Some(h) => format!(
+                "{:.0}% left, about {}h {}m, {:.1} W",
+                b.percent,
+                h as u32,
+                (h.fract() * 60.0) as u32,
+                b.watts
+            ),
+            None if b.plugged => format!("{:.0}%, plugged in", b.percent),
+            None => format!("{:.0}% left", b.percent),
+        });
+        self.panel.set_power_text(power.unwrap_or_default().into());
+        self.panel.set_cpu(format!("{:.0}%", l.busy).into());
+        self.panel.set_cpu_history(list(self.history.0.clone()));
+        let net = format!("{:.1} down, {:.1} up MB/s", l.down, l.up);
+        self.panel.set_net(net.into());
+        // Scaled to the busiest moment on show.
+        let most = self.history.1.iter().copied().fold(0.1, f32::max);
+        let net = self.history.1.iter().map(|v| v / most).collect();
+        self.panel.set_net_history(list(net));
+        let (used, total) = l.memory;
+        self.panel
+            .set_memory(format!("{used:.1} of {total:.1} GiB").into());
+        self.panel.set_memory_used((used / total.max(0.1)) as f32);
+    }
+
+    fn position(&self) -> f64 {
+        self.media.as_ref().map_or(0.0, |m| {
+            let since = if m.playing {
+                self.media_at.elapsed().as_secs_f64()
+            } else {
+                0.0
+            };
+            (m.position + since).min(m.length.max(m.position))
+        })
+    }
+
+    fn fill_media(&mut self) {
+        let Some(m) = &self.media else {
+            self.panel.set_media_title("Nothing is playing".into());
+            self.panel.set_media_artist("".into());
+            self.panel.set_media_position(-1.0);
+            return;
+        };
+        let at = self.position();
+        self.panel.set_media_title(m.title.as_str().into());
+        self.panel.set_media_artist(m.artist.as_str().into());
+        self.panel.set_media_playing(m.playing);
+        self.panel.set_media_position(if m.length > 0.0 {
+            (at / m.length * 100.0) as f32
+        } else {
+            -1.0
+        });
+        let text = format!("{} of {}", clock(at as u64), clock(m.length as u64));
+        self.panel.set_media_elapsed(text.into());
+    }
+
+    fn fill_clock(&mut self) {
+        let notes = self.notices.iter().take(12).map(Self::note_of);
+        self.panel.set_notes(list(notes.collect()));
+        self.panel.set_quiet(self.quiet);
+        let today = Local::now().date_naive();
+        self.panel
+            .set_month(today.format("%B %Y").to_string().into());
+        let day = |text: String, today: bool| Day {
+            text: text.into(),
+            today,
+        };
+        let mut days: Vec<Day> = ["M", "T", "W", "T", "F", "S", "S"]
+            .map(|d| day(d.into(), false))
+            .to_vec();
+        let first = today.with_day(1).unwrap_or(today);
+        let blank = first.weekday().num_days_from_monday() as usize;
+        days.extend(std::iter::repeat_n(day(String::new(), false), blank));
+        for (i, date) in first
+            .iter_days()
+            .take_while(|d| d.month() == first.month())
+            .enumerate()
+        {
+            days.push(day((i + 1).to_string(), date == today));
+        }
+        while !days.len().is_multiple_of(7) {
+            days.push(day(String::new(), false));
+        }
+        self.panel.set_days(list(days));
+    }
+
+    fn note_of(n: &Notice) -> Note {
+        let labels = n.actions.iter().filter(|(key, _)| key != "default");
+        Note {
+            id: n.id.to_string().into(),
+            app: n.app.as_str().into(),
+            title: n.title.as_str().into(),
+            body: n.body.as_str().into(),
+            at: n.at.as_str().into(),
+            urgent: n.urgent,
+            acts: list(labels.map(|(_, label)| label.as_str().into()).collect()),
+        }
+    }
+
+    fn fill_find(&mut self) {
+        let mut groups = find::search(&self.query, &self.apps, &self.state);
+        if !self.files.1.is_empty() && self.files.0 == self.query.trim() {
+            let after = groups
+                .iter()
+                .position(|(name, _)| name == "Commands")
+                .unwrap_or(groups.len());
+            groups.insert(after, ("Files".into(), self.files.1.clone()));
+        }
+        self.hits = groups.iter().flat_map(|(_, hits)| hits.clone()).collect();
+        self.selected = self.selected.min(self.hits.len().saturating_sub(1));
+        let mut n = 0;
+        let mut shown = Vec::new();
+        for (title, hits) in groups {
+            let mut items = Vec::new();
+            for hit in hits {
+                let chosen = n == self.selected;
+                n += 1;
+                items.push(Item {
+                    id: hit.act.as_str().into(),
+                    icon: hit.icon.as_str().into(),
+                    picture: self.icon(&hit.picture),
+                    title: hit.title.into(),
+                    note: hit.note.into(),
+                    end: if chosen { hit.end } else { String::new() }.into(),
+                    on: chosen,
+                });
+            }
+            shown.push(Group {
+                title: title.into(),
+                items: list(items),
+            });
+        }
+        self.panel.set_query(self.query.as_str().into());
+        self.panel.set_groups(list(shown));
+    }
+
+    fn clips_shown(&self) -> Vec<keep::Clip> {
+        let query = self.query.to_lowercase();
+        let wanted = |c: &&keep::Clip| {
+            let kind = match self.clip_filter {
+                "Text" => c.image.is_none(),
+                "Images" => c.image.is_some(),
+                _ => true,
+            };
+            kind && (query.is_empty() || c.text.to_lowercase().contains(&query))
+        };
+        self.clips.iter().filter(wanted).cloned().collect()
+    }
+
+    fn fill_clips(&mut self) {
+        let clips = self.clips_shown();
+        self.selected = self.selected.min(clips.len().saturating_sub(1));
+        let from = self.selected.saturating_sub(7);
+        let mut items = Vec::new();
+        for (i, clip) in clips.iter().enumerate().skip(from).take(8) {
+            let line = clip.text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let thumb = clip.image.as_ref().map(|path| {
+                let key = path.display().to_string();
+                let load = || picture(path, 48).unwrap_or_default();
+                self.icons.entry(key).or_insert_with(load).clone()
+            });
+            let pinned = if clip.pinned { ", pinned" } else { "" };
+            items.push(Item {
+                on: i == self.selected,
+                note: format!("{}{pinned}", keep::age(clip.age)).into(),
+                end: if i == self.selected { "Copy" } else { "" }.into(),
+                picture: thumb.unwrap_or_default(),
+                ..item(
+                    format!("clip:{}", clip.id),
+                    if line.starts_with("http") {
+                        "globe"
+                    } else {
+                        "note"
+                    },
+                    &if clip.image.is_some() {
+                        "Image".into()
+                    } else {
+                        short(&line, 90)
+                    },
+                )
+            });
+        }
+        self.panel.set_clips(list(items));
+        let filters = ["All", "Text", "Images"].map(|f| Item {
+            on: f == self.clip_filter,
+            ..item(format!("clip-filter:{f}"), "", f)
+        });
+        self.panel.set_clip_filters(list(filters.to_vec()));
+    }
+
+    fn fill_pad(&mut self) {
+        let note = keep::read_note(&self.note, Local::now());
+        let empty = self.note.trim().is_empty();
+        let kind = if self.note_kind.is_empty() {
+            note.kind
+        } else {
+            &self.note_kind
+        };
+        let kinds = [
+            ("todo", "check", "To do"),
+            ("reminder", "bell", "Reminder"),
+            ("idea", "sun", "Idea"),
+            ("note", "note", "Note"),
+            ("question", "search", "Question"),
+        ];
+        let kinds = kinds.map(|(id, icon, title)| Item {
+            on: !empty && id == kind,
+            ..item(format!("kind:{id}"), icon, title)
+        });
+        self.panel.set_kinds(list(kinds.to_vec()));
+        let hint = match note.time {
+            _ if empty => "The type is worked out as you write.".into(),
+            Some(t) => format!("Will remind you {}", t.format("%A %-d %B at %H:%M")),
+            None => "Press Enter to save".into(),
+        };
+        self.panel.set_pad_hint(hint.into());
+    }
+
+    fn fill_live(&mut self) {
+        let Some(t) = &self.timer else { return };
+        let left = t.left();
+        self.panel.set_live_what(
+            if t.paused.is_some() {
+                "Paused"
+            } else {
+                "Timer"
+            }
+            .into(),
+        );
+        self.panel
+            .set_live_big(clock(left.as_secs_f64().ceil() as u64).into());
+        self.panel
+            .set_live_part((left.as_secs_f64() / t.total.as_secs_f64()) as f32);
+        let pause = if t.paused.is_some() {
+            "Resume"
+        } else {
+            "Pause"
+        };
+        self.panel.set_live_buttons(list(vec![
+            Item {
+                on: true,
+                ..item("timer-pause", "", pause)
+            },
+            item("timer-more", "", "Add a minute"),
+            item("timer-stop", "", "Stop"),
+        ]));
+    }
+
+    // Things that count
+
+    fn needs_ticks(&self) -> Option<Duration> {
+        let running = self.timer.as_ref().is_some_and(|t| t.paused.is_none());
+        let playing = self.view == "media" && self.media.as_ref().is_some_and(|m| m.playing);
+        if running || playing {
+            Some(Duration::from_secs(1))
+        } else {
+            (self.view == "system").then_some(Duration::from_secs(2))
+        }
+    }
+
+    fn tick(&mut self, host: &mut HostOf) {
+        self.show_live();
+        if let Some(wait) = self.needs_ticks()
+            && !self.ticking
+        {
+            self.ticking = true;
+            host.later(wait, Message::Tick(Tick::Second));
+        }
+    }
+
+    fn show_live(&self) {
+        let live = self.timer.as_ref().map(|t| {
+            let left = clock(t.left().as_secs_f64().ceil() as u64);
+            item(
+                "timer",
+                if t.paused.is_some() { "pause" } else { "bell" },
+                &left,
+            )
+        });
+        self.bar.set_live(list(live.into_iter().collect()));
+    }
+
+    fn second(&mut self, host: &mut HostOf) {
+        self.ticking = false;
+        if self.view == "system" {
+            self.sample();
+            self.battery = system::battery();
+            self.show_battery();
+        }
+        if self.timer.as_ref().is_some_and(|t| t.left().is_zero()) {
+            self.timer = None;
+            if self.view == "live" {
+                self.close(host);
+            }
+            self.say(
+                host,
+                Notice {
+                    app: "Timer".into(),
+                    title: "Time is up".into(),
+                    urgent: true,
+                    actions: vec![("minute".into(), "Add a minute".into())],
+                    ..Notice::default()
+                },
+            );
+        }
+        self.refresh(host);
+        self.tick(host);
+    }
+
+    fn start_timer(&mut self, host: &mut HostOf, seconds: u64) {
+        let total = Duration::from_secs(seconds.max(1));
+        self.timer = Some(Timer {
+            end: Instant::now() + total,
+            total,
+            paused: None,
+        });
+        self.tick(host);
+    }
+
+    /// Show the volume or brightness where the clock usually is.
+    fn level(&mut self, host: &mut HostOf, icon: &str, part: f32, text: String) {
+        self.bar.set_level_icon(icon.into());
+        self.bar.set_level(part);
+        self.bar.set_level_text(text.into());
+        self.bar.set_leveling(true);
+        host.cancel(self.level_end.take());
+        self.level_end = host.later(Duration::from_millis(1600), Message::Tick(Tick::Level));
+    }
+
+    // Notifications
+
+    /// A notification from the shell itself.
+    fn say(&mut self, host: &mut HostOf, mut notice: Notice) {
+        self.next = self.next.checked_add(1).unwrap_or(OURS);
+        notice.id = self.next;
+        notice.at = Local::now().format("%H:%M").to_string();
+        notice.timeout = -1;
+        self.notice(host, notice);
+    }
+
+    fn notice(&mut self, host: &mut HostOf, notice: Notice) {
+        self.notices.retain(|n| n.id != notice.id);
+        if !notice.passing {
+            self.notices.insert(0, notice.clone());
+            self.notices.truncate(HISTORY);
+        }
+        if !self.quiet || notice.urgent {
+            self.toast.set_note(Self::note_of(&notice));
+            host.cancel(self.toast_end.take());
+            let wait = match notice.timeout {
+                _ if notice.urgent => None,
+                0 => None,
+                t if t > 0 => Some((t as u64).clamp(1500, 30_000)),
+                _ => Some(5000),
+            };
+            self.toast_end = wait
+                .and_then(|ms| host.later(Duration::from_millis(ms), Message::Tick(Tick::Toast)));
+            self.showing = Some(notice);
+            self.place_toast(host);
+        }
+        self.count();
+        if self.view == "clock" {
+            self.refresh(host);
+        }
+    }
+
+    fn count(&self) {
+        self.bar.set_count(self.notices.len() as i32);
+        self.bar.set_quiet(self.quiet);
+    }
+
+    /// On the right, or beside the panel if that is there.
+    fn place_toast(&mut self, host: &mut HostOf) {
+        if self.showing.is_none() {
+            return host.close(TOAST);
+        }
+        let h = self.toast_window.size().height.max(1);
+        self.toast_window
+            .set_size(PhysicalSize::new(TOAST_WIDTH, h));
+        let _ = self.toast.show();
+        let size = (TOAST_WIDTH, (self.toast.get_tall().ceil() as u32).max(40));
+        let wide = TOAST_WIDTH as i32;
+        let (x, w) = self.panel_at;
+        let in_the_way = !self.view.is_empty() && x + w > host.width - wide - 36;
+        let place = match in_the_way {
+            true if x > wide + 36 => Place::Left(x - wide - 36),
+            true => Place::Left(0),
+            false => Place::Right,
+        };
+        if host.is_open(TOAST) {
+            host.arrange(TOAST, place, size);
+        } else if let Err(error) = host.open(TOAST, &self.toast_window, place, size, false) {
+            tracing::warn!("{error}");
+        }
+    }
+
+    fn end_toast(&mut self, host: &mut HostOf) {
+        self.showing = None;
+        host.cancel(self.toast_end.take());
+        host.close(TOAST);
+    }
+
+    fn forget(&mut self, host: &mut HostOf, id: u32, why: u32) {
+        let known = self.notices.iter().any(|n| n.id == id);
+        self.notices.retain(|n| n.id != id);
+        let shown = self.showing.as_ref().is_some_and(|n| n.id == id);
+        if shown {
+            self.end_toast(host);
+        }
+        if (known || shown)
+            && id < OURS
+            && let Some(bus) = &self.bus
+        {
+            notices::closed(bus, id, why);
+        }
+        self.count();
+        self.refresh(host);
+    }
+
+    fn notice_act(&mut self, host: &mut HostOf, id: u32, which: usize) {
+        let all = self.notices.iter().chain(&self.showing);
+        let key = all.filter(|n| n.id == id).find_map(|n| {
+            let mut labels = n.actions.iter().filter(|(key, _)| key != "default");
+            labels.nth(which).map(|(key, _)| key.clone())
+        });
+        if let Some(key) = key {
+            if id >= OURS {
+                if key == "minute" {
+                    self.start_timer(host, 60);
+                }
+            } else if let Some(bus) = &self.bus {
+                notices::acted(bus, id, &key);
+            }
+        }
+        self.forget(host, id, 2);
+    }
+
+    // Doing things
+
+    fn choose(&mut self, host: &mut HostOf) {
+        match self.view.as_str() {
+            "find" => {
+                if let Some(hit) = self.hits.get(self.selected) {
+                    let act = hit.act.clone();
+                    self.act(host, &act);
+                }
+            }
+            "clip" => {
+                if let Some(clip) = self.clips_shown().get(self.selected) {
+                    self.copy_clip(host, clip);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn copy_clip(&mut self, host: &mut HostOf, clip: &keep::Clip) {
+        match &clip.image {
+            Some(path) => match std::fs::read(path) {
+                Ok(bytes) => copy(Some(&clip.kind), &bytes),
+                Err(error) => tracing::warn!("{}: {error}", path.display()),
+            },
+            None => copy(None, clip.text.as_bytes()),
+        }
+        self.close(host);
+    }
+
+    fn join(&mut self, name: String, password: Option<String>) {
+        self.trouble = format!("Connecting to {name}");
+        self.to.job(move || {
+            let mut command = Command::new("timeout");
+            command.args(["40", "nmcli", "--wait", "35"]);
+            match &password {
+                // On standard input, where other programs cannot see it.
+                Some(_) => command.args(["--ask", "dev", "wifi", "connect", &name]),
+                None => command.args(["dev", "wifi", "connect", &name]),
+            };
+            let child = command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+            let ok = child.and_then(|mut child| {
+                if let (Some(mut input), Some(p)) = (child.stdin.take(), password) {
+                    writeln!(input, "{p}")?;
+                }
+                child.wait()
+            });
+            let trouble = (!ok.is_ok_and(|s| s.success()))
+                .then(|| format!("Could not connect to {name}. Check the password and try again."));
+            Message::Joined(name, trouble)
+        });
+    }
+
+    fn power(&mut self, host: &mut HostOf, what: &str) {
+        if what != "lock" && self.armed != what {
+            self.armed = what.to_owned();
+            host.later(Duration::from_secs(3), Message::Tick(Tick::Disarm));
+            return self.refresh(host);
+        }
+        self.close(host);
+        // Through Knead, which knows whether this is the real session.
+        let command = match what {
+            "lock" => "loginctl lock-session".to_owned(),
+            other => format!("systemctl {other}"),
+        };
+        knead::act(json!({ "action": "exec", "command": command }));
+    }
+
+    fn act(&mut self, host: &mut HostOf, what: &str) {
+        let (verb, rest) = what.split_once(':').unwrap_or((what, ""));
+        let from_find = self.view == "find";
+        match verb {
+            "space" => {
+                let n: u32 = rest.parse().unwrap_or(1);
+                knead::act(json!({ "action": "focus", "workspace": n }));
+            }
+            "show" => {
+                let id: u64 = rest.parse().unwrap_or(0);
+                self.close(host);
+                knead::act(json!({ "action": "show", "window": id }));
+            }
+            "exec" => {
+                self.close(host);
+                knead::act(json!({ "action": "exec", "command": rest }));
+            }
+            "knead" => {
+                self.close(host);
+                knead::act(json!({ "action": rest }));
+            }
+            "open" => {
+                let anchor = (!from_find).then_some(self.anchor);
+                self.open(host, rest, anchor);
+            }
+            "copy" => {
+                copy(None, rest.as_bytes());
+                self.close(host);
+            }
+            "file" => {
+                launch(&["xdg-open", rest]);
+                self.close(host);
+            }
+            "timer" => {
+                self.close(host);
+                self.start_timer(host, rest.parse().unwrap_or(60));
+            }
+            "timer-pause" => {
+                if let Some(t) = &mut self.timer {
+                    match t.paused.take() {
+                        Some(left) => t.end = Instant::now() + left,
+                        None => t.paused = Some(t.left()),
+                    }
+                }
+                self.tick(host);
+                self.refresh(host);
+            }
+            "timer-more" => {
+                let more = Duration::from_secs(60);
+                if let Some(t) = &mut self.timer {
+                    t.total += more;
+                    t.end += more;
+                    t.paused = t.paused.map(|p| p + more);
+                }
+                self.tick(host);
+                self.refresh(host);
+            }
+            "timer-stop" => {
+                self.timer = None;
+                self.close(host);
+                self.show_live();
+            }
+            "go" => self.choose(host),
+            "move" => {
+                let count = match self.view.as_str() {
+                    "clip" => self.clips_shown().len(),
+                    _ => self.hits.len(),
+                };
+                if count > 0 {
+                    let step = if rest == "-1" { count - 1 } else { 1 };
+                    self.selected = (self.selected + step) % count;
+                }
+                self.refresh(host);
+            }
+            "clip" => {
+                let id = rest.parse().unwrap_or(0);
+                if let Some(clip) = self.clips.iter().find(|c| c.id == id).cloned() {
+                    self.copy_clip(host, &clip);
+                }
+            }
+            "clip-filter" => {
+                self.clip_filter = match rest {
+                    "Text" => "Text",
+                    "Images" => "Images",
+                    _ => "All",
+                };
+                self.selected = 0;
+                self.refresh(host);
+            }
+            "clip-pin" | "clip-remove" => {
+                if let Some(clip) = self.clips_shown().get(self.selected) {
+                    let done = if verb == "clip-pin" {
+                        keep::pin(clip.id, !clip.pinned)
+                    } else {
+                        keep::forget(clip)
+                    };
+                    if let Err(error) = done {
+                        tracing::warn!("clipboard history: {error}");
+                    }
+                    self.clips = keep::clips();
+                    self.refresh(host);
+                }
+            }
+            "kind" => {
+                self.note_kind = rest.to_owned();
+                self.refresh(host);
+            }
+            "save-note" => self.save_note(host),
+            "mute" => {
+                system::run(&["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]);
+                if from_find {
+                    self.close(host);
+                }
+            }
+            "sink" => {
+                system::run(&["pactl", "set-default-sink", rest]);
+            }
+            "wifi" => {
+                let to = if self.wifi.on { "off" } else { "on" };
+                system::run(&["nmcli", "radio", "wifi", to]);
+                self.read(Topic::Wifi);
+            }
+            "net" => {
+                let network = self.wifi.networks.iter().find(|n| n.name == rest);
+                if let Some(n) = network.filter(|n| !n.active) {
+                    if n.secured && !n.saved {
+                        self.asking = rest.to_owned();
+                        self.trouble.clear();
+                    } else {
+                        self.join(rest.to_owned(), None);
+                    }
+                    self.refresh(host);
+                }
+            }
+            "bt" => {
+                let to = if self.bt.0 { "off" } else { "on" };
+                system::run(&["bluetoothctl", "power", to]);
+                self.read(Topic::Bluetooth);
+            }
+            "dev" => {
+                let on = self.bt.1.iter().any(|d| d.address == rest && d.connected);
+                let (verb, address) = (if on { "disconnect" } else { "connect" }, rest.to_owned());
+                self.to.job(move || {
+                    system::run(&["bluetoothctl", verb, &address]);
+                    Message::Changed(Topic::Bluetooth)
+                });
+            }
+            "media" => {
+                system::run(&["playerctl", rest]);
+                self.read(Topic::Media);
+            }
+            "power" => self.power(host, rest),
+            "dnd" => {
+                self.quiet = !self.quiet;
+                self.count();
+                if from_find {
+                    self.close(host);
+                }
+                self.refresh(host);
+            }
+            "clear" => {
+                let ids: Vec<u32> = self.notices.iter().map(|n| n.id).collect();
+                for id in ids {
+                    self.forget(host, id, 2);
+                }
+                if from_find {
+                    self.close(host);
+                }
+            }
+            "drop" => self.forget(host, rest.parse().unwrap_or(0), 2),
+            "act" => {
+                let (id, which) = rest.split_once(':').unwrap_or((rest, "0"));
+                self.notice_act(host, id.parse().unwrap_or(0), which.parse().unwrap_or(0));
+            }
+            other => tracing::warn!("nothing is called {other}"),
+        }
+    }
+
+    fn save_note(&mut self, host: &mut HostOf) {
+        if self.note.trim().is_empty() {
+            return;
+        }
+        let mut note = keep::read_note(&self.note, Local::now());
+        for kind in ["todo", "reminder", "idea", "note", "question"] {
+            if self.note_kind == kind {
+                note.kind = kind;
+            }
+        }
+        let (title, body) = match keep::save(&note) {
+            Ok(()) => ("Saved", note.body),
+            Err(error) => {
+                tracing::warn!("note: {error:#}");
+                ("The note was not saved properly", format!("{error}"))
+            }
+        };
+        self.close(host);
+        self.say(
+            host,
+            Notice {
+                app: "Breadpad".into(),
+                title: title.into(),
+                body,
+                passing: true,
+                ..Notice::default()
+            },
+        );
+    }
+
+    fn edit(&mut self, host: &mut HostOf, what: &str, text: String) {
+        match what {
+            "find" => {
+                self.query = text;
+                self.selected = 0;
+                if self.query.trim().len() > 2 {
+                    host.later(Duration::from_millis(160), Message::Tick(Tick::Files));
+                }
+            }
+            "clip" => {
+                self.query = text;
+                self.selected = 0;
+            }
+            "pad" => self.note = text,
+            "wifi-password" => {
+                let name = std::mem::take(&mut self.asking);
+                self.join(name, Some(text));
+            }
+            _ => return,
+        }
+        self.refresh(host);
+    }
+
+    fn slide(&mut self, host: &mut HostOf, what: &str, value: f32) {
+        match what {
+            "volume" => {
+                self.sound.volume = value.round();
+                let level = format!("{:.2}", value / 100.0);
+                system::run(&["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", &level]);
+            }
+            "brightness" => {
+                // Never quite dark, or there would be no way back.
+                let level = format!("{:.0}%", value.max(2.0));
+                system::run(&["brightnessctl", "-q", "set", &level]);
+                self.panel.set_brightness(value.max(2.0));
+            }
+            "position" => {
+                if let Some(m) = &mut self.media {
+                    m.position = f64::from(value) / 100.0 * m.length;
+                    self.media_at = Instant::now();
+                    system::run(&["playerctl", "position", &format!("{:.1}", m.position)]);
+                }
+            }
+            _ => {}
+        }
+        self.refresh(host);
+    }
+
+    fn sound(&mut self, host: &mut HostOf, sound: system::Sound) {
+        let changed = (sound.volume, sound.muted) != (self.sound.volume, self.sound.muted);
+        self.sound = sound;
+        // Not the first time, and not while the slider shows it anyway.
+        if std::mem::replace(&mut self.heard, true) && changed && self.view != "control" {
+            let s = &self.sound;
+            let (icon, part, text) = if s.muted {
+                ("mute", 0.0, "Muted".to_owned())
+            } else {
+                ("vol", s.volume / 150.0, format!("{:.0}%", s.volume))
+            };
+            self.level(host, icon, part, text);
+        }
+    }
+
+    fn told(&mut self, host: &mut HostOf, event: knead_ipc::Event) {
+        match event.event.as_str() {
+            "state" => self.layout(host, event.data),
+            "settings" => self.settings(&event.data),
+            "panel" => {
+                let view = event.data["open"].as_str().unwrap_or("").to_owned();
+                self.open(host, &view, None);
+            }
+            "dismiss" if !self.view.is_empty() => self.close(host),
+            _ => {}
+        }
+    }
+
+    fn layout(&mut self, host: &mut HostOf, state: Value) {
+        let spaces = state["workspaces"].as_array().cloned().unwrap_or_default();
+        let active = spaces.iter().position(|s| s["active"] == true).unwrap_or(0);
+        self.bar.set_active(active as i32);
+        let count = spaces.len();
+        let spaces = spaces.iter().map(|s| Space {
+            windows: s["windows"].as_array().map_or(0, |w| w.len() as i32),
+            active: s["active"] == true,
+        });
+        self.bar.set_spaces(list(spaces.collect()));
+        let shelf: Vec<u64> = state["shelf"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_u64)
+            .collect();
+        let mut items = Vec::new();
+        for id in &shelf {
+            let window = &state["windows"][id.to_string()];
+            let class = window["app"].as_str().unwrap_or("").to_owned();
+            items.push(Item {
+                picture: self.icon_of(&class),
+                ..item(
+                    id.to_string(),
+                    "panel",
+                    window["title"].as_str().unwrap_or(&class),
+                )
+            });
+        }
+        self.bar.set_shelf(list(items));
+        // Where the next one will go, so that windows fly to the right place.
+        let old = self.state["workspaces"].as_array().map_or(0, Vec::len);
+        let old_shelf = self.state["shelf"].as_array().map_or(0, Vec::len);
+        if (old, old_shelf) != (count, shelf.len()) {
+            let x = 80 + 32 * count + 40 * shelf.len();
+            let _ = knead::ask(&json!({ "request": "shelf_spot", "x": x, "y": 20 }));
+        }
+        self.state = state;
+        if self.view == "find" {
+            self.refresh(host);
+        }
+    }
+}
+
+impl App for Shell {
+    fn message(&mut self, host: &mut Host<Self>, message: Message) {
+        match message {
+            Message::Knead(event) => self.told(host, event),
+            Message::Gone => host.close(BAR),
+            Message::Run(what) => self.act(host, &what),
+            Message::Edit(what, text) => self.edit(host, &what, text),
+            Message::Slide(what, value) => self.slide(host, &what, value),
+            Message::Bar(what, x) => {
+                let view = if what.starts_with("live") {
+                    "live"
+                } else {
+                    &what
+                };
+                self.open(host, view, Some(x));
+            }
+            Message::Changed(topic) => {
+                self.read(topic);
+                if topic == Topic::Battery {
+                    self.refresh(host);
+                }
+            }
+            Message::Sound(sound) => {
+                self.done(Topic::Sound);
+                if let Some(sound) = sound {
+                    self.sound(host, sound);
+                    self.refresh(host);
+                }
+            }
+            Message::Wifi(wifi) => {
+                self.done(Topic::Wifi);
+                self.wifi = wifi;
+                let icon = if self.wifi.on { "wifi" } else { "nowifi" };
+                self.bar.set_wifi(icon.into());
+                self.refresh(host);
+            }
+            Message::Bluetooth(on, devices) => {
+                self.done(Topic::Bluetooth);
+                self.bt = (on, devices);
+                self.bar.set_bluetooth(on);
+                self.refresh(host);
+            }
+            Message::Media(media) => {
+                self.done(Topic::Media);
+                self.media = media;
+                self.media_at = Instant::now();
+                let title = self.media.as_ref().map(|m| short(&m.title, 28));
+                self.bar.set_media(title.unwrap_or_default().into());
+                self.bar
+                    .set_playing(self.media.as_ref().is_some_and(|m| m.playing));
+                self.refresh(host);
+                self.tick(host);
+            }
+            Message::Brightness(level) => {
+                self.panel.set_brightness(level.unwrap_or(-1.0));
+                self.fit(host);
+            }
+            Message::Apps(apps) => {
+                self.apps = apps;
+                if self.view == "find" {
+                    self.refresh(host);
+                }
+            }
+            Message::Files(query, hits) => {
+                if self.view == "find" && query == self.query.trim() {
+                    self.files = (query, hits);
+                    self.refresh(host);
+                }
+            }
+            Message::Joined(_, trouble) => {
+                self.trouble = trouble.unwrap_or_default();
+                self.read(Topic::Wifi);
+                self.refresh(host);
+            }
+            Message::Notice(notice) => self.notice(host, notice),
+            Message::CloseNotice(id) => self.forget(host, id, 3),
+            Message::Tick(tick) => match tick {
+                Tick::Minute => self.minute(host),
+                Tick::Vitals => self.vitals(host),
+                Tick::Second => self.second(host),
+                Tick::Toast => {
+                    let passing = self.showing.as_ref().filter(|n| n.passing).map(|n| n.id);
+                    match passing {
+                        Some(id) => self.forget(host, id, 1),
+                        None => self.end_toast(host),
+                    }
+                }
+                Tick::Level => self.bar.set_leveling(false),
+                Tick::Disarm => {
+                    self.armed.clear();
+                    self.refresh(host);
+                }
+                Tick::Files => {
+                    let query = self.query.trim().to_owned();
+                    let wanted = !query.starts_with('>') && query.len() > 2;
+                    if self.view == "find" && wanted && query != self.files.0 {
+                        self.files = (query.clone(), Vec::new());
+                        self.to.job(move || {
+                            let hits = find::files(&query);
+                            Message::Files(query, hits)
+                        });
+                    }
+                }
+            },
+        }
+    }
+
+    fn escape(&mut self, host: &mut Host<Self>) {
+        self.close(host);
+    }
+}

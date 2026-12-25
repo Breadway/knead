@@ -1,0 +1,210 @@
+import { Act, Glyph, Item, Press, Theme, Words } from "parts.slint";
+
+export struct Space {
+    windows: int,
+    active: bool,
+}
+
+component Cell inherits Rectangle {
+    in property <string> icon;
+    in property <image> picture;
+    in property <string> text;
+    in property <string> label;
+    in property <color> tint: Theme.fg;
+    in property <bool> open;
+    in property <bool> filled;
+    callback clicked(length);
+    height: 30px;
+    border-radius: 10px;
+    background: open || press.has-hover ? Theme.raise2 : filled ? Theme.raise : transparent;
+    accessible-role: button;
+    accessible-label: label != "" ? label : text;
+    accessible-action-default => { root.clicked(root.absolute-position.x + root.width / 2); }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 7px;
+        if root.icon != "": VerticalLayout { alignment: center; Glyph { name: root.icon; picture: root.picture; tint: root.tint; } }
+        if root.text != "": Words { text: root.text; color: root.tint; }
+    }
+    press := Press { clicked => { root.clicked(root.absolute-position.x + root.width / 2); } }
+}
+
+export component Bar inherits Window {
+    in property <[Space]> spaces;
+    // Counting from 0.
+    in property <int> active;
+    in property <[Item]> shelf;
+    in property <int> held;
+    in property <string> clock;
+    in property <string> date;
+    in property <int> count;
+    in property <bool> quiet;
+    in property <string> media;
+    in property <bool> playing;
+    in property <string> weather;
+    in property <string> vitals;
+    in property <string> wifi: "wifi";
+    in property <bool> bluetooth;
+    in property <string> battery;
+    in property <bool> low;
+    in property <[Item]> live;
+    // Shown in place of the clock while the volume or brightness changes.
+    in property <bool> leveling;
+    in property <float> level;
+    in property <string> level-icon;
+    in property <string> level-text;
+    in property <string> open;
+    in property <bool> automations;
+    // What was clicked, and where its middle is.
+    callback pressed(string, length);
+
+    title: "Bar";
+    background: transparent;
+    default-font-family: Theme.font;
+    preferred-height: 40px;
+
+    HorizontalLayout {
+        padding: 5px;
+        padding-left: 10px;
+        spacing: 4px;
+        alignment: start;
+        Rectangle {
+            width: root.spaces.length * 32px + 14px;
+            for item[i] in root.spaces: Rectangle {
+                x: i * 32px + (root.active < i ? 16px : 0px);
+                width: item.active ? 46px : 30px;
+                height: 30px;
+                border-radius: 10px;
+                background: item.active ? Theme.accent : touch.has-hover ? Theme.raise2 : transparent;
+                accessible-role: button;
+                accessible-label: "Workspace " + (i + 1);
+                accessible-action-default => { Act.run("space:" + (i + 1)); }
+                Words {
+                    y: 0;
+                    height: 26px;
+                    horizontal-alignment: center;
+                    text: i + 1;
+                    color: item.active ? Theme.on : Theme.mute;
+                }
+                HorizontalLayout {
+                    y: 23px;
+                    height: 3px;
+                    spacing: 2px;
+                    alignment: center;
+                    for _ in min(item.windows, 5): Rectangle {
+                        width: 3px;
+                        border-radius: 1.5px;
+                        background: item.active ? Theme.on : Theme.mute;
+                    }
+                }
+                touch := Press { clicked => { Act.run("space:" + (i + 1)); } }
+            }
+        }
+        Cell { icon: "search"; label: "Search"; open: root.open == "find"; clicked(x) => { root.pressed("find", x); } }
+        if root.media != "": Cell {
+            icon: root.playing ? "music" : "play";
+            text: root.media;
+            open: root.open == "media";
+            clicked(x) => { root.pressed("media", x); }
+        }
+        for item in root.shelf: Cell {
+            icon: item.icon;
+            picture: item.picture;
+            label: "Bring back " + item.title;
+            tint: Theme.accent;
+            filled: true;
+            clicked => { Act.run("show:" + item.id); }
+        }
+        if root.held > 0: Cell {
+            icon: "tray";
+            text: root.held;
+            label: "Drop shelf";
+            filled: true;
+            open: root.open == "hold";
+            clicked(x) => { root.pressed("hold", x); }
+        }
+    }
+
+    middle := HorizontalLayout {
+        x: (parent.width - self.width) / 2;
+        width: self.preferred-width;
+        padding-top: 5px;
+        padding-bottom: 5px;
+        spacing: 6px;
+        for item in root.live: Cell {
+            icon: item.icon;
+            text: item.title;
+            filled: true;
+            open: root.open == "live:" + item.id;
+            clicked(x) => { root.pressed("live:" + item.id, x); }
+        }
+        if root.leveling: Rectangle {
+            width: 230px;
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 10px;
+                VerticalLayout { alignment: center; Glyph { name: root.level-icon; } }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Rectangle {
+                        height: 6px;
+                        border-radius: 3px;
+                        background: Theme.raise2;
+                        Rectangle {
+                            x: 0;
+                            width: parent.width * clamp(root.level, 0, 1);
+                            border-radius: 3px;
+                            background: Theme.accent;
+                        }
+                    }
+                }
+                Words { text: root.level-text; width: 44px; horizontal-alignment: right; }
+            }
+        }
+        if !root.leveling: clock-cell := Rectangle {
+            border-radius: 10px;
+            background: root.open == "clock" || clock-press.has-hover ? Theme.raise2 : transparent;
+            accessible-role: button;
+            accessible-label: root.clock + ", " + root.date + ", " + root.count + " notifications";
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                spacing: 9px;
+                Words { text: root.clock; font-size: 15px; }
+                Words { text: root.date; color: Theme.mute; }
+                if root.quiet: VerticalLayout { alignment: center; Glyph { name: "moon"; } }
+                if root.count > 0: VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        height: 18px;
+                        width: max(18px, badge.preferred-width + 10px);
+                        border-radius: 9px;
+                        background: Theme.accent;
+                        badge := Words { text: root.count; color: Theme.on; font-size: 11px; horizontal-alignment: center; }
+                    }
+                }
+            }
+            clock-press := Press {
+                clicked => { root.pressed("clock", clock-cell.absolute-position.x + clock-cell.width / 2); }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        padding: 5px;
+        padding-right: 10px;
+        spacing: 4px;
+        alignment: end;
+        if root.automations: Cell { icon: "bolt"; label: "Automations"; open: root.open == "auto"; clicked(x) => { root.pressed("auto", x); } }
+        if root.weather != "": Cell { icon: "cloud"; text: root.weather; open: root.open == "lua"; clicked(x) => { root.pressed("lua", x); } }
+        Cell { icon: "cpu"; text: root.vitals; label: "System, " + root.vitals; open: root.open == "system"; clicked(x) => { root.pressed("system", x); } }
+        Cell { icon: "bt"; label: "Bluetooth"; tint: root.bluetooth ? Theme.fg : Theme.mute; open: root.open == "bt"; clicked(x) => { root.pressed("bt", x); } }
+        Cell { icon: root.wifi; label: "Wi-Fi"; open: root.open == "wifi"; clicked(x) => { root.pressed("wifi", x); } }
+        if root.battery != "": Cell { text: root.battery; label: "Battery, " + root.battery; tint: root.low ? Theme.red : Theme.fg; open: root.open == "power"; clicked(x) => { root.pressed("system", x); } }
+        Cell { icon: "panel"; label: "Control panel"; open: root.open == "control"; clicked(x) => { root.pressed("control", x); } }
+    }
+
+}

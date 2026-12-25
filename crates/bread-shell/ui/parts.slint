@@ -1,0 +1,340 @@
+import { Icons } from "icons.slint";
+
+// Colours are set from Knead's settings. Everything else follows from them.
+export global Theme {
+    in-out property <color> bg: #0b1013;
+    in-out property <color> fg: #e8f1ef;
+    in-out property <color> accent: #6ee1c8;
+    in-out property <color> on: #06201b;
+    out property <color> raise: bg.mix(accent, 93%);
+    out property <color> raise2: bg.mix(accent, 84%);
+    out property <color> mute: fg.mix(bg, 60%);
+    out property <color> red: #ff8674;
+    out property <color> amber: #f0c36a;
+    out property <string> font: "Varela Round";
+    out property <string> mono: "JetBrainsMono Nerd Font";
+}
+
+export struct Item {
+    id: string,
+    icon: string,
+    title: string,
+    note: string,
+    end: string,
+    on: bool,
+    picture: image,
+}
+
+export struct Group {
+    title: string,
+    items: [Item],
+}
+
+export global Act {
+    callback run(string);
+    callback edit(string, string);
+    callback slide(string, float);
+}
+
+export component Glyph inherits Rectangle {
+    in property <string> name;
+    in property <image> picture;
+    in property <color> tint: Theme.fg;
+    in property <length> size: 16px;
+    width: size;
+    height: size;
+    if picture.width > 0: Image {
+        source: root.picture;
+        width: 100%;
+        height: 100%;
+    }
+    if picture.width == 0 && name != "": Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: Icons.named(root.name);
+        stroke: root.tint;
+        stroke-width: root.size / 12;
+        stroke-line-cap: round;
+    }
+}
+
+export component Words inherits Text {
+    color: Theme.fg;
+    font-family: Theme.font;
+    font-size: 13.5px;
+    vertical-alignment: center;
+}
+
+export component Sub inherits Words {
+    color: Theme.mute;
+    font-size: 12px;
+}
+
+export component Heading inherits Words {
+    font-size: 17px;
+}
+
+export component Section inherits VerticalLayout {
+    in property <string> text;
+    padding-top: 14px;
+    padding-bottom: 6px;
+    Sub { text: root.text; font-size: 12.5px; }
+}
+
+export component Press inherits TouchArea {
+    mouse-cursor: pointer;
+}
+
+export component Button inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> primary;
+    in property <bool> alarm;
+    in property <bool> small;
+    callback clicked;
+    property <color> ink: primary ? Theme.on : alarm ? #2a0905 : Theme.fg;
+    border-radius: 10px;
+    background: alarm ? Theme.red : primary ? Theme.accent : press.has-hover ? Theme.raise2.mix(Theme.fg, 85%) : Theme.raise2;
+    height: small ? 28px : 34px;
+    horizontal-stretch: 0;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-action-default => { root.clicked(); }
+    row := HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 7px;
+        alignment: center;
+        if root.icon != "": VerticalLayout {
+            alignment: center;
+            Glyph { name: root.icon; tint: root.ink; }
+        }
+        if root.text != "": Words { text: root.text; color: root.ink; font-size: root.small ? 12px : 13.5px; }
+    }
+    press := Press { clicked => { root.clicked(); } }
+}
+
+export component Switch inherits Rectangle {
+    in property <bool> on;
+    callback clicked;
+    width: 42px;
+    height: 24px;
+    border-radius: 12px;
+    background: on ? Theme.accent : Theme.raise2;
+    accessible-role: switch;
+    accessible-checked: on;
+    accessible-action-default => { root.clicked(); }
+    Rectangle {
+        x: root.on ? 21px : 3px;
+        y: 3px;
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        background: root.on ? Theme.on : Theme.fg;
+    }
+    Press { clicked => { root.clicked(); } }
+}
+
+// A line with a switch at the end.
+export component Toggle inherits HorizontalLayout {
+    in property <string> text;
+    in property <string> note;
+    in property <bool> on;
+    in property <bool> title;
+    callback clicked;
+    min-height: 38px;
+    spacing: 10px;
+    VerticalLayout {
+        alignment: center;
+        horizontal-stretch: 1;
+        Words { text: root.text; font-size: root.title ? 17px : 13.5px; }
+        if root.note != "": Sub { text: root.note; }
+    }
+    VerticalLayout {
+        alignment: center;
+        Switch { on: root.on; clicked => { root.clicked(); } }
+    }
+}
+
+export component Row inherits Rectangle {
+    in property <Item> item;
+    in property <bool> selected;
+    callback clicked;
+    min-height: 42px;
+    border-radius: 12px;
+    background: selected || press.has-hover ? Theme.raise2 : transparent;
+    accessible-role: button;
+    accessible-label: item.title;
+    accessible-action-default => { root.clicked(); }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 5px;
+        padding-bottom: 5px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            Rectangle {
+                width: 24px;
+                height: 24px;
+                Glyph {
+                    name: root.item.icon;
+                    picture: root.item.picture;
+                    tint: root.item.on ? Theme.accent : Theme.fg;
+                    size: self.picture.width > 0 ? 24px : 16px;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Words { text: root.item.title; overflow: elide; }
+            if root.item.note != "": Sub { text: root.item.note; overflow: elide; }
+        }
+        if root.item.end != "": Sub {
+            text: root.item.end;
+            horizontal-stretch: 0;
+            color: root.item.on ? Theme.accent : Theme.mute;
+        }
+    }
+    press := Press { clicked => { root.clicked(); } }
+}
+
+export component Tile inherits Rectangle {
+    in property <Item> item;
+    callback clicked;
+    property <color> ink: item.on ? Theme.on : Theme.fg;
+    height: 54px;
+    border-radius: 14px;
+    background: item.on ? Theme.accent : press.has-hover ? Theme.raise2 : Theme.raise;
+    accessible-role: button;
+    accessible-label: item.title;
+    accessible-action-default => { root.clicked(); }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            Glyph { name: root.item.icon; tint: root.ink; }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Words { text: root.item.title; color: root.ink; overflow: elide; }
+            Sub { text: root.item.note; color: root.item.on ? Theme.on : Theme.mute; overflow: elide; }
+        }
+    }
+    press := Press { clicked => { root.clicked(); } }
+}
+
+export component Slide inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <string> unit: "%";
+    in property <float> value;
+    in property <float> maximum: 100;
+    callback moved(float);
+    property <float> shown: area.pressed ? held : value;
+    property <float> held;
+    height: 46px;
+    border-radius: 14px;
+    background: Theme.raise;
+    clip: true;
+    accessible-role: slider;
+    accessible-label: text;
+    accessible-value: round(shown);
+    Rectangle {
+        x: 0;
+        width: parent.width * clamp(root.shown / root.maximum, 0, 1);
+        background: Theme.accent.mix(Theme.raise, 34%);
+        Rectangle { x: parent.width - 3px; width: 3px; background: Theme.accent; }
+    }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 10px;
+        if root.icon != "": VerticalLayout { alignment: center; Glyph { name: root.icon; } }
+        Words { text: root.text; horizontal-stretch: 1; }
+        Words { text: round(root.shown) + root.unit; }
+    }
+    area := TouchArea {
+        mouse-cursor: ew-resize;
+        function follow() {
+            root.held = clamp(self.mouse-x / self.width, 0, 1) * root.maximum;
+            root.moved(root.held);
+        }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) { self.follow(); }
+        }
+        moved => { self.follow(); }
+    }
+}
+
+export component Field inherits Rectangle {
+    in property <string> placeholder;
+    in-out property <string> text <=> input.text;
+    in property <bool> secret;
+    callback edited(string);
+    callback accepted;
+    // Returns true if the key was used.
+    callback key(string, bool) -> bool;
+    public function take-focus() { input.focus(); }
+    height: 46px;
+    border-radius: 14px;
+    background: Theme.raise;
+    input := TextInput {
+        x: 14px;
+        width: parent.width - 28px;
+        color: Theme.fg;
+        font-family: Theme.font;
+        font-size: 16px;
+        vertical-alignment: center;
+        single-line: true;
+        input-type: root.secret ? InputType.password : InputType.text;
+        selection-background-color: Theme.accent;
+        selection-foreground-color: Theme.on;
+        text-cursor-width: 2px;
+        edited => { root.edited(self.text); }
+        accepted => { root.accepted(); }
+        key-pressed(event) => {
+            return root.key(event.text, event.modifiers.control) ? accept : reject;
+        }
+    }
+    if input.text == "": Words {
+        x: 14px;
+        text: root.placeholder;
+        color: Theme.mute;
+        font-size: 16px;
+    }
+}
+
+export component Graph inherits Rectangle {
+    in property <string> text;
+    in property <string> end;
+    in property <[float]> values;
+    height: 78px;
+    border-radius: 14px;
+    background: Theme.raise;
+    Words { x: 12px; y: 10px; text: root.text; }
+    Words { x: parent.width - self.width - 12px; y: 10px; text: root.end; }
+    HorizontalLayout {
+        x: 12px;
+        y: 34px;
+        width: parent.width - 24px;
+        height: 34px;
+        spacing: 2px;
+        for value in root.values: Rectangle {
+            Rectangle {
+                y: parent.height - self.height;
+                height: max(2px, parent.height * clamp(value, 0, 1));
+                border-radius: 1px;
+                background: Theme.accent;
+            }
+        }
+    }
+}
