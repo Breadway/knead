@@ -56,6 +56,7 @@ impl SessionLockHandler for Knead {
         self.lock.surface = None;
         self.lock.waiting = Some(confirmation);
         self.stop_repeat();
+        self.end_hint();
         self.held.mouse = None;
         self.world.drag_end();
         self.broadcast("dismiss", &serde_json::Value::Null);

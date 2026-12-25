@@ -83,6 +83,8 @@ pub enum Place {
     Left(i32),
     /// Against the right edge.
     Right,
+    /// In the middle of the bottom edge.
+    Bottom,
 }
 
 struct Surface {
@@ -300,6 +302,7 @@ impl Surface {
             Place::Bar => (Anchor::TOP | Anchor::LEFT | Anchor::RIGHT, 0),
             Place::Left(x) => (Anchor::TOP | Anchor::LEFT, x),
             Place::Right => (Anchor::TOP | Anchor::RIGHT, 0),
+            Place::Bottom => (Anchor::BOTTOM, 0),
         };
         self.layer.set_anchor(anchor);
         self.layer.set_margin(0, 0, 0, left);

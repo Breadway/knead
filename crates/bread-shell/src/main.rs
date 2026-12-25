@@ -5,6 +5,7 @@ mod host;
 mod keep;
 mod knead;
 mod notices;
+mod scenes;
 mod shell;
 mod system;
 

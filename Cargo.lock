@@ -408,6 +408,7 @@ dependencies = [
  "calloop-wayland-source",
  "chrono",
  "image",
+ "knead-core",
  "knead-ipc",
  "rusqlite",
  "serde",

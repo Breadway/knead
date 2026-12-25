@@ -8,6 +8,7 @@ use crate::{
     action::{Action, Direction, WorkspaceRef},
     config::Look,
     geom::{Point, Rect},
+    layout::{Layout, Shape},
     motion::Motion,
     spring::Spring,
     tree::{Node, Side},
@@ -74,9 +75,9 @@ struct Win {
 
 /// Windows sharing one tile. Only the active one has a place in the layout.
 #[derive(Debug, Clone)]
-struct Stack {
-    members: Vec<WindowId>,
-    active: WindowId,
+pub(crate) struct Stack {
+    pub(crate) members: Vec<WindowId>,
+    pub(crate) active: WindowId,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -776,6 +777,108 @@ impl World {
         workspace.history.push(id);
     }
 
+    // Saving and restoring
+
+    /// How this workspace is arranged, and the window in each slot.
+    pub fn save(&self) -> Option<(Vec<WindowId>, Layout)> {
+        let w = &self.workspaces[self.active];
+        let ids = w.history.clone();
+        let slot = |id: WindowId| ids.iter().position(|i| *i == id).unwrap_or(0);
+        let tile = |id: WindowId| Shape::Tile {
+            slots: self.members(id).into_iter().map(slot).collect(),
+            front: slot(id),
+        };
+        let floating = w.floating.iter().filter_map(|id| {
+            let place = self.windows.get(id)?.float?;
+            Some((slot(*id), place))
+        });
+        let layout = Layout {
+            tiles: w.tree.as_ref().map(|t| Shape::of(t, &tile)),
+            floating: floating.collect(),
+        };
+        (!ids.is_empty()).then_some((ids, layout))
+    }
+
+    /// Show a workspace with nothing on it, and return its lasting id.
+    pub fn empty_workspace(&mut self) -> u64 {
+        self.drag_end();
+        self.set_overview(false);
+        if !self.workspaces[self.active].is_empty() {
+            self.tidy();
+            // There is always an empty one at the end.
+            self.show(self.workspaces.len() - 1);
+        }
+        self.workspaces[self.active].id
+    }
+
+    /// Arrange windows as in a saved layout. Slots without a window yet are
+    /// left out, and other windows there are fitted in around the rest.
+    pub fn fill(&mut self, workspace: u64, layout: &Layout, slots: &[Option<WindowId>]) {
+        let Some(index) = self.workspaces.iter().position(|w| w.id == workspace) else {
+            return;
+        };
+        self.drag_end();
+        let mut slots = slots.to_vec();
+        for i in 0..slots.len() {
+            let known =
+                slots[i].filter(|id| self.contains(*id) && !slots[..i].contains(&Some(*id)));
+            slots[i] = known;
+        }
+        let mine: Vec<WindowId> = slots.iter().flatten().copied().collect();
+        for id in &mine {
+            self.detach(*id);
+            self.settle_in(*id, index);
+            if let Some(win) = self.windows.get_mut(id) {
+                win.float = None;
+                win.pseudo = false;
+            }
+        }
+        let area = self.area();
+        for (slot, place) in &layout.floating {
+            let Some(id) = slots.get_mut(*slot).and_then(Option::take) else {
+                continue;
+            };
+            let sound = [place.x, place.y, place.w, place.h]
+                .iter()
+                .all(|n| n.is_finite());
+            let r = if sound { *place } else { area.scaled(0.6, 0.7) };
+            let (w, h) = (
+                r.w.clamp(120.0, area.w.max(120.0)),
+                r.h.clamp(80.0, area.h.max(80.0)),
+            );
+            let x = r.x.min(area.x + area.w - w).max(area.x);
+            let y = r.y.min(area.y + area.h - h).max(area.y);
+            if let Some(win) = self.windows.get_mut(&id) {
+                win.float = Some(Rect::new(x, y, w, h));
+            }
+            self.workspaces[index].floating.push(id);
+        }
+        let mut stacks = Vec::new();
+        let mut tree = layout
+            .tiles
+            .as_ref()
+            .and_then(|t| t.build(&mut slots, &mut stacks));
+        let mut rest = Vec::new();
+        if let Some(old) = self.workspaces[index].tree.take() {
+            old.place(area, 0.0, &mut rest);
+        }
+        let rest = rest.into_iter().map(|(id, _)| id);
+        for id in rest.chain(slots.into_iter().flatten()) {
+            self.place_new(&mut tree, id, None);
+        }
+        self.stacks.extend(stacks);
+        let w = &mut self.workspaces[index];
+        w.tree = tree;
+        w.fullscreen = None;
+        w.history.extend(&mine);
+        let front = mine.iter().rev().find(|id| !self.hidden(**id)).copied();
+        if let Some(id) = front {
+            self.focus(id);
+        }
+        self.relayout();
+        self.tidy();
+    }
+
     // Overview and gestures
 
     pub fn overview(&self) -> bool {
@@ -1322,6 +1425,7 @@ impl World {
             | Action::Exit
             | Action::Lock
             | Action::Panel { .. }
+            | Action::Scene { .. }
             | Action::Call(_) => {
                 return Err("not a layout action".into());
             }
@@ -1971,6 +2075,32 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_layout_comes_back() {
+        let mut w = world(&[A, B, C]);
+        act(&mut w, Action::Stack);
+        act(&mut w, Action::ResizeDir { x: 200.0, y: 0.0 });
+        let (ids, layout) = w.save().unwrap();
+        let before: Vec<_> = ids.iter().map(|id| w.target(*id)).collect();
+        let text = serde_json::to_string(&layout).unwrap();
+        let layout: Layout = serde_json::from_str(&text).unwrap();
+        for id in ids {
+            w.close(id);
+        }
+        settle(&mut w);
+        let new = [WindowId(11), WindowId(12), WindowId(13)];
+        let to = w.empty_workspace();
+        for n in 1..=3 {
+            w.open(new[n - 1], None, None);
+            let slots: Vec<_> = (0..3).map(|i| (i < n).then(|| new[i])).collect();
+            w.fill(to, &layout, &slots);
+        }
+        settle(&mut w);
+        let after: Vec<_> = new.iter().map(|id| w.target(*id)).collect();
+        assert_eq!(after, before);
+        assert_eq!(w.visible().len(), 2, "two are still stacked");
+    }
+
+    #[test]
     fn anything_in_any_order_keeps_the_layout_sound() {
         let mut w = world(&[]);
         let mut seed = 7u64;
@@ -1984,7 +2114,7 @@ mod tests {
         for step in 0..6000 {
             let p = at(roll(1920) as f64, roll(1200) as f64);
             let some = WindowId(1 + roll(next));
-            let _ = match roll(22) {
+            let _ = match roll(24) {
                 0 | 1 if w.windows.len() < 9 => {
                     w.open(
                         WindowId(next),
@@ -2029,6 +2159,21 @@ mod tests {
                     Ok(())
                 }
                 20 => w.apply(&Action::Pseudo),
+                21 => {
+                    if let Some((ids, layout)) = w.save() {
+                        let slots: Vec<_> = ids
+                            .iter()
+                            .map(|id| match roll(4) {
+                                0 => None,
+                                1 => Some(some),
+                                _ => Some(*id),
+                            })
+                            .collect();
+                        let to = w.empty_workspace();
+                        w.fill(to, &layout, &slots);
+                    }
+                    Ok(())
+                }
                 _ => {
                     w.step(0.1);
                     Ok(())

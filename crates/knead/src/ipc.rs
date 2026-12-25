@@ -10,6 +10,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow};
+use knead_core::config::Trigger;
 use knead_ipc::{Event, MAX_LINE, Reply, Request};
 use serde_json::{Value, json};
 use smithay::{
@@ -148,6 +149,15 @@ impl Knead {
                 self.changed();
                 Reply::done(None)
             }
+            Request::Binds => Reply::done(Some(self.describe_binds())),
+            Request::SaveScene => match self.save_scene() {
+                Ok(scene) => Reply::done(serde_json::to_value(scene).ok()),
+                Err(why) => Reply::failed(why),
+            },
+            Request::RestoreScene { scene } => match self.restore_scene(scene) {
+                Ok(()) => Reply::done(None),
+                Err(why) => Reply::failed(why),
+            },
             Request::Do(action) => match self.act(&action) {
                 Ok(()) => Reply::done(None),
                 Err(why) => Reply::failed(why),
@@ -180,6 +190,34 @@ impl Knead {
             self.broadcast("state", &now);
             self.last_told = now;
         }
+    }
+
+    fn describe_binds(&self) -> Value {
+        let binds = self.binds.iter().filter(|b| !b.label.is_empty());
+        let binds = binds.map(|b| {
+            let m = b.mods;
+            let mods = [
+                (m.logo, "Super"),
+                (m.ctrl, "Ctrl"),
+                (m.alt, "Alt"),
+                (m.shift, "Shift"),
+            ];
+            let mut keys: Vec<String> = mods
+                .into_iter()
+                .filter(|(on, _)| *on)
+                .map(|(_, name)| name.to_owned())
+                .collect();
+            keys.push(match &b.trigger {
+                Trigger::Key(name) => name.clone(),
+                Trigger::Button(272) => "Left drag".into(),
+                Trigger::Button(273) => "Right drag".into(),
+                Trigger::Button(n) => format!("Button {n}"),
+                Trigger::WheelUp => "Scroll up".into(),
+                Trigger::WheelDown => "Scroll down".into(),
+            });
+            json!({ "keys": keys, "label": b.label, "category": b.category })
+        });
+        binds.collect()
     }
 
     pub fn describe(&self) -> Value {

@@ -69,6 +69,9 @@ pub struct Bind {
     pub trigger: Trigger,
     pub action: Action,
     pub repeat: bool,
+    /// What it does, in words, and what it belongs with.
+    pub label: String,
+    pub category: String,
 }
 
 pub fn default_mods() -> Vec<String> {
@@ -98,6 +101,11 @@ pub fn parse_keys(entry: &Value, default: &[String]) -> Result<(Mods, Trigger), 
     Ok((mods, trigger))
 }
 
+pub fn word(entry: &Value, name: &str) -> String {
+    let text = entry.get(name).and_then(Value::as_str);
+    text.unwrap_or_default().to_owned()
+}
+
 /// Whether holding the key repeats the action.
 pub fn repeats(entry: &Value) -> bool {
     entry
@@ -112,6 +120,8 @@ pub fn parse_bind(entry: &Value, default: &[String]) -> Result<Bind, String> {
         mods,
         trigger,
         repeat: repeats(entry),
+        label: word(entry, "label"),
+        category: word(entry, "category"),
         action: Action::deserialize(entry).map_err(|e| e.to_string())?,
     })
 }
@@ -120,12 +130,13 @@ pub fn parse_bind(entry: &Value, default: &[String]) -> Result<Bind, String> {
 pub fn knead_binds() -> Vec<Bind> {
     parse_binds(
         r#"{"bindings":[
-            {"action":"overview","key":"W"},
-            {"action":"tuck","key":"S"},
-            {"action":"pip","key":"O"},
-            {"action":"stack","key":"G"},
-            {"action":"stack_next","key":"Tab","mods":["SUPER","SHIFT"]},
-            {"action":"panel","open":"clock","key":"N","mods":["SUPER","SHIFT"]}
+            {"action":"overview","key":"W","label":"See every workspace","category":"workspaces"},
+            {"action":"tuck","key":"S","label":"Tuck into the bar, or bring back","category":"windows"},
+            {"action":"pip","key":"O","label":"Shrink to a corner, or bring back","category":"windows"},
+            {"action":"stack","key":"G","label":"Stack with the next window","category":"windows"},
+            {"action":"stack_next","key":"Tab","mods":["SUPER","SHIFT"],"label":"Next window in the stack","category":"windows"},
+            {"action":"panel","open":"clock","key":"N","mods":["SUPER","SHIFT"],"label":"Notifications","category":"apps"},
+            {"action":"panel","open":"scenes","key":"D","label":"Scenes","category":"workspaces"}
         ]}"#,
     )
     .map(|(binds, _)| binds)
@@ -407,7 +418,7 @@ mod tests {
 
     #[test]
     fn built_in_binds_are_valid() {
-        assert_eq!(knead_binds().len(), 6);
+        assert_eq!(knead_binds().len(), 7);
     }
 
     #[test]

@@ -5,7 +5,7 @@
 //! {"ok":true}
 //! ```
 
-use knead_core::Action;
+use knead_core::{Action, layout::Layout};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -29,6 +29,12 @@ pub enum Request {
     },
     /// Where in the bar windows go when they are put away.
     ShelfSpot { x: f64, y: f64 },
+    /// Every keybind, with what it does.
+    Binds,
+    /// How this workspace is arranged, as a [`Scene`] without a name.
+    SaveScene,
+    /// Open a scene's windows on an empty workspace, arranged as they were.
+    RestoreScene { scene: Scene },
     /// Read the config again. Fails, and changes nothing, if it has a mistake.
     Reload,
     /// Carry out an action, written as it would be in `binds.json`.
@@ -60,6 +66,26 @@ impl Reply {
             error: Some(error.into()),
         }
     }
+}
+
+/// A workspace that can be brought back.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Scene {
+    #[serde(default)]
+    pub name: String,
+    pub windows: Vec<SceneWindow>,
+    pub layout: Layout,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SceneWindow {
+    /// The app's id. The next window with it takes this place.
+    pub app: String,
+    #[serde(default)]
+    pub title: String,
+    pub command: Vec<String>,
+    #[serde(default)]
+    pub folder: String,
 }
 
 /// Sent to subscribers, one per line.

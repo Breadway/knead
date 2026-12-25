@@ -105,6 +105,10 @@ pub enum Action {
     Show {
         window: WindowId,
     },
+    /// Open a scene kept by the shell, by name.
+    Scene {
+        open: String,
+    },
     /// Open a part of the panel, such as `find` or `control`.
     Panel {
         open: String,

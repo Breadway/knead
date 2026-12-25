@@ -1,8 +1,11 @@
 //! The split tree behind one workspace.
 
+use serde::{Deserialize, Serialize};
+
 use crate::{geom::Rect, world::WindowId};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Axis {
     /// Side by side.
     Row,
@@ -29,7 +32,7 @@ pub enum Node {
     },
 }
 
-const MIN_RATIO: f64 = 0.1;
+pub(crate) const MIN_RATIO: f64 = 0.1;
 
 impl Node {
     pub fn contains(&self, id: WindowId) -> bool {

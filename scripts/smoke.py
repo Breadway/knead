@@ -152,6 +152,12 @@ def placed(where):
     return ask({"request": "state"})["data"][where]
 
 
+def placed_rects():
+    """The windows on this workspace."""
+    here = next(s for s in spaces() if s["active"])
+    return here["windows"]
+
+
 def focused():
     return next((i for i, w in windows().items() if w["focused"]), None)
 

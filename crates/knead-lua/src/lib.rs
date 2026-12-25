@@ -455,6 +455,8 @@ fn knead<'lua>(lua: &'lua Lua, shared: &Handle) -> mlua::Result<Table<'lua>> {
                     mods,
                     trigger,
                     repeat: config::repeats(&entry),
+                    label: config::word(&entry, "label"),
+                    category: config::word(&entry, "category"),
                     action: Action::Call(handle.borrow_mut().add(key, None, false)),
                 }
             }

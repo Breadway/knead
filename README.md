@@ -69,6 +69,16 @@ Knead draws the shape and moves it. The shell draws only what is inside, on the
 CPU, and only when that changes. In a nested Knead the desktop outside usually
 owns notifications already, so they keep going there.
 
+## Scenes
+
+Super+D saves the workspace under a name and brings it back later, on an empty
+workspace with each window in its old place. They live in
+`~/.config/knead/scenes.json`. A window is reopened by running its command
+again, so what was inside it is not kept. A bind can open one:
+`{"action":"scene","open":"desk"}`.
+
+Hold Super to see every shortcut. Type in the overview to search.
+
 ## Lock screen
 
 `lock`, or `loginctl lock-session` in a bind, starts breadlock, or the command
