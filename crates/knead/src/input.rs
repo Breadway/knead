@@ -1,28 +1,31 @@
 use std::time::Duration;
 
 use knead_core::{
-    Action, WindowId,
+    Action, Direction, WindowId, WorkspaceRef,
     config::{Bind, Mods, Trigger},
 };
 use smithay::{
-    backend::{
-        input::{
-            AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputEvent, KeyState,
-            KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
-        },
-        winit::WinitInput,
+    backend::input::{
+        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, GestureBeginEvent,
+        GesturePinchUpdateEvent, GestureSwipeUpdateEvent, InputBackend, InputEvent, KeyState,
+        KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
     },
     input::{
         keyboard::{FilterResult, Keycode, ModifiersState, xkb},
         pointer::{AxisFrame, ButtonEvent, MotionEvent},
     },
-    reexports::calloop::{RegistrationToken, timer::TimeoutAction},
+    reexports::{
+        calloop::{RegistrationToken, timer::TimeoutAction},
+        wayland_server::protocol::wl_surface::WlSurface,
+    },
     utils::{Logical, Point, SERIAL_COUNTER},
 };
 use tracing::warn;
 
-use crate::state::Knead;
+use crate::state::{Hit, Knead};
 
+/// The left mouse button.
+const LEFT: u32 = 272;
 const REPEAT_DELAY: Duration = Duration::from_millis(300);
 const REPEAT_EVERY: Duration = Duration::from_millis(33);
 
@@ -34,12 +37,35 @@ pub struct Held {
     pub mouse: Option<Mouse>,
     /// Part of a wheel click, for touchpads and fine wheels.
     wheel: f64,
+    /// Where a button was last pressed, unless a key was pressed since. New
+    /// windows grow from here.
+    pub pressed_at: Option<Point<f64, Logical>>,
+    /// Ends a swipe made by scrolling, which has no end of its own.
+    swiping: Option<RegistrationToken>,
+    /// A swipe or pinch on the touchpad that is ours, and its last scale.
+    gesture: Option<f64>,
 }
+
+/// How far a press must move to become a drag.
+const DRAG_AFTER: f64 = 6.0;
+/// How far fingers move to go from one workspace to the next.
+const SWIPE_LENGTH: f64 = 700.0;
 
 #[derive(Clone, Copy)]
 pub enum Mouse {
+    /// Pressed on something of ours: a click unless it moves.
+    Press {
+        window: Option<WindowId>,
+        tab: bool,
+        workspace: Option<usize>,
+        at: Point<f64, Logical>,
+    },
     Drag,
-    Resize(WindowId),
+    Resize {
+        id: WindowId,
+        left: bool,
+        top: bool,
+    },
 }
 
 fn mods(m: &ModifiersState) -> Mods {
@@ -48,6 +74,13 @@ fn mods(m: &ModifiersState) -> Mods {
         ctrl: m.ctrl,
         alt: m.alt,
         shift: m.shift,
+    }
+}
+
+fn surface_of(hit: Option<Hit>) -> Option<(WlSurface, Point<f64, Logical>)> {
+    match hit? {
+        Hit::Window(_, surface) => surface,
+        _ => None,
     }
 }
 
@@ -78,28 +111,106 @@ impl Knead {
         }
     }
 
-    pub fn input(&mut self, event: InputEvent<WinitInput>) {
+    pub fn input<B: InputBackend>(&mut self, event: InputEvent<B>) {
         match event {
             InputEvent::Keyboard { event } => self.key(&event),
             InputEvent::PointerMotionAbsolute { event } => {
-                let size = self.output.current_mode().map_or((1, 1).into(), |m| m.size);
-                let size = size.to_f64().to_logical(self.scale()).to_i32_round();
+                let size = self.screen_size().to_i32_round();
                 self.pointer(event.position_transformed(size), event.time());
+            }
+            InputEvent::PointerMotion { event } => {
+                let size = self.screen_size();
+                let mut at = self.pointer_at + event.delta();
+                at.x = at.x.clamp(0.0, size.w - 1.0);
+                at.y = at.y.clamp(0.0, size.h - 1.0);
+                self.pointer(at, event.time());
             }
             InputEvent::PointerButton { event } => {
                 self.button(event.button_code(), event.state(), event.time());
             }
             InputEvent::PointerAxis { event } => self.wheel(&event),
+            InputEvent::GestureSwipeBegin { event } => {
+                self.held.gesture = (event.fingers() >= 3).then_some(1.0);
+            }
+            InputEvent::GestureSwipeUpdate { event } if self.held.gesture.is_some() => {
+                self.swipe(-event.delta_x());
+            }
+            InputEvent::GestureSwipeEnd { .. } => {
+                if self.held.gesture.take().is_some() {
+                    self.swipe_end();
+                }
+            }
+            InputEvent::GesturePinchBegin { .. } => self.held.gesture = Some(1.0),
+            InputEvent::GesturePinchUpdate { event } => {
+                if let Some(last) = self.held.gesture.replace(event.scale()) {
+                    self.world.pinch_by((last - event.scale()) * 1.6);
+                    self.changed();
+                }
+            }
+            InputEvent::GesturePinchEnd { .. } => {
+                self.held.gesture = None;
+                self.world.pinch_end();
+                self.changed();
+                self.repoint();
+            }
             _ => {}
         }
     }
 
-    fn key(&mut self, event: &impl KeyboardKeyEvent<WinitInput>) {
+    /// Fingers scrolled sideways by this much. Workspaces go the other way.
+    fn swipe(&mut self, dx: f64) {
+        self.world
+            .swipe_by(dx * self.screen_size().w / SWIPE_LENGTH);
+        self.changed();
+    }
+
+    fn swipe_end(&mut self) {
+        if let Some(token) = self.held.swiping.take() {
+            self.handle.remove(token);
+        }
+        self.world.swipe_end();
+        self.changed();
+        self.refocus();
+    }
+
+    /// Keys while every workspace is on show. Apps see none of them.
+    fn overview_key(&mut self, name: &str, shift: bool) {
+        let number = name.parse().ok().filter(|n| (1..=9).contains(n));
+        let action = match (number, name) {
+            (Some(n), _) if shift => Action::Move {
+                workspace: WorkspaceRef::Number(n),
+            },
+            (Some(n), _) => Action::Focus {
+                direction: None,
+                workspace: Some(WorkspaceRef::Number(n)),
+            },
+            (_, "Escape" | "Return" | "KP_Enter") => Action::Overview,
+            (_, arrow) => {
+                let direction = match arrow {
+                    "Left" => Direction::Left,
+                    "Right" => Direction::Right,
+                    "Up" => Direction::Up,
+                    "Down" => Direction::Down,
+                    _ => return,
+                };
+                self.world.browse(direction);
+                self.changed();
+                self.refocus();
+                return;
+            }
+        };
+        self.act_or_warn(&action);
+    }
+
+    fn key<B: InputBackend>(&mut self, event: &impl KeyboardKeyEvent<B>) {
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
         let (code, pressed) = (event.key_code(), event.state() == KeyState::Pressed);
         self.stop_repeat();
+        if pressed {
+            self.held.pressed_at = None;
+        }
         let bind = keyboard.input(
             self,
             code,
@@ -129,13 +240,22 @@ impl Knead {
                 match bind {
                     Some(bind) => {
                         state.held.keys.push(code);
-                        FilterResult::Intercept(Some(bind))
+                        FilterResult::Intercept(Some(Ok(bind)))
+                    }
+                    None if state.world.overview() && !key.modified_sym().is_modifier_key() => {
+                        state.held.keys.push(code);
+                        let name = names.into_iter().next().unwrap_or_default();
+                        FilterResult::Intercept(Some(Err((name, modifiers.shift))))
                     }
                     None => FilterResult::Forward,
                 }
             },
         );
-        let Some(Some(bind)) = bind else { return };
+        let bind = match bind.flatten() {
+            Some(Ok(bind)) => bind,
+            Some(Err((name, shift))) => return self.overview_key(&name, shift),
+            None => return,
+        };
         self.act_or_warn(&bind.action);
         if bind.repeat {
             self.held.repeat = self.timer(REPEAT_DELAY, move |state| {
@@ -156,11 +276,21 @@ impl Knead {
                 self.world.drag_move(to_core(at));
                 self.changed();
             }
-            Some(Mouse::Resize(id)) => {
-                self.world.resize(id, moved.x, moved.y);
+            Some(Mouse::Resize { id, left, top }) => {
+                self.world.resize_edge(id, moved.x, moved.y, left, top);
                 self.changed();
             }
-            None => {}
+            Some(Mouse::Press {
+                window: Some(id),
+                at: from,
+                ..
+            }) if (at - from).x.hypot((at - from).y) > DRAG_AFTER => {
+                self.held.mouse = Some(Mouse::Drag);
+                self.world.drag_start(id, to_core(from));
+                self.world.drag_move(to_core(at));
+                self.changed();
+            }
+            _ => {}
         }
         let under = match self.held.mouse {
             Some(_) => None,
@@ -170,7 +300,7 @@ impl Knead {
             return;
         };
         // Focus follows the mouse, but only when the mouse really moves.
-        if let Some((id, _)) = &under
+        if let Some(Hit::Window(id, _)) = &under
             && (moved.x, moved.y) != (0.0, 0.0)
             && !pointer.is_grabbed()
             && self.world.focused() != Some(*id)
@@ -181,7 +311,7 @@ impl Knead {
         }
         pointer.motion(
             self,
-            under.and_then(|(_, surface)| surface),
+            surface_of(under),
             &MotionEvent {
                 location: at,
                 serial: SERIAL_COUNTER.next_serial(),
@@ -201,7 +331,7 @@ impl Knead {
             return;
         }
         let at = self.pointer_at;
-        let surface = self.under(at).and_then(|(_, surface)| surface);
+        let surface = surface_of(self.under(at));
         pointer.motion(
             self,
             surface,
@@ -229,6 +359,47 @@ impl Knead {
         self.changed();
     }
 
+    fn press(&mut self, window: Option<WindowId>, tab: bool, workspace: Option<usize>) {
+        self.held.mouse = Some(Mouse::Press {
+            window,
+            tab,
+            workspace,
+            at: self.pointer_at,
+        });
+    }
+
+    fn click(&mut self, window: Option<WindowId>, tab: bool, workspace: Option<usize>) {
+        let workspace = workspace.or_else(|| {
+            (self.world.overview() && !tab)
+                .then(|| self.world.workspace_at(to_core(self.pointer_at)))
+                .flatten()
+        });
+        let action = match (window, workspace) {
+            (Some(window), _) => Action::Show { window },
+            (None, Some(n)) => Action::Focus {
+                direction: None,
+                workspace: Some(WorkspaceRef::Number(n as u32)),
+            },
+            (None, None) => return,
+        };
+        self.act_or_warn(&action);
+    }
+
+    /// Resize from the nearest edge. `whole` also takes the pointer's word for
+    /// which edge that is; otherwise the far corner moves.
+    fn grab_edge(&mut self, id: WindowId, whole: bool) {
+        let near = |r: knead_core::Rect| {
+            let c = r.centre();
+            (self.pointer_at.x < c.x, self.pointer_at.y < c.y)
+        };
+        let (left, top) = self
+            .world
+            .target(id)
+            .filter(|_| whole)
+            .map_or((false, false), near);
+        self.take_mouse(id, Mouse::Resize { id, left, top });
+    }
+
     fn button(
         &mut self,
         button: u32,
@@ -239,16 +410,34 @@ impl Knead {
         else {
             return;
         };
+        if state == ButtonState::Pressed {
+            self.held.pressed_at = Some(self.pointer_at);
+        }
         if state == ButtonState::Pressed && self.held.mouse.is_none() {
             let bind = self.find_bind(mods(&keyboard.modifier_state()), |t| {
                 *t == Trigger::Button(button)
             });
-            let under = self.under(self.pointer_at).map(|(id, _)| id);
-            match (bind.map(|b| b.action), under) {
-                (Some(Action::Drag), Some(id)) => self.take_mouse(id, Mouse::Drag),
-                (Some(Action::Resize), Some(id)) => self.take_mouse(id, Mouse::Resize(id)),
-                (Some(Action::Drag | Action::Resize), None) | (None, _) => {}
-                (Some(other), _) => self.act_or_warn(&other),
+            let hit = self.under(self.pointer_at);
+            let id = match &hit {
+                Some(Hit::Window(id, _) | Hit::Picture(id) | Hit::Tab(id)) => Some(*id),
+                _ => None,
+            };
+            let action = bind.map(|b| b.action);
+            match (action, hit, id) {
+                (Some(Action::Drag), _, Some(id)) => self.take_mouse(id, Mouse::Drag),
+                (Some(Action::Resize), Some(Hit::Window(id, _)), _) => self.grab_edge(id, false),
+                (Some(Action::Drag | Action::Resize), ..) => {}
+                (Some(other), ..) => self.act_or_warn(&other),
+                (None, Some(Hit::Window(id, None)), _) if button == LEFT => {
+                    self.grab_edge(id, true);
+                }
+                (None, Some(Hit::Workspace(n)), _) if button == LEFT => {
+                    self.press(None, false, Some(n));
+                }
+                (None, Some(hit @ (Hit::Picture(_) | Hit::Tab(_))), id) if button == LEFT => {
+                    self.press(id, matches!(hit, Hit::Tab(_)), None);
+                }
+                (None, ..) => {}
             }
         }
         pointer.button(
@@ -261,15 +450,25 @@ impl Knead {
             },
         );
         pointer.frame(self);
-        if state == ButtonState::Released && self.held.mouse.take().is_some() {
-            self.world.drag_end();
+        if state == ButtonState::Released
+            && let Some(mouse) = self.held.mouse.take()
+        {
+            match mouse {
+                Mouse::Press {
+                    window,
+                    tab,
+                    workspace,
+                    ..
+                } => self.click(window, tab, workspace),
+                _ => self.world.drag_end(),
+            }
             self.changed();
             self.refocus();
             self.repoint();
         }
     }
 
-    fn wheel(&mut self, event: &impl PointerAxisEvent<WinitInput>) {
+    fn wheel<B: InputBackend>(&mut self, event: &impl PointerAxisEvent<B>) {
         let (Some(pointer), Some(keyboard)) = (self.seat.get_pointer(), self.seat.get_keyboard())
         else {
             return;
@@ -282,6 +481,27 @@ impl Knead {
         };
         let vertical = amount(Axis::Vertical);
         let held = mods(&keyboard.modifier_state());
+        // Super and two fingers sideways moves between workspaces.
+        let sideways = amount(Axis::Horizontal);
+        let main = Mods {
+            logo: true,
+            ..Mods::default()
+        };
+        if held == main.super_to_alt() && sideways.abs() > vertical.abs() * 1.2 {
+            self.swipe(sideways);
+            if let Some(token) = self.held.swiping.take() {
+                self.handle.remove(token);
+            }
+            self.held.swiping = self.timer(Duration::from_millis(140), |state| {
+                state.held.swiping = None;
+                state.swipe_end();
+                TimeoutAction::Drop
+            });
+            return;
+        }
+        if self.world.zoomed() && held == Mods::default() {
+            return;
+        }
         let trigger = if vertical > 0.0 {
             Trigger::WheelDown
         } else {

@@ -7,8 +7,9 @@ mod blur;
 mod nested;
 mod scene;
 mod shaders;
+mod text;
 mod timer;
 
 pub use blur::Blur;
 pub use nested::Nested;
-pub use scene::{Border, Effects, Item, Shadow};
+pub use scene::{Align, Border, Effects, Item, Label, Panel, Shadow, Window};

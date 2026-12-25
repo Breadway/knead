@@ -2,9 +2,13 @@ use std::collections::HashMap;
 
 use smithay::{
     backend::renderer::{
+        Texture,
         element::{
             Element, Id, Kind, RenderElement, UnderlyingStorage,
-            surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
+            surface::{
+                WaylandSurfaceRenderElement, WaylandSurfaceTexture,
+                render_elements_from_surface_tree,
+            },
             utils::{CropRenderElement, RescaleRenderElement},
         },
         gles::{
@@ -25,14 +29,60 @@ use tracing::warn;
 use crate::{
     blur::{Backdrop, Blur, Pipeline, SharedPipeline},
     shaders::{Rows, Shaders, Shape},
+    text::TextCache,
 };
 
-/// One window, front to back in the order given.
+/// Something to draw, front to back in the order given.
 #[derive(Debug, Clone)]
-pub struct Item {
+pub enum Item {
+    Window(Window),
+    Panel(Panel),
+    Label(Label),
+}
+
+/// A plain rounded shape.
+#[derive(Debug, Clone)]
+pub struct Panel {
+    /// Different from every other panel's, and the same from frame to frame.
+    pub key: (&'static str, u64),
+    pub rect: Rectangle<f64, Logical>,
+    pub radius: f64,
+    /// Premultiplied.
+    pub colour: [f32; 4],
+    pub alpha: f32,
+    /// Drawn around the outside.
+    pub border: Option<Border>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Align {
+    Left,
+    Centre,
+}
+
+/// One line of text, centred vertically on `at`.
+#[derive(Debug, Clone)]
+pub struct Label {
+    pub key: (&'static str, u64),
+    pub text: String,
+    pub at: Point<f64, Logical>,
+    pub align: Align,
+    pub size: f64,
+    /// Longer text is cut short. Before scaling.
+    pub width: f64,
+    /// Shrinks the finished text, so that zooming does not draw it again.
+    pub scale: f64,
+    /// Premultiplied.
+    pub colour: [f32; 4],
+    pub alpha: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct Window {
     /// Stays the same for as long as the window exists.
     pub key: u64,
-    pub surface: WlSurface,
+    /// Without one, the last picture is drawn: the window has closed.
+    pub surface: Option<WlSurface>,
     /// Where the window's content goes, inside any border.
     pub rect: Rectangle<f64, Logical>,
     /// The part of the surface the app counts as its window.
@@ -44,6 +94,8 @@ pub struct Item {
     pub border: Option<Border>,
     /// Above the tiled windows, so its shadow falls on them.
     pub lifted: bool,
+    /// Scales the corners, border and shadow.
+    pub frame_scale: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -79,6 +131,7 @@ render_elements! {
     Popup=Surface,
     Ring=Ring,
     Backdrop=Backdrop,
+    Picture=Picture,
 }
 
 struct WindowState {
@@ -88,6 +141,31 @@ struct WindowState {
     shadow: [Id; 4],
     blur: Id,
     blurred: Option<GlesTexture>,
+    /// What it looked like last, for when it closes.
+    last: Vec<Snapshot>,
+    seen: bool,
+}
+
+struct Snapshot {
+    id: Id,
+    texture: GlesTexture,
+    src: Rectangle<f64, Buffer>,
+    transform: Transform,
+    /// As fractions of the window: x, y, width and height.
+    place: [f64; 4],
+}
+
+struct PanelState {
+    ids: [Id; 5],
+    look: ([f32; 4], [f32; 4], f64),
+    commit: CommitCounter,
+    seen: bool,
+}
+
+struct LabelState {
+    id: Id,
+    text: (String, [f32; 4]),
+    commit: CommitCounter,
     seen: bool,
 }
 
@@ -95,6 +173,9 @@ struct WindowState {
 /// drawn again.
 pub(crate) struct SceneBuilder {
     windows: HashMap<u64, WindowState>,
+    panels: HashMap<(&'static str, u64), PanelState>,
+    labels: HashMap<(&'static str, u64), LabelState>,
+    text: TextCache,
     shaders: Shaders,
     pub effects: Effects,
     pipeline: Option<SharedPipeline>,
@@ -105,6 +186,9 @@ impl SceneBuilder {
     pub fn new(renderer: &mut GlesRenderer) -> Result<Self, GlesError> {
         Ok(Self {
             windows: HashMap::new(),
+            panels: HashMap::new(),
+            labels: HashMap::new(),
+            text: TextCache::new(),
             shaders: Shaders::compile(renderer)?,
             effects: Effects::default(),
             pipeline: None,
@@ -126,12 +210,30 @@ impl SceneBuilder {
     ) -> Vec<Drawable> {
         let output_scale = Scale::from(scale);
         let screen = Rectangle::from_size(screen);
-        let areas: Vec<_> = items.iter().map(|i| physical(i.rect, scale)).collect();
+        let areas: Vec<_> = items
+            .iter()
+            .map(|item| match item {
+                Item::Window(w) => physical(w.rect, scale),
+                Item::Panel(p) => physical(p.rect, scale),
+                Item::Label(_) => Rectangle::default(),
+            })
+            .collect();
         let (mut out, mut under) = (Vec::new(), Vec::new());
         for state in self.windows.values_mut() {
             state.seen = false;
         }
         for (index, (item, area)) in items.iter().zip(areas.iter().copied()).enumerate() {
+            let item = match item {
+                Item::Window(window) => window,
+                Item::Panel(panel) => {
+                    self.panel(panel, area, scale, rows, &mut out);
+                    continue;
+                }
+                Item::Label(label) => {
+                    self.label(renderer, label, scale, &mut out);
+                    continue;
+                }
+            };
             let state = self.windows.entry(item.key).or_insert_with(|| WindowState {
                 border: std::array::from_fn(|_| Id::new()),
                 colour: [0.0; 4],
@@ -139,12 +241,13 @@ impl SceneBuilder {
                 shadow: std::array::from_fn(|_| Id::new()),
                 blur: Id::new(),
                 blurred: None,
+                last: Vec::new(),
                 seen: true,
             });
             state.seen = true;
 
             let rounding = if item.border.is_some() {
-                (self.effects.rounding * scale)
+                (self.effects.rounding * scale * item.frame_scale)
                     .min(f64::from(area.size.w.min(area.size.h)) / 2.0)
                     .max(0.0)
             } else {
@@ -156,16 +259,37 @@ impl SceneBuilder {
                 rows,
             };
 
-            popups(renderer, item, area, scale, &mut out);
-            let before = out.len();
-            contents(
-                renderer,
-                item,
-                shape,
-                scale,
-                &self.shaders.rounded,
-                &mut out,
-            );
+            let before = match &item.surface {
+                Some(surface) => {
+                    if item.frame_scale == 1.0 {
+                        popups(renderer, item, surface, area, scale, &mut out);
+                    }
+                    let before = out.len();
+                    let program = &self.shaders.rounded;
+                    state.last = contents(
+                        renderer,
+                        item,
+                        surface,
+                        shape,
+                        scale,
+                        program,
+                        std::mem::take(&mut state.last),
+                        &mut out,
+                    );
+                    before
+                }
+                None => {
+                    let before = out.len();
+                    let program = &self.shaders.rounded;
+                    out.extend(
+                        state
+                            .last
+                            .iter()
+                            .map(|shot| shot.draw(shape, item.alpha, program)),
+                    );
+                    before
+                }
+            };
             let see_through = !Rectangle::subtract_rects_many(
                 [area],
                 out[before..].iter().flat_map(|piece| {
@@ -208,7 +332,7 @@ impl SceneBuilder {
             if let Some(shadow) = self.effects.shadow.filter(|s| s.range > 0.0)
                 && item.border.is_some()
             {
-                let range = ((shadow.range * scale).round() as i32).max(1);
+                let range = ((shadow.range * scale * item.frame_scale).round() as i32).max(1);
                 let mut uniforms = outer.uniforms();
                 uniforms.push(Uniform::new("colour", shadow.colour));
                 uniforms.push(Uniform::new("range", range as f32));
@@ -262,8 +386,121 @@ impl SceneBuilder {
         if self.effects.blur.is_none() {
             self.pipeline = None;
         }
+        self.panels
+            .retain(|_, state| std::mem::take(&mut state.seen));
+        self.labels
+            .retain(|_, state| std::mem::take(&mut state.seen));
+        self.text.sweep();
         out.extend(under);
         out
+    }
+
+    fn panel(
+        &mut self,
+        panel: &Panel,
+        area: Rectangle<i32, Physical>,
+        scale: f64,
+        rows: Rows,
+        out: &mut Vec<Drawable>,
+    ) {
+        let border = panel.border.filter(|b| b.width > 0.0);
+        let look = (
+            panel.colour,
+            border.map_or([0.0; 4], |b| b.colour),
+            panel.radius,
+        );
+        let state = self.panels.entry(panel.key).or_insert_with(|| PanelState {
+            ids: std::array::from_fn(|_| Id::new()),
+            look,
+            commit: CommitCounter::default(),
+            seen: true,
+        });
+        state.seen = true;
+        if state.look != look {
+            state.look = look;
+            state.commit.increment();
+        }
+        let shape = Shape {
+            rect: area,
+            radius: (panel.radius * scale)
+                .min(f64::from(area.size.w.min(area.size.h)) / 2.0)
+                .max(0.0) as f32,
+            rows,
+        };
+        let [fill, sides @ ..] = &state.ids;
+        if let Some(border) = border {
+            let width = ((border.width * scale).round() as i32).max(1);
+            let mut uniforms = shape.uniforms();
+            uniforms.push(Uniform::new("colour", border.colour));
+            uniforms.push(Uniform::new("width", width as f32));
+            out.extend(ring(
+                &self.shaders.border,
+                sides,
+                state.commit,
+                shape.grown(width).rect,
+                width,
+                shape.radius.ceil() as i32,
+                panel.alpha,
+                &uniforms,
+            ));
+        }
+        let mut uniforms = shape.uniforms();
+        uniforms.push(Uniform::new("colour", panel.colour));
+        out.push(Drawable::Ring(Ring {
+            program: self.shaders.fill.clone(),
+            id: fill.clone(),
+            commit: state.commit,
+            area,
+            alpha: panel.alpha,
+            uniforms,
+        }));
+    }
+
+    fn label(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        label: &Label,
+        scale: f64,
+        out: &mut Vec<Drawable>,
+    ) {
+        let Some(texture) = self.text.get(
+            renderer,
+            &label.text,
+            (label.size * scale) as f32,
+            (label.width * scale) as f32,
+            label.colour,
+        ) else {
+            return;
+        };
+        let state = self.labels.entry(label.key).or_insert_with(|| LabelState {
+            id: Id::new(),
+            text: (label.text.clone(), label.colour),
+            commit: CommitCounter::default(),
+            seen: true,
+        });
+        state.seen = true;
+        if state.text.0 != label.text || state.text.1 != label.colour {
+            state.text = (label.text.clone(), label.colour);
+            state.commit.increment();
+        }
+        let full = texture.size();
+        let w = (f64::from(full.w) * label.scale).round().max(1.0) as i32;
+        let h = (f64::from(full.h) * label.scale).round().max(1.0) as i32;
+        let at: Point<f64, Physical> = label.at.to_physical(scale);
+        let x = match label.align {
+            Align::Left => at.x.round() as i32,
+            Align::Centre => at.x.round() as i32 - w / 2,
+        };
+        out.push(Drawable::Picture(Picture {
+            id: state.id.clone(),
+            commit: state.commit,
+            src: Rectangle::from_size(full.to_f64()),
+            texture,
+            area: Rectangle::new((x, at.y.round() as i32 - h / 2).into(), (w, h).into()),
+            transform: Transform::Normal,
+            alpha: label.alpha,
+            rounded: None,
+        }));
     }
 }
 
@@ -286,12 +523,13 @@ fn backdrop(
 
 fn popups(
     renderer: &mut GlesRenderer,
-    item: &Item,
+    item: &Window,
+    surface: &WlSurface,
     area: Rectangle<i32, Physical>,
     scale: f64,
     out: &mut Vec<Drawable>,
 ) {
-    for (popup, offset) in PopupManager::popups_for_surface(&item.surface) {
+    for (popup, offset) in PopupManager::popups_for_surface(surface) {
         let at = area.loc.to_f64() + (offset - popup.geometry().loc).to_f64().to_physical(scale);
         out.extend(render_elements_from_surface_tree::<_, Drawable>(
             renderer,
@@ -304,14 +542,18 @@ fn popups(
     }
 }
 
+/// Returns what was drawn, to show again if the window closes.
+#[allow(clippy::too_many_arguments)]
 fn contents(
     renderer: &mut GlesRenderer,
-    item: &Item,
+    item: &Window,
+    surface: &WlSurface,
     shape: Shape,
     scale: f64,
     program: &GlesTexProgram,
+    old: Vec<Snapshot>,
     out: &mut Vec<Drawable>,
-) {
+) -> Vec<Snapshot> {
     let area = shape.rect;
     let output_scale = Scale::from(scale);
     let origin = area.loc.to_f64() - item.geometry.loc.to_f64().to_physical(scale);
@@ -326,20 +568,138 @@ fn contents(
     };
     let surfaces: Vec<Surface> = render_elements_from_surface_tree(
         renderer,
-        &item.surface,
+        surface,
         origin.to_i32_round(),
         output_scale,
         item.alpha,
         Kind::Unspecified,
     );
+    let mut ids = old.into_iter().map(|shot| shot.id);
+    let mut shots = Vec::with_capacity(surfaces.len());
     out.extend(surfaces.into_iter().filter_map(|surface| {
+        let texture = match surface.texture() {
+            WaylandSurfaceTexture::Texture(texture) => Some(texture.clone()),
+            WaylandSurfaceTexture::SolidColor(_) => None,
+        };
         let fitted = RescaleRenderElement::from_element(surface, area.loc, fit);
         let inner = CropRenderElement::from_element(fitted, output_scale, area)?;
+        if let Some(texture) = texture {
+            let at = inner.geometry(output_scale);
+            let (w, h) = (f64::from(area.size.w), f64::from(area.size.h));
+            shots.push(Snapshot {
+                id: ids.next().unwrap_or_else(Id::new),
+                texture,
+                src: inner.src(),
+                transform: inner.transform(),
+                place: [
+                    f64::from(at.loc.x - area.loc.x) / w,
+                    f64::from(at.loc.y - area.loc.y) / h,
+                    f64::from(at.size.w) / w,
+                    f64::from(at.size.h) / h,
+                ],
+            });
+        }
         Some(Drawable::Window(Content {
             inner,
             rounded: (shape.radius > 0.0).then(|| (program.clone(), shape)),
         }))
     }));
+    shots
+}
+
+impl Snapshot {
+    fn draw(&self, shape: Shape, alpha: f32, program: &GlesTexProgram) -> Drawable {
+        let [x, y, w, h] = self.place;
+        let area = shape.rect;
+        let along =
+            |from: i32, by: f64, length: i32| from + (by * f64::from(length)).round() as i32;
+        let (left, top) = (
+            along(area.loc.x, x, area.size.w),
+            along(area.loc.y, y, area.size.h),
+        );
+        let size = (
+            (along(area.loc.x, x + w, area.size.w) - left).max(1),
+            (along(area.loc.y, y + h, area.size.h) - top).max(1),
+        );
+        Drawable::Picture(Picture {
+            id: self.id.clone(),
+            commit: CommitCounter::default(),
+            texture: self.texture.clone(),
+            src: self.src,
+            area: Rectangle::new((left, top).into(), size.into()),
+            transform: self.transform,
+            alpha,
+            rounded: Some((program.clone(), shape)),
+        })
+    }
+}
+
+/// A texture of our own: text, or the last picture of a closed window.
+#[derive(Debug)]
+pub(crate) struct Picture {
+    id: Id,
+    commit: CommitCounter,
+    texture: GlesTexture,
+    src: Rectangle<f64, Buffer>,
+    area: Rectangle<i32, Physical>,
+    transform: Transform,
+    alpha: f32,
+    rounded: Option<(GlesTexProgram, Shape)>,
+}
+
+impl Element for Picture {
+    fn id(&self) -> &Id {
+        &self.id
+    }
+
+    fn current_commit(&self) -> CommitCounter {
+        self.commit
+    }
+
+    fn src(&self) -> Rectangle<f64, Buffer> {
+        self.src
+    }
+
+    fn geometry(&self, _: Scale<f64>) -> Rectangle<i32, Physical> {
+        self.area
+    }
+
+    fn transform(&self) -> Transform {
+        self.transform
+    }
+
+    fn alpha(&self) -> f32 {
+        self.alpha
+    }
+}
+
+impl RenderElement<GlesRenderer> for Picture {
+    fn draw(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        src: Rectangle<f64, Buffer>,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        _: &[Rectangle<i32, Physical>],
+        _: Option<&UserDataMap>,
+    ) -> Result<(), GlesError> {
+        let uniforms = self.rounded.as_ref().map(|(_, shape)| {
+            let mut uniforms = shape.uniforms();
+            uniforms.push(Uniform::new("dither", 0.0f32));
+            uniforms
+        });
+        frame.render_texture_from_to(
+            &self.texture,
+            src,
+            dst,
+            damage,
+            &[],
+            self.transform,
+            self.alpha,
+            self.rounded.as_ref().map(|(program, _)| program),
+            uniforms.as_deref().unwrap_or(&[]),
+        )
+    }
 }
 
 /// Round edges, not sizes, so windows that touch still touch when scaled.

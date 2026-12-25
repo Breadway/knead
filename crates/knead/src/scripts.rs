@@ -10,11 +10,8 @@ use knead_core::config::{self, Bind, Look};
 use knead_lua::{Effect, Runtime};
 use rustix::fs::inotify;
 use serde_json::{Value, json};
-use smithay::{
-    reexports::calloop::{
-        Interest, Mode, PostAction, RegistrationToken, generic::Generic, timer::TimeoutAction,
-    },
-    wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
+use smithay::reexports::calloop::{
+    Interest, Mode, PostAction, RegistrationToken, generic::Generic, timer::TimeoutAction,
 };
 use tracing::{info, warn};
 
@@ -165,6 +162,12 @@ impl Knead {
             self.handle.remove(token);
         }
         self.binds = loaded.binds;
+        for extra in config::knead_binds() {
+            let taken = |b: &Bind| b.mods == extra.mods && b.trigger.same(&extra.trigger);
+            if !self.binds.iter().any(taken) {
+                self.binds.push(extra);
+            }
+        }
         // The desktop outside keeps Super for itself.
         for bind in &mut self.binds {
             bind.mods = bind.mods.super_to_alt();
@@ -409,19 +412,7 @@ impl Knead {
     }
 
     fn name_of(&self, id: u64) -> Value {
-        let (class, title) = self
-            .toplevel(knead_core::WindowId(id))
-            .and_then(|toplevel| {
-                with_states(toplevel.wl_surface(), |states| {
-                    let data = states
-                        .data_map
-                        .get::<XdgToplevelSurfaceData>()?
-                        .lock()
-                        .ok()?;
-                    Some((data.app_id.clone(), data.title.clone()))
-                })
-            })
-            .unwrap_or_default();
+        let (class, title) = self.names(knead_core::WindowId(id));
         json!({ "class": class, "title": title })
     }
 

@@ -21,7 +21,7 @@ OUTER = {
     "WAYLAND_DISPLAY": os.environ["OUTER_DISPLAY"],
 }
 ALT, SHIFT, CTRL = 56, 42, 29
-KEYS = {"q": 16, "f": 33, "h": 35, "l": 38, "v": 47, "1": 2, "2": 3, "right": 106, "a": 30}
+KEYS = {"q": 16, "f": 33, "h": 35, "l": 38, "v": 47, "1": 2, "2": 3, "right": 106, "a": 30, "w": 17, "s": 31, "o": 24, "g": 34, "tab": 15, "esc": 1, "3": 4}
 LEFT, RIGHT = 272, 273
 PID = int(os.environ["KNEAD_PID"])
 
@@ -109,6 +109,18 @@ class Input:
         self.send(self.pointer, 4, b"")
         time.sleep(0.05)
 
+    def scroll(self, dx):
+        """Two fingers sideways on a touchpad."""
+        self.send(self.pointer, 5, struct.pack("I", 1))
+        self.send(self.pointer, 3, struct.pack("IIi", self.now(), 1, int(dx * 256)))
+        self.send(self.pointer, 4, b"")
+        time.sleep(0.016)
+
+    def click(self, x, y):
+        self.move(x, y)
+        self.button(LEFT, 1)
+        self.button(LEFT, 0)
+
     def wheel(self, direction):
         self.send(self.pointer, 5, struct.pack("I", 0))
         body = struct.pack("IIii", self.now(), 0, direction * 15 * 256, direction)
@@ -134,6 +146,10 @@ def spaces():
 
 def windows():
     return {w["id"]: w for space in spaces() for w in space["windows"]}
+
+
+def placed(where):
+    return ask({"request": "state"})["data"][where]
 
 
 def focused():
@@ -276,6 +292,122 @@ def scripting(pointer):
     time.sleep(0.8)
 
 
+def middle(rect):
+    return round(rect["x"] + rect["w"] / 2), round(rect["y"] + rect["h"] / 2)
+
+
+def arranging(pointer):
+    """Stacks, the bar's shelf, corner pictures, the overview and swipes."""
+    do("focus", workspace=9)
+    time.sleep(0.8)
+    base = len(windows())
+    for name in ("red", "green", "blue"):
+        terminal(name, "-o", f"background={dict(red='#602020', green='#205030', blue='#203060')[name]}")
+    red, green, blue = sorted(windows())[-3:]
+
+    pointer.tap("g", ALT)
+    time.sleep(0.8)
+    stack = windows()[blue].get("stack", [])
+    check("Alt+G stacks two windows", len(stack) == 2, stack)
+    shot("stack")
+    pointer.tap("tab", ALT, SHIFT)
+    time.sleep(0.8)
+    check("Alt+Shift+Tab shows the next tab", focused() in stack and focused() != blue, focused())
+    front = windows()[focused()]["rect"]
+    side = 0.25 if stack.index(blue) == 0 else 0.75
+    tab = round(front["x"] + front["w"] * side), round(front["y"] - 20)
+    pointer.click(*tab)
+    time.sleep(0.8)
+    check("clicking a tab shows it", focused() == blue, focused())
+    pointer.move(*tab)
+    pointer.button(LEFT, 1)
+    pointer.glide(tab, (300, 1100), 20)
+    shot("drop")
+    pointer.button(LEFT, 0)
+    time.sleep(0.8)
+    check("dragging a tab pulls it out", not windows()[blue].get("stack", []))
+
+    start = middle(windows()[blue]["rect"])
+    pointer.move(*start)
+    pointer.key(ALT, 1)
+    pointer.button(LEFT, 1)
+    # Picking it up lets the others grow, so aim only after that.
+    pointer.glide(start, (start[0] + 40, start[1]), 4)
+    pointer.glide((start[0] + 40, start[1]), middle(windows()[red]["rect"]), 20)
+    time.sleep(0.4)
+    shot("drop-stack")
+    pointer.button(LEFT, 0)
+    pointer.key(ALT, 0)
+    time.sleep(0.8)
+    check("dropping in the middle stacks", red in windows()[blue].get("stack", []), windows()[blue].get("stack", []))
+    pointer.tap("g", ALT)
+    time.sleep(0.8)
+
+    do("show", window=green)
+    pointer.tap("s", ALT)
+    time.sleep(0.8)
+    check("Alt+S puts a window in the bar", green not in windows() and placed("shelf") == [green])
+    do("show", window=green)
+    time.sleep(0.8)
+    check("and it comes back", focused() == green and not placed("shelf"))
+
+    pointer.tap("o", ALT)
+    time.sleep(0.8)
+    check("Alt+O shrinks a window to a corner", placed("pips") == [green])
+    corner = pixels(1700, 1100, 1, 1)[0][0]
+    check("its picture is live in the corner", corner == (0x20, 0x50, 0x30), corner)
+    pointer.move(1700, 1100)
+    pointer.button(LEFT, 1)
+    pointer.glide((1700, 1100), (200, 200), 20)
+    pointer.button(LEFT, 0)
+    time.sleep(0.9)
+    shot("corner")
+    corner = pixels(100, 100, 1, 1)[0][0]
+    check("it moves to the nearest corner", corner == (0x20, 0x50, 0x30), corner)
+    pointer.click(100, 100)
+    time.sleep(0.8)
+    check("a click brings it back", focused() == green and not placed("pips"))
+
+    pointer.tap("w", ALT)
+    time.sleep(1)
+    shot("overview")
+    first = ask({"request": "stats"})["data"]["frames"]
+    time.sleep(2)
+    check("no frames while idle in the overview", ask({"request": "stats"})["data"]["frames"] == first)
+    here = active()
+    pointer.tap("1")
+    time.sleep(0.9)
+    check("a number leaves the overview for that workspace", active() == 1, active())
+    pointer.tap("w", ALT)
+    time.sleep(0.9)
+    pointer.tap("2")
+    time.sleep(0.9)
+    check("no keys leak to apps", active() == 2, active())
+
+    for _ in range(4):
+        pointer.scroll(25)
+    time.sleep(0.9)
+    check("sideways scrolling alone is left to apps", active() == 2, active())
+    pointer.key(ALT, 1)
+    for _ in range(3):
+        pointer.scroll(-12)
+    shot("swipe")
+    time.sleep(0.9)
+    check("a small swipe springs back", active() == 2, active())
+    for _ in range(60):
+        pointer.scroll(-30)
+    time.sleep(1)
+    pointer.key(ALT, 0)
+    check("a long swipe moves one workspace", active() == 1, active())
+
+    for _ in range(3):
+        apps.pop().kill()
+    until("closed windows leave", lambda: len(windows()) == base)
+    time.sleep(0.8)
+    do("focus", workspace=1)
+    time.sleep(0.8)
+
+
 def effects(pointer):
     do("focus", workspace=9)
     time.sleep(0.8)
@@ -399,6 +531,7 @@ def main():
         check("bad request refused", not ask(bad)["ok"])
 
     scripting(pointer)
+    arranging(pointer)
     effects(pointer)
 
     os.kill(apps[0].pid, signal.SIGKILL)

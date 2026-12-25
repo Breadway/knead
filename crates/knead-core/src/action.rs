@@ -3,6 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::world::WindowId;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Direction {
@@ -84,6 +86,22 @@ pub enum Action {
         x: f64,
         #[serde(default)]
         y: f64,
+    },
+    /// Show every workspace at once, or go back.
+    Overview,
+    /// Put the focused window away in the bar, or bring the last one back.
+    Tuck,
+    /// Shrink the focused window to a corner, or bring it back.
+    Pip,
+    /// Stack the focused window with its neighbour, or take it out again.
+    Stack,
+    StackNext {
+        #[serde(default)]
+        back: bool,
+    },
+    /// Bring a window to the front, wherever it is.
+    Show {
+        window: WindowId,
     },
     /// Mouse only: move the window under the pointer.
     Drag,

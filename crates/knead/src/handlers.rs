@@ -18,7 +18,7 @@ use smithay::{
     reexports::{
         wayland_protocols::xdg::{
             decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as Decoration,
-            shell::server::xdg_toplevel,
+            shell::server::xdg_toplevel::{self, ResizeEdge},
         },
         wayland_server::{
             Client as WlClient, Resource,
@@ -207,6 +207,21 @@ impl XdgShellHandler for Knead {
         self.set_fullscreen(&surface, false);
     }
 
+    fn title_changed(&mut self, surface: ToplevelSurface) {
+        let shown = self.id_of(surface.wl_surface()).is_some_and(|id| {
+            self.world.zoomed()
+                || self
+                    .world
+                    .state()
+                    .iter()
+                    .flat_map(|s| &s.windows)
+                    .any(|w| w.stack.contains(&id))
+        });
+        if shown {
+            self.queue_redraw();
+        }
+    }
+
     fn move_request(&mut self, surface: ToplevelSurface, _: WlSeat, serial: Serial) {
         self.mouse_request(&surface, serial, |_| Mouse::Drag);
     }
@@ -216,9 +231,15 @@ impl XdgShellHandler for Knead {
         surface: ToplevelSurface,
         _: WlSeat,
         serial: Serial,
-        _: xdg_toplevel::ResizeEdge,
+        edges: ResizeEdge,
     ) {
-        self.mouse_request(&surface, serial, Mouse::Resize);
+        let (left, top) = match edges {
+            ResizeEdge::TopLeft => (true, true),
+            ResizeEdge::Left | ResizeEdge::BottomLeft => (true, false),
+            ResizeEdge::Top | ResizeEdge::TopRight => (false, true),
+            _ => (false, false),
+        };
+        self.mouse_request(&surface, serial, |id| Mouse::Resize { id, left, top });
     }
 
     fn new_popup(&mut self, surface: PopupSurface, _: PositionerState) {
