@@ -599,7 +599,7 @@ impl World {
             }
             Action::Layout { layout } => return Err(format!("unknown layout \"{layout}\"")),
             Action::Drag | Action::Resize => return Err("that only works with the mouse".into()),
-            Action::Exec { .. } | Action::Close | Action::Exit => {
+            Action::Exec { .. } | Action::Close | Action::Exit | Action::Call(_) => {
                 return Err("not a layout action".into());
             }
         }

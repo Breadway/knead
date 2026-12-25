@@ -25,6 +25,43 @@ knead msg '{"request":"state"}'
 knead msg '{"request":"do","action":"focus","workspace":2}'
 ```
 
+## Lua
+
+Knead runs `~/.config/knead/init.lua` (or the one in `KNEAD_LUA_DIR`) after the
+JSON files, so Lua wins. Saving any of them applies the change at once. If one
+has a mistake, a notification says why and the last working setup keeps running.
+
+```lua
+bread.knead.set({ gaps_out = 12, spring = { stiffness = 500, damping = 34 } })
+
+bread.knead.bind({ key = "G", mods = { "SUPER" }, run = function()
+    bread.knead.act({ action = "float" })
+end })
+
+bread.on("bread.knead.window.opened", function(event)
+    bread.log(event.data.class .. " opened on " .. event.data.workspace)
+end)
+```
+
+| | |
+|---|---|
+| `bread.knead` | `set`, `bind`, `unbind`, `act` |
+| Events | `bread.on`, `once`, `off`, `emit`, `wait`, `spawn` |
+| Timers | `bread.after`, `every`, `cancel`, `debounce` |
+| State | `bread.state.get`, `active_window`, `active_workspace` |
+| Other | `bread.exec`, `notify`, `log`, `warn`, `error`, `fs.read`, `fs.exists`, `fs.expand`, `json.decode`, `machine.name` |
+
+`set` takes the names used in `settings.json`, plus `spring`. `act` and `bind`
+take the same actions as `binds.json`. Knead sends `bread.system.startup`,
+`bread.knead.window.opened`, `closed`, `moved` and `focused`, and
+`bread.knead.workspace.changed`. Everything outside `bread.knead` works as it
+does in breadd, which has many more functions.
+
+Loading may take 500 ms and each handler 50 ms, with 64 MB of memory between
+them. A handler that runs over is stopped and turned off. The limit is checked
+between Lua instructions, so one very slow built-in call, such as a bad
+`string.find` pattern, can still hold Knead up.
+
 ## Why
 
 BOS wants the bar, windows and workspaces to move as one thing, and wants to
@@ -59,6 +96,7 @@ but the rest needs plugins tied to its internals.
 |---|---|
 | `knead-core` | Layout, springs, actions and config. No Wayland or GPU code |
 | `knead-ipc` | Socket messages, shared with the bread apps |
+| `knead-lua` | Runs the user's Lua, with limits |
 | `knead-render` | Everything that touches a graphics API |
 | `knead` | The compositor: Wayland, input and the socket |
 

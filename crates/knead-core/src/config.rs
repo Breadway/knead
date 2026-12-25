@@ -54,6 +54,15 @@ pub enum Trigger {
     WheelDown,
 }
 
+impl Trigger {
+    pub fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Key(a), Self::Key(b)) => a.eq_ignore_ascii_case(b),
+            _ => self == other,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bind {
     pub mods: Mods,
@@ -62,20 +71,49 @@ pub struct Bind {
     pub repeat: bool,
 }
 
-#[derive(Deserialize)]
-struct RawBind {
-    key: String,
-    mods: Option<Vec<String>>,
-    #[serde(default)]
-    options: RawOptions,
-    #[serde(flatten)]
-    action: Action,
+pub fn default_mods() -> Vec<String> {
+    vec!["SUPER".into()]
 }
 
-#[derive(Deserialize, Default)]
-struct RawOptions {
-    #[serde(default)]
-    repeating: bool,
+/// The keys an entry is for.
+pub fn parse_keys(entry: &Value, default: &[String]) -> Result<(Mods, Trigger), String> {
+    let mods = match entry.get("mods") {
+        None | Some(Value::Null) => Mods::parse(default)?,
+        Some(Value::String(one)) => Mods::parse(std::slice::from_ref(one))?,
+        // An empty Lua table does not say whether it is a list.
+        Some(Value::Object(none)) if none.is_empty() => Mods::default(),
+        Some(list) => Mods::parse(
+            &Vec::<String>::deserialize(list).map_err(|_| "mods must be a list of names")?,
+        )?,
+    };
+    let trigger = match entry.get("key").and_then(Value::as_str) {
+        None | Some("") => return Err("no key".into()),
+        Some("mouse_up") => Trigger::WheelUp,
+        Some("mouse_down") => Trigger::WheelDown,
+        Some(key) => match key.strip_prefix("mouse:") {
+            Some(code) => Trigger::Button(code.parse().map_err(|_| format!("bad button {key}"))?),
+            None => Trigger::Key(key.into()),
+        },
+    };
+    Ok((mods, trigger))
+}
+
+/// Whether holding the key repeats the action.
+pub fn repeats(entry: &Value) -> bool {
+    entry
+        .pointer("/options/repeating")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+pub fn parse_bind(entry: &Value, default: &[String]) -> Result<Bind, String> {
+    let (mods, trigger) = parse_keys(entry, default)?;
+    Ok(Bind {
+        mods,
+        trigger,
+        repeat: repeats(entry),
+        action: Action::deserialize(entry).map_err(|e| e.to_string())?,
+    })
 }
 
 /// Returns the usable binds, and a message for each entry that was skipped.
@@ -84,7 +122,7 @@ pub fn parse_binds(text: &str) -> anyhow::Result<(Vec<Bind>, Vec<String>)> {
     let default_mods: Vec<String> = match root.get("default_mods") {
         Some(Value::String(one)) => vec![one.clone()],
         Some(list @ Value::Array(_)) => serde_json::from_value(list.clone())?,
-        _ => vec!["SUPER".into()],
+        _ => self::default_mods(),
     };
     let empty = Vec::new();
     let entries = root
@@ -93,27 +131,7 @@ pub fn parse_binds(text: &str) -> anyhow::Result<(Vec<Bind>, Vec<String>)> {
         .unwrap_or(&empty);
     let (mut binds, mut skipped) = (Vec::new(), Vec::new());
     for (index, entry) in entries.iter().enumerate() {
-        let parsed = RawBind::deserialize(entry)
-            .map_err(|e| e.to_string())
-            .and_then(|raw| {
-                Ok(Bind {
-                    mods: Mods::parse(raw.mods.as_deref().unwrap_or(&default_mods))?,
-                    trigger: match raw.key.as_str() {
-                        "" => return Err("no key".into()),
-                        "mouse_up" => Trigger::WheelUp,
-                        "mouse_down" => Trigger::WheelDown,
-                        key => match key.strip_prefix("mouse:") {
-                            Some(code) => Trigger::Button(
-                                code.parse().map_err(|_| format!("bad button {key}"))?,
-                            ),
-                            None => Trigger::Key(key.into()),
-                        },
-                    },
-                    repeat: raw.options.repeating,
-                    action: raw.action,
-                })
-            });
-        match parsed {
+        match parse_bind(entry, &default_mods) {
             Ok(bind) => binds.push(bind),
             Err(why) => skipped.push(format!("bind {}: {why}", index + 1)),
         }
@@ -129,8 +147,10 @@ pub struct Look {
     pub active_border: [f32; 4],
     pub inactive_border: [f32; 4],
     pub rounding: f64,
-    pub shadow: Option<Shadow>,
-    pub blur: Option<Blur>,
+    pub shadow_enabled: bool,
+    pub shadow: Shadow,
+    pub blur_enabled: bool,
+    pub blur: Blur,
     pub spring: SpringConfig,
 }
 
@@ -156,53 +176,94 @@ impl Default for Look {
             active_border: [0.43, 0.88, 0.78, 1.0],
             inactive_border: [0.15, 0.2, 0.22, 1.0],
             rounding: 8.0,
-            shadow: Some(Shadow {
+            shadow_enabled: true,
+            shadow: Shadow {
                 range: 12.0,
                 power: 3.0,
-            }),
-            blur: Some(Blur {
+            },
+            blur_enabled: true,
+            blur: Blur {
                 size: 6.0,
                 passes: 2,
-            }),
+            },
             spring: SpringConfig::default(),
         }
     }
 }
 
-/// Reads `settings.json`. Missing or wrong values keep their default.
-pub fn parse_look(text: &str) -> anyhow::Result<Look> {
-    let root: Value = serde_json::from_str(text)?;
+impl Look {
+    /// Change one setting by the name it has in `settings.json`. Returns false
+    /// if there is no such setting, and leaves it alone if the value is wrong.
+    pub fn set(&mut self, key: &str, value: &Value) -> Result<bool, String> {
+        let number = |low: f64, high: f64| {
+            value
+                .as_f64()
+                .map(|n| n.clamp(low, high))
+                .ok_or_else(|| format!("{key} must be a number"))
+        };
+        let on = || {
+            value
+                .as_bool()
+                .ok_or_else(|| format!("{key} must be true or false"))
+        };
+        let colour = || {
+            value
+                .as_str()
+                .and_then(parse_rgba)
+                .ok_or_else(|| format!("{key} must look like rgba(88c0d0ff)"))
+        };
+        match key {
+            "gaps_in" => self.gap_in = number(0.0, 200.0)?,
+            "gaps_out" => self.gap_out = number(0.0, 200.0)?,
+            "border_size" => self.border = number(0.0, 50.0)?.round(),
+            "active_border" => self.active_border = colour()?,
+            "inactive_border" => self.inactive_border = colour()?,
+            "rounding" => self.rounding = number(0.0, 100.0)?,
+            "shadow_enabled" => self.shadow_enabled = on()?,
+            "shadow_range" => self.shadow.range = number(0.0, 100.0)?,
+            "shadow_render_power" => self.shadow.power = number(1.0, 4.0)?,
+            "blur_enabled" => self.blur_enabled = on()?,
+            "blur_size" => self.blur.size = number(0.0, 20.0)?,
+            "blur_passes" => self.blur.passes = number(0.0, 5.0)? as usize,
+            "spring" => self.spring = parse_spring(self.spring, value)?,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    pub fn shadow(&self) -> Option<Shadow> {
+        (self.shadow_enabled && self.shadow.range > 0.0).then_some(self.shadow)
+    }
+
+    pub fn blur(&self) -> Option<Blur> {
+        (self.blur_enabled && self.blur.size > 0.0 && self.blur.passes > 0).then_some(self.blur)
+    }
+}
+
+fn parse_spring(mut spring: SpringConfig, value: &Value) -> Result<SpringConfig, String> {
+    let wrong = "spring must be a table with stiffness and damping";
+    for (key, value) in value.as_object().ok_or(wrong)? {
+        let number = value.as_f64().ok_or(wrong)?;
+        match key.as_str() {
+            "stiffness" => spring.stiffness = number.clamp(10.0, 5000.0),
+            // Any less and windows would wobble for many seconds.
+            "damping" => spring.damping = number.clamp(4.0, 200.0),
+            _ => return Err(format!("a spring has no {key}")),
+        }
+    }
+    Ok(spring)
+}
+
+/// Reads `settings.json`. Wrong values keep their default and are reported.
+/// Settings that Knead does not have yet are ignored.
+pub fn parse_look(text: &str) -> anyhow::Result<(Look, Vec<String>)> {
+    let root: serde_json::Map<String, Value> = serde_json::from_str(text)?;
     let mut look = Look::default();
-    let number = |key: &str, max: f64| {
-        root.get(key)
-            .and_then(Value::as_f64)
-            .map(|n| n.clamp(0.0, max))
-    };
-    let on = |key: &str| root.get(key).and_then(Value::as_bool).unwrap_or(true);
-    let colour = |key: &str| root.get(key).and_then(Value::as_str).and_then(parse_rgba);
-    look.gap_in = number("gaps_in", 200.0).unwrap_or(look.gap_in);
-    look.gap_out = number("gaps_out", 200.0).unwrap_or(look.gap_out);
-    look.border = number("border_size", 50.0).unwrap_or(look.border).round();
-    look.active_border = colour("active_border").unwrap_or(look.active_border);
-    look.inactive_border = colour("inactive_border").unwrap_or(look.inactive_border);
-    look.rounding = number("rounding", 100.0).unwrap_or(look.rounding);
-    look.shadow = look
-        .shadow
-        .filter(|_| on("shadow_enabled"))
-        .map(|s| Shadow {
-            range: number("shadow_range", 100.0).unwrap_or(s.range),
-            power: number("shadow_render_power", 4.0)
-                .unwrap_or(s.power)
-                .max(1.0),
-        });
-    look.blur = look.blur.filter(|_| on("blur_enabled")).map(|b| Blur {
-        size: number("blur_size", 20.0).unwrap_or(b.size),
-        passes: number("blur_passes", 5.0).map_or(b.passes, |n| n as usize),
-    });
-    // Zero means none.
-    look.shadow = look.shadow.filter(|s| s.range > 0.0);
-    look.blur = look.blur.filter(|b| b.size > 0.0 && b.passes > 0);
-    Ok(look)
+    let skipped = root
+        .iter()
+        .filter_map(|(key, value)| look.set(key, value).err())
+        .collect();
+    Ok((look, skipped))
 }
 
 /// Hyprland's `rgba(rrggbbaa)`, as premultiplied floats.
@@ -264,33 +325,34 @@ mod tests {
 
     #[test]
     fn look_keeps_defaults_for_bad_values() {
-        let look = parse_look(
+        let (look, skipped) = parse_look(
             r#"{"gaps_in":0,"gaps_out":-4,"border_size":"thick","active_border":"rgba(88c0d0ff)","inactive_border":"blue"}"#,
         )
         .unwrap();
+        assert_eq!(skipped.len(), 2, "{skipped:?}");
         assert_eq!((look.gap_in, look.gap_out), (0.0, 0.0));
         assert_eq!(look.border, Look::default().border);
         assert_eq!(look.active_border[3], 1.0);
         assert!((look.active_border[0] - 0x88 as f32 / 255.0).abs() < 1e-6);
         assert_eq!(look.inactive_border, Look::default().inactive_border);
-        assert_eq!(look.blur, Look::default().blur);
+        assert_eq!(look.blur(), Look::default().blur());
     }
 
     #[test]
     fn effects_can_be_changed_and_turned_off() {
-        let look = parse_look(
+        let (look, _) = parse_look(
             r#"{"rounding":0,"shadow_range":8,"shadow_render_power":9,"blur_enabled":false}"#,
         )
         .unwrap();
         assert_eq!(look.rounding, 0.0);
         assert_eq!(
-            look.shadow,
+            look.shadow(),
             Some(Shadow {
                 range: 8.0,
                 power: 4.0
             })
         );
-        assert_eq!(look.blur, None);
-        assert_eq!(parse_look(r#"{"blur_passes":0}"#).unwrap().blur, None);
+        assert_eq!(look.blur(), None);
+        assert_eq!(parse_look(r#"{"blur_passes":0}"#).unwrap().0.blur(), None);
     }
 }

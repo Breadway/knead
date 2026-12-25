@@ -213,6 +213,69 @@ def terminal(text, *options, script=None):
     time.sleep(0.6)
 
 
+def scripting(pointer):
+    """Everything here saves files and waits for Knead to notice."""
+    init = os.environ["KNEAD_LUA_DIR"] + "/init.lua"
+    settings = os.environ["KNEAD_CONFIG_DIR"] + "/settings.json"
+
+    def save(path, text):
+        with open(path + ".new", "w") as f:
+            f.write(text)
+        os.rename(path + ".new", path)
+
+    def config_error():
+        return ask({"request": "state"})["data"]["config_error"]
+
+    def left():
+        return min(w["rect"]["x"] for w in windows().values())
+
+    original = open(settings).read()
+    good = """
+        bread.knead.set({ gaps_out = 40, spring = { stiffness = 900, damping = 60 } })
+        bread.knead.bind({ key = "a", run = function()
+            bread.knead.act({ action = "fullscreen" })
+        end })
+        bread.on("bread.knead.workspace.changed", function(e)
+            if e.data.workspace == 2 then bread.after(200, function()
+                bread.knead.act({ action = "focus", workspace = 1 })
+            end) end
+        end)
+    """
+    save(init, good)
+    until("saving Lua applies it", lambda: left() == 40)
+    check("Lua wins over the JSON", left() == 40, left())
+
+    def key_works(what):
+        before = windows()[focused()]["fullscreen"]
+        pointer.tap("a", ALT)
+        check(what, windows()[focused()]["fullscreen"] != before)
+        pointer.tap("a", ALT)
+
+    key_works("a key can run Lua")
+    do("focus", workspace=2)
+    until("Lua answers an event, after a delay", lambda: active() == 1, 3)
+
+    for name, bad, why in (("broken", "oops(", "syntax error"), ("endless", "while true do end", "too long")):
+        save(init, "bread.knead.set({ gaps_out = 7 }) " + bad)
+        until(f"{name} Lua is reported", lambda: why in (config_error() or ""), 4)
+        check(f"{name} Lua changes nothing", left() == 40, config_error())
+        key_works(f"the last working Lua still runs after {name} Lua")
+    check("asking to reload reports the mistake", not ask({"request": "reload"})["ok"])
+
+    save(init, "")
+    until("fixing it clears the error", lambda: config_error() is None and left() == 10)
+    changed = json.loads(original)
+    changed["gaps_out"] = 25
+    save(settings, json.dumps(changed))
+    until("saving settings.json applies it", lambda: left() == 25)
+    save(settings, original[: len(original) // 2])
+    until("broken JSON is reported", config_error)
+    check("broken JSON changes nothing", left() == 25)
+    save(settings, original)
+    until("the original settings return", lambda: config_error() is None and left() == 10)
+    time.sleep(0.8)
+
+
 def effects(pointer):
     do("focus", workspace=9)
     time.sleep(0.8)
@@ -335,6 +398,7 @@ def main():
     for bad in ("nonsense", '{"request":"do","action":"focus"}', '{"request":"do","action":"exec","command":"loginctl lock-session"}'):
         check("bad request refused", not ask(bad)["ok"])
 
+    scripting(pointer)
     effects(pointer)
 
     os.kill(apps[0].pid, signal.SIGKILL)

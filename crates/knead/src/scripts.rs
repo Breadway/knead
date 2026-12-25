@@ -1,0 +1,460 @@
+//! Loads the user's settings and Lua, applies them, and watches for changes.
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use knead_core::config::{self, Bind, Look};
+use knead_lua::{Effect, Runtime};
+use rustix::fs::inotify;
+use serde_json::{Value, json};
+use smithay::{
+    reexports::calloop::{
+        Interest, Mode, PostAction, RegistrationToken, generic::Generic, timer::TimeoutAction,
+    },
+    wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
+};
+use tracing::{info, warn};
+
+use crate::state::Knead;
+
+/// Saving often touches a file more than once.
+const SETTLE: Duration = Duration::from_millis(100);
+/// Handlers can set each other off. Stop somewhere.
+const MAX_ROUNDS: usize = 32;
+const JSON_FILES: [&str; 2] = ["binds.json", "settings.json"];
+
+#[derive(Default)]
+pub struct Scripts {
+    runtime: Option<Runtime>,
+    timers: HashMap<u64, RegistrationToken>,
+    settling: Option<RegistrationToken>,
+    /// Why the newest config is not in use, if it is not.
+    pub error: Option<String>,
+    /// The layout changed since scripts were last told.
+    pub dirty: bool,
+    seen: Seen,
+}
+
+/// What scripts were last told about.
+#[derive(Default, Clone, PartialEq)]
+struct Seen {
+    focused: Option<u64>,
+    workspace: usize,
+    windows: BTreeMap<u64, usize>,
+}
+
+/// Everything read from disk, before any of it is used.
+struct Loaded {
+    binds: Vec<Bind>,
+    look: Look,
+    runtime: Option<Runtime>,
+    problems: Vec<String>,
+}
+
+fn config_home() -> Option<PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")))
+}
+
+fn dir(variable: &str, name: &str) -> Option<PathBuf> {
+    std::env::var_os(variable)
+        .map(PathBuf::from)
+        .or_else(|| Some(config_home()?.join(name)))
+}
+
+/// Where BOS Settings writes its JSON.
+fn json_dir() -> Option<PathBuf> {
+    dir("KNEAD_CONFIG_DIR", "hypr")
+}
+
+fn lua_dir() -> Option<PathBuf> {
+    dir("KNEAD_LUA_DIR", "knead")
+}
+
+fn load(state: Value) -> Loaded {
+    let mut problems = Vec::new();
+    let read = |name: &str| {
+        let path = json_dir()?.join(name);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => Some(text),
+            Err(error) => {
+                warn!("{}: {error}", path.display());
+                None
+            }
+        }
+    };
+    let mut binds = Vec::new();
+    if let Some(text) = read("binds.json") {
+        match config::parse_binds(&text) {
+            Ok((good, skipped)) => {
+                binds = good;
+                for why in skipped {
+                    warn!("binds.json, {why}");
+                }
+            }
+            Err(error) => problems.push(format!("binds.json: {error}")),
+        }
+    }
+    let mut look = Look::default();
+    if let Some(text) = read("settings.json") {
+        match config::parse_look(&text) {
+            Ok((good, skipped)) => {
+                look = good;
+                for why in skipped {
+                    warn!("settings.json, {why}");
+                }
+            }
+            Err(error) => problems.push(format!("settings.json: {error}")),
+        }
+    }
+    let runtime = lua_dir()
+        .map_or(Ok(None), |dir| Runtime::load(&dir, state))
+        .unwrap_or_else(|error| {
+            problems.push(error);
+            None
+        });
+    Loaded {
+        binds,
+        look,
+        runtime,
+        problems,
+    }
+}
+
+impl Knead {
+    /// The first load uses whatever works, since there is nothing to go back to.
+    pub fn start_config(&mut self) {
+        let loaded = load(self.script_state());
+        self.scripts.error = join(&loaded.problems);
+        self.use_config(loaded);
+        self.report_config();
+        self.watch_config();
+        self.fire("bread.system.startup", &json!({}));
+        self.run_effects();
+    }
+
+    /// Later loads are all or nothing.
+    pub fn reload(&mut self) -> Result<(), String> {
+        let loaded = load(self.script_state());
+        self.scripts.error = join(&loaded.problems);
+        if loaded.problems.is_empty() {
+            self.use_config(loaded);
+        }
+        self.report_config();
+        self.scripts.error.clone().map_or(Ok(()), Err)
+    }
+
+    fn report_config(&mut self) {
+        match self.scripts.error.clone() {
+            None => info!(binds = self.binds.len(), "config loaded"),
+            Some(error) => {
+                warn!("config not used: {error}");
+                self.notify("Knead could not use your config", &error, None, None);
+            }
+        }
+    }
+
+    fn use_config(&mut self, loaded: Loaded) {
+        self.stop_repeat();
+        for (_, token) in self.scripts.timers.drain() {
+            self.handle.remove(token);
+        }
+        self.binds = loaded.binds;
+        // The desktop outside keeps Super for itself.
+        for bind in &mut self.binds {
+            bind.mods = bind.mods.super_to_alt();
+        }
+        self.scripts.runtime = loaded.runtime;
+        self.use_look(loaded.look);
+        self.run_effects();
+    }
+
+    fn use_look(&mut self, look: Look) {
+        if self.world.look != look {
+            self.world.set_look(look);
+            self.apply_effects();
+            self.changed();
+        }
+    }
+
+    /// Reload when a file is saved. The kernel says when, so this costs
+    /// nothing while nothing changes.
+    fn watch_config(&mut self) {
+        if let Some(dir) = lua_dir()
+            && let Err(error) = std::fs::create_dir_all(&dir)
+        {
+            warn!("{}: {error}", dir.display());
+        }
+        let watch = || -> rustix::io::Result<_> {
+            let flags = inotify::CreateFlags::CLOEXEC | inotify::CreateFlags::NONBLOCK;
+            let events = inotify::init(flags)?;
+            let add = |dir: Option<PathBuf>| {
+                let mask = inotify::WatchFlags::CLOSE_WRITE
+                    | inotify::WatchFlags::MOVED_TO
+                    | inotify::WatchFlags::MOVED_FROM
+                    | inotify::WatchFlags::DELETE;
+                inotify::add_watch(&events, dir?, mask).ok()
+            };
+            let watched = (add(json_dir()), add(lua_dir()));
+            Ok((events, watched))
+        };
+        let (events, (json, lua)) = match watch() {
+            Ok(all) => all,
+            Err(error) => {
+                warn!("changes to the config will not be noticed: {error}");
+                return;
+            }
+        };
+        let source = Generic::new(events, Interest::READ, Mode::Level);
+        let added = self.handle.insert_source(source, move |_, events, state| {
+            let mut space = [std::mem::MaybeUninit::uninit(); 4096];
+            let mut reader = inotify::Reader::new(&**events, &mut space);
+            let mut ours = false;
+            while let Ok(event) = reader.next() {
+                let name = event.file_name().and_then(|n| n.to_str().ok());
+                ours |= name.is_some_and(|name| {
+                    (json == Some(event.wd()) && JSON_FILES.contains(&name))
+                        || (lua == Some(event.wd())
+                            && Path::new(name).extension().is_some_and(|e| e == "lua"))
+                });
+            }
+            if ours {
+                state.reload_soon();
+            }
+            Ok(PostAction::Continue)
+        });
+        if let Err(error) = added {
+            warn!("changes to the config will not be noticed: {error}");
+        }
+    }
+
+    fn reload_soon(&mut self) {
+        if let Some(token) = self.scripts.settling.take() {
+            self.handle.remove(token);
+        }
+        self.scripts.settling = self.timer(SETTLE, |state| {
+            state.scripts.settling = None;
+            // Already reported, and there is nobody here to tell.
+            let _ = state.reload();
+            TimeoutAction::Drop
+        });
+    }
+
+    // Running scripts
+
+    /// The function behind a key or a timer.
+    pub fn call_script(&mut self, id: u64) {
+        let state = self.script_state();
+        if let Some(runtime) = &self.scripts.runtime
+            && let Err(error) = runtime.call(id, state)
+        {
+            warn!("script: {error}");
+        }
+        self.run_effects();
+    }
+
+    fn fire(&self, event: &str, data: &Value) {
+        if let Some(runtime) = &self.scripts.runtime
+            && runtime.listens(event)
+        {
+            for error in runtime.fire(event, data, self.script_state()) {
+                warn!("script: {error}");
+            }
+        }
+    }
+
+    fn run_effects(&mut self) {
+        for _ in 0..MAX_ROUNDS {
+            let effects = match &self.scripts.runtime {
+                Some(runtime) => runtime.take(),
+                None => return,
+            };
+            if effects.is_empty() {
+                return;
+            }
+            for effect in effects {
+                self.run_effect(effect);
+            }
+        }
+        warn!("scripts keep setting each other off, so some events were dropped");
+        if let Some(runtime) = &self.scripts.runtime {
+            runtime.take();
+        }
+    }
+
+    fn run_effect(&mut self, effect: Effect) {
+        match effect {
+            Effect::Set(values) => {
+                let mut look = self.world.look.clone();
+                for (key, value) in &values {
+                    if let Err(why) = look.set(key, value) {
+                        warn!("script: {why}");
+                    }
+                }
+                self.use_look(look);
+            }
+            Effect::Bind(mut bind) => {
+                bind.mods = bind.mods.super_to_alt();
+                self.binds
+                    .retain(|b| b.mods != bind.mods || !b.trigger.same(&bind.trigger));
+                self.binds.push(bind);
+            }
+            Effect::Unbind(mods, trigger) => {
+                let mods = mods.super_to_alt();
+                self.binds
+                    .retain(|b| b.mods != mods || !b.trigger.same(&trigger));
+            }
+            Effect::Act(action) => {
+                if let Err(why) = self.act(&action) {
+                    warn!("script: {why}");
+                }
+            }
+            Effect::Timer { id, delay, repeat } => {
+                let token = self.timer(delay, move |state| {
+                    if !repeat {
+                        state.scripts.timers.remove(&id);
+                    }
+                    state.call_script(id);
+                    // It may have been cancelled, or replaced by a reload.
+                    if repeat && state.scripts.timers.contains_key(&id) {
+                        TimeoutAction::ToDuration(delay)
+                    } else {
+                        TimeoutAction::Drop
+                    }
+                });
+                if let Some(token) = token {
+                    self.scripts.timers.insert(id, token);
+                }
+            }
+            Effect::Cancel(id) => {
+                if let Some(token) = self.scripts.timers.remove(&id) {
+                    self.handle.remove(token);
+                }
+            }
+            Effect::Emit { event, data } => self.fire(&event, &data),
+            Effect::Notify {
+                message,
+                title,
+                urgency,
+                timeout,
+            } => self.notify(&title, &message, urgency.as_deref(), timeout),
+        }
+    }
+
+    fn notify(&self, title: &str, message: &str, urgency: Option<&str>, timeout: Option<u64>) {
+        let mut command = vec!["notify-send".to_owned()];
+        command.extend(urgency.map(|u| format!("--urgency={u}")));
+        command.extend(timeout.map(|t| format!("--expire-time={t}")));
+        command.extend(["--".into(), title.into(), message.into()]);
+        self.spawn(&command);
+    }
+
+    // What scripts can see
+
+    /// Tell scripts what changed since the last time.
+    pub fn tell_scripts(&mut self) {
+        if !std::mem::take(&mut self.scripts.dirty) {
+            return;
+        }
+        let mut now = Seen::default();
+        for space in self.world.state() {
+            if space.active {
+                now.workspace = space.number;
+            }
+            for window in space.windows {
+                now.windows.insert(window.id.0, space.number);
+                if window.focused {
+                    now.focused = Some(window.id.0);
+                }
+            }
+        }
+        if now == self.scripts.seen {
+            return;
+        }
+        let before = std::mem::replace(&mut self.scripts.seen, now.clone());
+        if self.scripts.runtime.is_none() {
+            return;
+        }
+        for (id, workspace) in &now.windows {
+            let what = match before.windows.get(id) {
+                None => "opened",
+                Some(old) if old != workspace => "moved",
+                Some(_) => continue,
+            };
+            let mut data = self.name_of(*id);
+            data["id"] = json!(id);
+            data["workspace"] = json!(workspace);
+            self.fire(&format!("bread.knead.window.{what}"), &data);
+        }
+        for id in before.windows.keys() {
+            if !now.windows.contains_key(id) {
+                self.fire("bread.knead.window.closed", &json!({ "id": id }));
+            }
+        }
+        if before.workspace != now.workspace {
+            let data = json!({ "workspace": now.workspace, "previous": before.workspace });
+            self.fire("bread.knead.workspace.changed", &data);
+        }
+        if before.focused != now.focused {
+            let mut data = now.focused.map_or(json!({}), |id| self.name_of(id));
+            data["id"] = json!(now.focused);
+            self.fire("bread.knead.window.focused", &data);
+        }
+        self.run_effects();
+    }
+
+    fn name_of(&self, id: u64) -> Value {
+        let (class, title) = self
+            .toplevel(knead_core::WindowId(id))
+            .and_then(|toplevel| {
+                with_states(toplevel.wl_surface(), |states| {
+                    let data = states
+                        .data_map
+                        .get::<XdgToplevelSurfaceData>()?
+                        .lock()
+                        .ok()?;
+                    Some((data.app_id.clone(), data.title.clone()))
+                })
+            })
+            .unwrap_or_default();
+        json!({ "class": class, "title": title })
+    }
+
+    fn script_state(&self) -> Value {
+        let (mut windows, mut active_window, mut active_workspace) = (Vec::new(), Value::Null, 1);
+        let mut workspaces = Vec::new();
+        for space in self.world.state() {
+            if space.active {
+                active_workspace = space.number;
+            }
+            workspaces.push(json!({ "id": space.number, "windows": space.windows.len() }));
+            for window in space.windows {
+                let mut entry = self.name_of(window.id.0);
+                entry["id"] = json!(window.id);
+                entry["workspace"] = json!(space.number);
+                entry["floating"] = json!(window.floating);
+                entry["fullscreen"] = json!(window.fullscreen);
+                entry["rect"] = json!(window.rect);
+                if window.focused {
+                    active_window = entry.clone();
+                }
+                windows.push(entry);
+            }
+        }
+        json!({
+            "active_window": active_window,
+            "active_workspace": active_workspace,
+            "windows": windows,
+            "workspaces": workspaces,
+        })
+    }
+}
+
+fn join(problems: &[String]) -> Option<String> {
+    (!problems.is_empty()).then(|| problems.join("; "))
+}

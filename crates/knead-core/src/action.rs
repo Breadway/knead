@@ -89,4 +89,7 @@ pub enum Action {
     Drag,
     /// Mouse only: resize the window under the pointer.
     Resize,
+    /// Run a function from the user's Lua. Only Lua itself can make one.
+    #[serde(skip)]
+    Call(u64),
 }
