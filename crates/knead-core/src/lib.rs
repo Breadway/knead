@@ -6,10 +6,12 @@
 pub mod action;
 pub mod config;
 pub mod geom;
+mod motion;
 pub mod spring;
 pub mod tree;
 pub mod world;
 
 pub use action::{Action, Direction, WorkspaceRef};
 pub use geom::{Point, Rect};
+pub use motion::Motion;
 pub use world::{Placed, WindowId, World};

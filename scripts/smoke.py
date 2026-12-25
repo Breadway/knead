@@ -408,6 +408,50 @@ def arranging(pointer):
     time.sleep(0.8)
 
 
+def talking():
+    """Subscribing, and settings changed over the socket."""
+    s = socket.socket(socket.AF_UNIX)
+    s.connect(os.environ["KNEAD_SOCKET"])
+    s.settimeout(3)
+    s.sendall(b'{"request":"subscribe"}\n')
+    lines = s.makefile()
+    first = json.loads(lines.readline())
+    check("subscribing sends the state first", first["ok"] and first["data"]["workspaces"] != [])
+
+    def hears(event, seconds=3):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            message = json.loads(lines.readline())
+            if message["event"] == event:
+                return message["data"]
+
+    before = ask({"request": "settings"})["data"]
+    check("settings change live", ask({"request": "set", "values": {"gaps_out": 33}})["ok"])
+    check("subscribers hear about settings", hears("settings")["gaps_out"] == 33)
+    bad = {"gaps_out": 5, "rounding": "big"}
+    check("a wrong setting is refused", not ask({"request": "set", "values": bad})["ok"])
+    check("and nothing else in it is used", ask({"request": "settings"})["data"]["gaps_out"] == 33)
+    check("settings go back as they were read", ask({"request": "set", "values": before})["ok"])
+    do("focus", workspace=2)
+    check("subscribers hear about workspaces", hears("bread.knead.workspace.changed")["workspace"] == 2)
+    do("panel", open="find")
+    check("and about the panel", hears("panel")["open"] == "find")
+
+    slow = socket.socket(socket.AF_UNIX)
+    slow.connect(os.environ["KNEAD_SOCKET"])
+    slow.sendall(b'{"request":"subscribe"}\n')
+    start = time.monotonic()
+    for i in range(600):
+        ask({"request": "set", "values": {"gaps_out": i % 40}})
+    took = time.monotonic() - start
+    check("one that never reads holds nothing up", took < 3, f"{took:.2f} s")
+    slow.close()
+    s.close()
+    ask({"request": "set", "values": before})
+    do("focus", workspace=1)
+    time.sleep(0.8)
+
+
 def effects(pointer):
     do("focus", workspace=9)
     time.sleep(0.8)
@@ -532,6 +576,7 @@ def main():
 
     scripting(pointer)
     arranging(pointer)
+    talking()
     effects(pointer)
 
     os.kill(apps[0].pid, signal.SIGKILL)

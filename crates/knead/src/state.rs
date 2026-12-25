@@ -43,7 +43,10 @@ use smithay::{
         fractional_scale::FractionalScaleManagerState,
         output::OutputManagerState,
         selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
-        shell::xdg::{ToplevelSurface, XdgShellState, decoration::XdgDecorationState},
+        shell::{
+            wlr_layer::{Layer, WlrLayerShellState},
+            xdg::{ToplevelSurface, XdgShellState, decoration::XdgDecorationState},
+        },
         shm::ShmState,
         single_pixel_buffer::SinglePixelBufferState,
         socket::ListeningSocketSource,
@@ -52,7 +55,7 @@ use smithay::{
 };
 use tracing::{info, warn};
 
-use crate::{input::Held, ipc::IpcServer, scripts::Scripts};
+use crate::{input::Held, ipc::IpcServer, layers::Layers, scripts::Scripts};
 
 /// How long to wait before telling apps to carry on when there was nothing
 /// new to draw, and so no refresh to pace them.
@@ -69,6 +72,8 @@ pub enum Hit {
     /// A window that is only a picture: in a corner, or in the overview.
     Picture(WindowId),
     Tab(WindowId),
+    /// A bar, wallpaper or panel, with the position of its corner.
+    Layer(WlSurface, Point<f64, Logical>),
     /// An empty part of a workspace in the overview.
     Workspace(usize),
 }
@@ -88,6 +93,9 @@ pub struct Knead {
     next_id: u64,
     pub binds: Vec<Bind>,
     pub scripts: Scripts,
+    pub layers: Layers,
+    pub subscribers: Vec<std::os::unix::net::UnixStream>,
+    pub last_told: serde_json::Value,
 
     pub gfx: Nested,
     pub output: Output,
@@ -105,6 +113,7 @@ pub struct Knead {
 
     pub compositor: CompositorState,
     pub xdg: XdgShellState,
+    pub layer_shell: WlrLayerShellState,
     pub shm: ShmState,
     pub dmabuf: DmabufState,
     pub seats: SeatState<Knead>,
@@ -208,6 +217,9 @@ impl Knead {
             next_id: 1,
             binds: Vec::new(),
             scripts: Scripts::default(),
+            layers: Layers::default(),
+            subscribers: Vec::new(),
+            last_told: serde_json::Value::Null,
             gfx,
             output,
             redraw_queued: false,
@@ -222,6 +234,7 @@ impl Knead {
             battery_saver: false,
             compositor: CompositorState::new::<Self>(&dh),
             xdg: XdgShellState::new::<Self>(&dh),
+            layer_shell: WlrLayerShellState::new::<Self>(&dh),
             shm,
             dmabuf,
             seats,
@@ -341,7 +354,7 @@ impl Knead {
         self.output.set_preferred(mode);
         let size = self.screen_size();
         self.world.set_screen(Rect::new(0.0, 0.0, size.w, size.h));
-        self.changed();
+        self.arrange_layers();
     }
 
     // Windows
@@ -424,11 +437,10 @@ impl Knead {
 
     /// Give the keyboard to the window the layout says is focused.
     pub fn refocus(&mut self) {
+        let window = self.world.focused().and_then(|id| self.toplevel(id));
         let surface = self
-            .world
-            .focused()
-            .and_then(|id| self.toplevel(id))
-            .map(|t| t.wl_surface().clone());
+            .layer_focus()
+            .or_else(|| window.map(|t| t.wl_surface().clone()));
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
@@ -449,6 +461,12 @@ impl Knead {
             }
             Action::Exit => self.signal.stop(),
             Action::Call(id) => self.call_script(*id),
+            Action::Panel { open } => {
+                if self.subscribers.is_empty() {
+                    return Err("nothing is showing the panel".into());
+                }
+                self.broadcast("panel", &serde_json::json!({ "open": open }));
+            }
             Action::Close => {
                 let id = self.world.focused().ok_or("no window is focused")?;
                 if let Some(toplevel) = self.toplevel(id) {
@@ -483,6 +501,9 @@ impl Knead {
 
     /// What is under a point.
     pub fn under(&self, at: Point<f64, Logical>) -> Option<Hit> {
+        if let Some(hit) = self.layer_under(at, &[Layer::Overlay, Layer::Top]) {
+            return Some(hit);
+        }
         let point = knead_core::Point { x: at.x, y: at.y };
         for placed in self.world.visible() {
             let tabs = self.world.tabs(placed.id);
@@ -526,7 +547,7 @@ impl Knead {
         if self.world.zoomed() {
             return self.world.workspace_at(point).map(Hit::Workspace);
         }
-        None
+        self.layer_under(at, &[Layer::Bottom, Layer::Background])
     }
 
     // Frames
@@ -546,8 +567,10 @@ impl Knead {
         let dt = self.last_frame.map_or(FRAME, |t| {
             begun.duration_since(t).min(Duration::from_millis(50))
         });
-        let was_moving = self.world.animating();
-        let moving = self.world.step(dt.as_secs_f64());
+        self.aim_bars();
+        let was_moving = self.world.animating() || self.layers.animating();
+        let spring = self.world.look.spring;
+        let moving = self.world.step(dt.as_secs_f64()) | self.layers.step(spring, dt.as_secs_f64());
         self.last_frame = moving.then_some(begun);
         let relaid = std::mem::take(&mut self.layout_dirty);
         if relaid {
@@ -588,6 +611,7 @@ impl Knead {
                 window.send_frame(&self.output, time, None, |_, _| Some(self.output.clone()));
             }
         }
+        self.release_layers(time);
     }
 
     fn start_frame_timer(&mut self) {
@@ -599,7 +623,7 @@ impl Knead {
             .insert_source(Timer::from_duration(FRAME), |_, _, state| {
                 state.frame_timer = false;
                 state.release_apps();
-                if state.world.animating() {
+                if state.world.animating() || state.layers.animating() {
                     state.queue_redraw();
                 }
                 TimeoutAction::Drop

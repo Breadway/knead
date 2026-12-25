@@ -4,7 +4,10 @@ use knead_core::{Placed, Rect, WindowId};
 use knead_render::{Align, Border, Item, Label, Panel, Window};
 use smithay::{
     utils::{Logical, Rectangle},
-    wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
+    wayland::{
+        compositor::with_states,
+        shell::{wlr_layer::Layer, xdg::XdgToplevelSurfaceData},
+    },
 };
 
 use crate::state::Knead;
@@ -36,6 +39,7 @@ impl Knead {
 
     pub fn scene(&self) -> Vec<Item> {
         let mut items = Vec::new();
+        self.draw_layers(&[Layer::Overlay, Layer::Top], &mut items);
         let mut preview = self.preview();
         for placed in self.world.visible() {
             // The preview goes over the windows it is about to move, and
@@ -48,6 +52,7 @@ impl Knead {
         }
         items.append(&mut preview);
         self.plates(&mut items);
+        self.draw_layers(&[Layer::Bottom, Layer::Background], &mut items);
         items
     }
 
@@ -79,6 +84,7 @@ impl Knead {
             border,
             lifted: placed.lifted,
             frame_scale: placed.scale,
+            blur: true,
         })
     }
 
@@ -117,6 +123,7 @@ impl Knead {
                 },
                 alpha: placed.alpha,
                 border: None,
+                join: None,
             }));
         }
     }
@@ -148,6 +155,7 @@ impl Knead {
                 colour: look.active_border,
                 alpha: preview.alpha,
                 border: None,
+                join: None,
             }));
         }
         items.push(Item::Panel(Panel {
@@ -160,6 +168,7 @@ impl Knead {
                 width: 2.0,
                 colour: look.active_border,
             }),
+            join: None,
         }));
         items
     }
@@ -209,6 +218,7 @@ impl Knead {
                 },
                 alpha: plate.alpha,
                 border: None,
+                join: None,
             }));
             items.push(Item::Label(Label {
                 key: ("plate names", n),
@@ -231,6 +241,7 @@ impl Knead {
                     width: 3.0,
                     colour: look.active_border,
                 }),
+                join: None,
             }));
         }
     }

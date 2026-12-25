@@ -3,6 +3,7 @@
 mod handlers;
 mod input;
 mod ipc;
+mod layers;
 mod scene;
 mod scripts;
 mod state;

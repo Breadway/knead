@@ -19,6 +19,16 @@ pub enum Request {
     State,
     /// Counters for checking that an idle desktop really is idle.
     Stats,
+    /// Keep the connection open and send an [`Event`] for each change.
+    Subscribe,
+    /// Every look and spring setting.
+    Settings,
+    /// Change settings until the config is next loaded. All or nothing.
+    Set {
+        values: serde_json::Map<String, Value>,
+    },
+    /// Where in the bar windows go when they are put away.
+    ShelfSpot { x: f64, y: f64 },
     /// Read the config again. Fails, and changes nothing, if it has a mistake.
     Reload,
     /// Carry out an action, written as it would be in `binds.json`.
@@ -50,6 +60,14 @@ impl Reply {
             error: Some(error.into()),
         }
     }
+}
+
+/// Sent to subscribers, one per line.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Event {
+    pub event: String,
+    #[serde(default)]
+    pub data: Value,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

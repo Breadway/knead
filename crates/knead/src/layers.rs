@@ -1,0 +1,390 @@
+//! Bars, wallpapers, launchers and the panel: anything using layer-shell.
+//!
+//! Surfaces whose name starts with `bread-shell` are part of the panel. Their
+//! app draws only the contents. Knead draws the shape around them and moves
+//! it, so an animation costs the app nothing.
+
+use knead_core::{Motion, Rect, spring::Spring};
+use knead_render::{Item, Join, Panel, Window};
+use smithay::{
+    backend::renderer::utils::with_renderer_surface_state,
+    desktop::{LayerSurface, PopupKind, WindowSurfaceType, layer_map_for_output},
+    reexports::wayland_server::protocol::{wl_output::WlOutput, wl_surface::WlSurface},
+    utils::{Logical, Point, Rectangle},
+    wayland::{
+        compositor::with_states,
+        shell::{
+            wlr_layer::{
+                Anchor, KeyboardInteractivity, Layer, LayerSurface as WlrLayer, LayerSurfaceData,
+                WlrLayerShellHandler, WlrLayerShellState,
+            },
+            xdg::PopupSurface,
+        },
+    },
+};
+
+use crate::state::{Hit, Knead};
+
+const PANEL: &str = "bread-shell";
+const PANEL_RADIUS: f64 = 20.0;
+/// Render keys for layers start here, well clear of window ids.
+const FIRST_KEY: u64 = 1 << 40;
+
+struct Entry {
+    surface: LayerSurface,
+    key: u64,
+    layer: Layer,
+    panel: bool,
+    anchor: Anchor,
+    motion: Motion,
+    alpha: Spring,
+    /// It has something to show. If not, it is on its way out.
+    mapped: bool,
+}
+
+#[derive(Default)]
+pub struct Layers {
+    entries: Vec<Entry>,
+    next: u64,
+    /// The one that was clicked, if it takes the keyboard on demand.
+    clicked: Option<LayerSurface>,
+    /// How far bars have moved out of the way of a full screen window.
+    away: Option<Spring>,
+}
+
+impl Layers {
+    fn away(&self) -> f64 {
+        self.away.map_or(0.0, |s| s.value)
+    }
+
+    pub fn animating(&self) -> bool {
+        self.away.is_some_and(|s| !s.settled())
+            || self
+                .entries
+                .iter()
+                .any(|e| !e.mapped || e.motion.moving() || !e.alpha.settled())
+    }
+
+    pub fn step(&mut self, spring: knead_core::spring::SpringConfig, dt: f64) -> bool {
+        if let Some(away) = &mut self.away {
+            away.step(spring, dt);
+        }
+        for e in &mut self.entries {
+            e.motion.step(spring, dt);
+            e.alpha.step(spring, dt);
+        }
+        self.entries.retain(|e| {
+            e.mapped
+                || if e.panel {
+                    e.motion.now().h > 1.0
+                } else {
+                    e.alpha.value > 0.004
+                }
+        });
+        self.animating()
+    }
+}
+
+fn has_content(surface: &WlSurface) -> bool {
+    with_renderer_surface_state(surface, |state| state.buffer().is_some()).unwrap_or(false)
+}
+
+impl WlrLayerShellHandler for Knead {
+    fn shell_state(&mut self) -> &mut WlrLayerShellState {
+        &mut self.layer_shell
+    }
+
+    fn new_layer_surface(
+        &mut self,
+        surface: WlrLayer,
+        _: Option<WlOutput>,
+        _: Layer,
+        namespace: String,
+    ) {
+        let layer = LayerSurface::new(surface, namespace);
+        let _ = layer_map_for_output(&self.output).map_layer(&layer);
+    }
+
+    fn new_popup(&mut self, _: WlrLayer, popup: PopupSurface) {
+        self.keep_on_screen(&popup);
+        let _ = self.popups.track_popup(PopupKind::Xdg(popup));
+    }
+
+    fn layer_destroyed(&mut self, surface: WlrLayer) {
+        let found = {
+            let mut map = layer_map_for_output(&self.output);
+            let found = map
+                .layers()
+                .find(|l| *l.layer_surface() == surface)
+                .cloned();
+            if let Some(layer) = &found {
+                map.unmap_layer(layer);
+            }
+            found
+        };
+        if let Some(layer) = found {
+            self.hide_layer(&layer);
+            self.layers_changed();
+        }
+    }
+}
+
+impl Knead {
+    /// Returns false if the surface does not belong to a layer.
+    pub fn commit_layer(&mut self, root: &WlSurface) -> bool {
+        let layer = layer_map_for_output(&self.output)
+            .layer_for_surface(root, WindowSurfaceType::TOPLEVEL)
+            .cloned();
+        let Some(layer) = layer else {
+            return false;
+        };
+        layer_map_for_output(&self.output).arrange();
+        let configured = with_states(root, |states| {
+            states
+                .data_map
+                .get::<LayerSurfaceData>()
+                .and_then(|d| d.lock().ok().map(|d| d.initial_configure_sent))
+                .unwrap_or(false)
+        });
+        if !configured {
+            layer.layer_surface().send_configure();
+        } else if has_content(root) {
+            self.show_layer(&layer);
+        } else {
+            self.hide_layer(&layer);
+        }
+        self.layers_changed();
+        true
+    }
+
+    fn show_layer(&mut self, layer: &LayerSurface) {
+        let Some(at) = layer_map_for_output(&self.output).layer_geometry(layer) else {
+            return;
+        };
+        let state = layer.cached_state();
+        let rect = Rect::new(
+            f64::from(at.loc.x),
+            f64::from(at.loc.y),
+            f64::from(at.size.w.max(1)),
+            f64::from(at.size.h.max(1)),
+        );
+        let entries = &mut self.layers.entries;
+        if let Some(e) = entries.iter_mut().find(|e| e.surface == *layer) {
+            e.layer = state.layer;
+            e.anchor = state.anchor;
+            e.mapped = true;
+            e.alpha.target = 1.0;
+            if e.panel {
+                e.motion.aim(rect);
+            } else {
+                e.motion = Motion::at(rect);
+            }
+            return;
+        }
+        let panel = layer.namespace().starts_with(PANEL);
+        let screen = self.screen_size();
+        let mut motion = Motion::at(rect);
+        if panel {
+            // Rises out of the bar, or drops from the top if it is the bar.
+            let w = if rect.w >= screen.w {
+                rect.w
+            } else {
+                rect.w * 0.7
+            };
+            motion = Motion::at(Rect::new(rect.x + (rect.w - w) / 2.0, rect.y, w, 1.0));
+            motion.aim(rect);
+        }
+        self.layers.next += 1;
+        let mut alpha = Spring::at(if panel { 1.0 } else { 0.0 }, 0.0005);
+        alpha.target = 1.0;
+        self.output.enter(layer.wl_surface());
+        self.layers.entries.push(Entry {
+            surface: layer.clone(),
+            key: FIRST_KEY + self.layers.next,
+            layer: state.layer,
+            panel,
+            anchor: state.anchor,
+            motion,
+            alpha,
+            mapped: true,
+        });
+    }
+
+    fn hide_layer(&mut self, layer: &LayerSurface) {
+        if self.layers.clicked.as_ref() == Some(layer) {
+            self.layers.clicked = None;
+        }
+        if let Some(e) = self
+            .layers
+            .entries
+            .iter_mut()
+            .find(|e| e.surface == *layer && e.mapped)
+        {
+            e.mapped = false;
+            if e.panel {
+                let r = e.motion.target();
+                e.motion.aim(Rect { h: 0.0, ..r });
+            } else {
+                e.alpha.target = 0.0;
+            }
+        }
+    }
+
+    /// Room for windows, and who has the keyboard, may both be different now.
+    fn layers_changed(&mut self) {
+        let zone = layer_map_for_output(&self.output).non_exclusive_zone();
+        let size = self.screen_size();
+        self.world.set_reserved([
+            f64::from(zone.loc.y),
+            size.w - f64::from(zone.loc.x + zone.size.w),
+            size.h - f64::from(zone.loc.y + zone.size.h),
+            f64::from(zone.loc.x),
+        ]);
+        self.changed();
+        self.refocus();
+    }
+
+    pub fn arrange_layers(&mut self) {
+        layer_map_for_output(&self.output).arrange();
+        let layers: Vec<_> = self
+            .layers
+            .entries
+            .iter()
+            .filter(|e| e.mapped)
+            .map(|e| e.surface.clone())
+            .collect();
+        for layer in layers {
+            self.show_layer(&layer);
+        }
+        self.layers_changed();
+    }
+
+    /// Bars leave when a window fills the screen, unless a panel is open.
+    pub fn aim_bars(&mut self) {
+        let open = self
+            .layers
+            .entries
+            .iter()
+            .any(|e| e.panel && e.mapped && e.motion.target().w < self.screen_size().w);
+        let full = self
+            .world
+            .focused()
+            .is_some_and(|id| self.world.is_fullscreen(id));
+        let away = full && !open && !self.world.zoomed();
+        self.layers
+            .away
+            .get_or_insert_with(|| Spring::at(0.0, 0.0005))
+            .target = f64::from(u8::from(away));
+    }
+
+    /// The layer that has the keyboard instead of a window.
+    pub fn layer_focus(&self) -> Option<WlSurface> {
+        let exclusive = self.layers.entries.iter().rev().find(|e| {
+            e.mapped
+                && matches!(e.layer, Layer::Top | Layer::Overlay)
+                && e.surface.cached_state().keyboard_interactivity
+                    == KeyboardInteractivity::Exclusive
+        });
+        exclusive
+            .map(|e| &e.surface)
+            .or(self.layers.clicked.as_ref())
+            .map(|l| l.wl_surface().clone())
+    }
+
+    /// A press landed on `surface`, or on no layer at all.
+    pub fn click_layer(&mut self, surface: Option<&WlSurface>) {
+        let layer = surface.and_then(|surface| {
+            layer_map_for_output(&self.output)
+                .layer_for_surface(surface, WindowSurfaceType::ALL)
+                .cloned()
+        });
+        if layer.is_none() {
+            self.broadcast("dismiss", &serde_json::Value::Null);
+        }
+        self.layers.clicked = layer.filter(|l| l.can_receive_keyboard_focus());
+        self.refocus();
+    }
+
+    /// Where a layer or one of its popups starts on screen.
+    pub fn layer_origin(&self, root: &WlSurface) -> Option<Point<i32, Logical>> {
+        let map = layer_map_for_output(&self.output);
+        let layer = map.layer_for_surface(root, WindowSurfaceType::TOPLEVEL)?;
+        map.layer_geometry(layer).map(|r| r.loc)
+    }
+
+    pub fn layer_under(&self, at: Point<f64, Logical>, levels: &[Layer]) -> Option<Hit> {
+        for level in levels {
+            for e in self.layers.entries.iter().rev() {
+                let hidden = *level == Layer::Top && self.layers.away() > 0.5;
+                if e.layer != *level || !e.mapped || hidden {
+                    continue;
+                }
+                let r = e.motion.target();
+                let origin = Point::from((r.x, r.y));
+                if let Some((surface, offset)) =
+                    e.surface.surface_under(at - origin, WindowSurfaceType::ALL)
+                {
+                    return Some(Hit::Layer(surface, offset.to_f64() + origin));
+                }
+            }
+        }
+        None
+    }
+
+    pub fn release_layers(&self, time: std::time::Duration) {
+        for e in self.layers.entries.iter().filter(|e| e.mapped) {
+            e.surface
+                .send_frame(&self.output, time, None, |_, _| Some(self.output.clone()));
+        }
+    }
+
+    pub fn draw_layers(&self, levels: &[Layer], items: &mut Vec<Item>) {
+        let screen = self.screen_size();
+        for level in levels {
+            for e in self
+                .layers
+                .entries
+                .iter()
+                .rev()
+                .filter(|e| e.layer == *level)
+            {
+                let mut r = e.motion.now();
+                if *level == Layer::Top {
+                    let away = self.layers.away();
+                    if e.anchor.contains(Anchor::BOTTOM) && !e.anchor.contains(Anchor::TOP) {
+                        r.y += (screen.h - r.y) * away;
+                    } else {
+                        // Far enough to take the curves below a bar with it.
+                        r.y -= (r.y + r.h + 20.0) * away;
+                    }
+                }
+                items.push(Item::Window(Window {
+                    key: e.key,
+                    surface: e.mapped.then(|| e.surface.wl_surface().clone()),
+                    rect: Rectangle::new((r.x, r.y).into(), (r.w, r.h).into()),
+                    geometry: Rectangle::from_size(e.surface.geometry().size),
+                    stretch: false,
+                    alpha: e.alpha.value.clamp(0.0, 1.0) as f32,
+                    border: None,
+                    lifted: false,
+                    frame_scale: 1.0,
+                    blur: false,
+                }));
+                if e.panel {
+                    items.push(Item::Panel(Panel {
+                        key: ("layer", e.key),
+                        rect: Rectangle::new((r.x, r.y).into(), (r.w, r.h).into()),
+                        radius: PANEL_RADIUS,
+                        colour: self.world.look.panel,
+                        alpha: 1.0,
+                        border: None,
+                        join: Some(Join {
+                            left: r.x < 1.0,
+                            right: r.x + r.w > screen.w - 1.0,
+                        }),
+                    }));
+                }
+            }
+        }
+    }
+}
