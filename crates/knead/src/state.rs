@@ -66,7 +66,7 @@ use tracing::{info, warn};
 
 use crate::{
     capture::Capture, input::Held, ipc::IpcServer, layers::Layers, lock::Lock, scenes::Restoring,
-    scripts::Scripts,
+    scripts::Scripts, wallpaper::Wall,
 };
 
 /// How long to wait before telling apps to carry on when there was nothing
@@ -107,6 +107,7 @@ pub struct Knead {
     pub scripts: Scripts,
     pub layers: Layers,
     pub lock: Lock,
+    pub wall: Wall,
     pub restoring: Option<Restoring>,
     pub capture: Capture,
     pub subscribers: Vec<std::os::unix::net::UnixStream>,
@@ -239,6 +240,7 @@ impl Knead {
             scripts: Scripts::default(),
             layers: Layers::default(),
             lock: Lock::default(),
+            wall: Wall::default(),
             restoring: None,
             capture: Capture {
                 outputs: OutputCaptureSourceState::new::<Self>(&dh),
@@ -400,6 +402,7 @@ impl Knead {
         self.world.set_screen(Rect::new(0.0, 0.0, size.w, size.h));
         self.arrange_layers();
         self.resize_lock();
+        self.refit_wallpaper();
     }
 
     // Windows
@@ -684,8 +687,13 @@ impl Knead {
         });
         self.aim_bars();
         let was_moving = self.world.animating() || self.layers.animating();
+        let fading = self.wall.animating();
         let spring = self.world.look.spring;
         let moving = self.world.step(dt.as_secs_f64()) | self.layers.step(spring, dt.as_secs_f64());
+        if self.wall.step(spring, dt.as_secs_f64()) {
+            self.gfx.drop_old_wallpaper();
+        }
+        let moving = moving || fading;
         self.last_frame = moving.then_some(begun);
         let relaid = std::mem::take(&mut self.layout_dirty);
         if relaid {
@@ -775,7 +783,7 @@ impl Knead {
             .insert_source(Timer::from_duration(FRAME), |_, _, state| {
                 state.frame_timer = false;
                 state.release_apps();
-                if state.world.animating() || state.layers.animating() {
+                if state.world.animating() || state.layers.animating() || state.wall.animating() {
                     state.queue_redraw();
                 }
                 TimeoutAction::Drop
@@ -863,6 +871,7 @@ fn in_panel(command: &str) -> Option<&'static str> {
         "breadbox" => Some("find"),
         "breadclip" => Some("clip"),
         "breadpad" => Some("pad"),
+        "breadpaper library" | "breadpaper browse" => Some("paper"),
         _ => None,
     }
 }

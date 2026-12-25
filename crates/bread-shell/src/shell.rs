@@ -30,6 +30,7 @@ use crate::{
     system::{self, Topic},
 };
 
+mod paper;
 mod shot;
 
 pub use shot::Line;
@@ -127,6 +128,7 @@ pub struct Shell {
     scenes: Vec<Scene>,
     scene_trouble: String,
     shots: shot::Shots,
+    papers: paper::Papers,
     look: Value,
 }
 
@@ -269,6 +271,7 @@ impl Shell {
             scenes: scenes::load(),
             scene_trouble: String::new(),
             shots: shot::Shots::default(),
+            papers: paper::Papers::default(),
             look: Value::Null,
             view: String::new(),
             anchor: 0.0,
@@ -322,6 +325,7 @@ impl Shell {
             shell.read(topic);
         }
         shell.to.job(|| Message::Apps(find::apps()));
+        shell.start_papers();
         shell.minute(host);
         shell.vitals(host);
         Ok(shell)
@@ -345,6 +349,7 @@ impl Shell {
         {
             if let Some(c) = get("panel_colour") {
                 theme.set_bg(c);
+                theme.set_day(on(c) != Color::from_rgb_u8(255, 255, 255));
             }
             if let Some(c) = get("text_colour") {
                 theme.set_fg(c);
@@ -426,6 +431,7 @@ impl Shell {
         self.bar.set_clock(now.format("%H:%M").to_string().into());
         self.bar
             .set_date(now.format("%a %-d %b").to_string().into());
+        self.sunset();
         let left =
             60_000 - u64::from(now.second()) * 1000 - u64::from(now.timestamp_subsec_millis());
         host.later(
@@ -470,6 +476,7 @@ impl Shell {
             "find" => 620,
             "live" => 320,
             "scenes" => 760,
+            "paper" => 720,
             _ => 520,
         }
     }
@@ -480,7 +487,7 @@ impl Shell {
         }
         let known = [
             "control", "wifi", "bt", "system", "media", "clock", "find", "clip", "pad", "live",
-            "scenes",
+            "scenes", "paper",
         ];
         if !known.contains(&view) {
             tracing::warn!("there is no panel called {view}");
@@ -518,6 +525,7 @@ impl Shell {
             "control" => self.to.job(|| Message::Brightness(system::brightness())),
             "media" => self.read(Topic::Media),
             "system" => self.sample(),
+            "paper" => self.open_papers(),
             "scenes" => {
                 self.scenes = scenes::load();
                 self.scene_trouble.clear();
@@ -536,6 +544,9 @@ impl Shell {
     }
 
     fn close(&mut self, host: &mut HostOf) {
+        if self.view == "paper" {
+            self.close_papers();
+        }
         self.view.clear();
         self.panel.set_view("".into());
         self.bar.set_open("".into());
@@ -594,6 +605,7 @@ impl Shell {
             "pad" => self.fill_pad(),
             "live" => self.fill_live(),
             "scenes" => self.fill_scenes(),
+            "paper" => self.fill_papers(),
             _ => {}
         }
     }
@@ -1539,6 +1551,14 @@ impl Shell {
             }
             "power" => self.power(host, rest),
             "shot" => self.shoot(host, rest),
+            "paper" => self.recolour(Some(rest.into())),
+            "tone" => {
+                self.set_tone(rest);
+                if from_find {
+                    self.close(host);
+                }
+                self.refresh(host);
+            }
             verb if verb.starts_with("shot-") => self.shot_act(host, verb, rest),
             "dnd" => {
                 self.quiet = !self.quiet;
@@ -1665,7 +1685,12 @@ impl Shell {
     fn told(&mut self, host: &mut HostOf, event: knead_ipc::Event) {
         match event.event.as_str() {
             "state" => self.layout(host, event.data),
-            "settings" => self.settings(&event.data),
+            "settings" => {
+                self.settings(&event.data);
+                if self.view == "paper" {
+                    self.refresh(host);
+                }
+            }
             "panel" => {
                 let view = event.data["open"].as_str().unwrap_or("").to_owned();
                 if let Some(what) = view.strip_prefix("shot:") {
@@ -1761,6 +1786,8 @@ impl App for Shell {
                 kept,
                 copy_only,
             } => self.stored(host, title, size, kept, copy_only),
+            Message::Paper(path, picture) => self.paper(host, path, &picture),
+            Message::Coloured(trouble) => self.coloured(host, trouble),
             Message::Lines(path, lines) => self.found_text(&path, lines),
             Message::Slide(what, value) => self.slide(host, &what, value),
             Message::Bar(what, x) => {

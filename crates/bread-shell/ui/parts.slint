@@ -9,8 +9,10 @@ export global Theme {
     out property <color> raise: bg.mix(accent, 93%);
     out property <color> raise2: bg.mix(accent, 84%);
     out property <color> mute: fg.mix(bg, 60%);
-    out property <color> red: #ff8674;
-    out property <color> amber: #f0c36a;
+    // Dark letters on a light background.
+    in-out property <bool> day;
+    out property <color> red: day ? #b3261e : #ff8674;
+    out property <color> amber: day ? #7a4e00 : #f0c36a;
     out property <string> font: "Varela Round";
     out property <string> mono: "JetBrainsMono Nerd Font";
 }

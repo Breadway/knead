@@ -398,6 +398,58 @@ component Scenes inherits VerticalLayout {
     if root.trouble != "": Sub { text: root.trouble; color: Theme.amber; }
 }
 
+export struct Wall {
+    path: string,
+    name: string,
+    picture: image,
+    on: bool,
+}
+
+component Papers inherits VerticalLayout {
+    in property <[Wall]> walls;
+    in property <[Item]> tones;
+    in property <string> trouble;
+    spacing: 8px;
+    Title {
+        text: "Wallpaper";
+        note: "Colours follow your choice";
+        for tone in root.tones: Button {
+            text: tone.title;
+            small: true;
+            primary: tone.on;
+            clicked => { Act.run(tone.id); }
+        }
+    }
+    for line in ceil(root.walls.length / 3): HorizontalLayout {
+        spacing: 10px;
+        alignment: start;
+        for column in min(3, root.walls.length - line * 3): Rectangle {
+            property <Wall> wall: root.walls[line * 3 + column];
+            width: 222px;
+            height: 154px;
+            border-radius: 14px;
+            background: touch.has-hover ? Theme.raise2 : Theme.raise;
+            border-width: wall.on ? 2px : 0;
+            border-color: Theme.accent;
+            accessible-role: button;
+            accessible-label: "Use " + wall.name;
+            accessible-action-default => { Act.run("paper:" + wall.path); }
+            Rectangle {
+                x: 7px;
+                y: 7px;
+                width: 208px;
+                height: 116px;
+                border-radius: 9px;
+                clip: true;
+                Image { width: 100%; height: 100%; source: wall.picture; image-fit: cover; }
+            }
+            Words { x: 11px; y: 129px; width: 200px; text: wall.name; font-size: 12.5px; overflow: elide; }
+            touch := Press { clicked => { Act.run("paper:" + wall.path); } }
+        }
+    }
+    if root.trouble != "": Sub { text: root.trouble; }
+}
+
 export struct Sheet {
     groups: [Group],
 }
@@ -511,6 +563,10 @@ export component Panel inherits Window {
     in property <bool> scene-can-save;
     in property <string> scene-trouble;
 
+    in property <[Wall]> walls;
+    in property <[Item]> tones;
+    in property <string> wall-trouble;
+
     in property <string> live-what;
     in property <string> live-big;
     in property <float> live-part;
@@ -543,6 +599,7 @@ export component Panel inherits Window {
             if root.view == "clip": Clip { items: root.clips; filters: root.clip-filters; }
             if root.view == "pad": Pad { kinds: root.kinds; hint: root.pad-hint; }
             if root.view == "scenes": Scenes { scenes: root.scenes; can-save: root.scene-can-save; trouble: root.scene-trouble; }
+            if root.view == "paper": Papers { walls: root.walls; tones: root.tones; trouble: root.wall-trouble; }
             if root.view == "live": Live { what: root.live-what; big: root.live-big; part: root.live-part; buttons: root.live-buttons; }
         }
     }
