@@ -85,10 +85,14 @@ pub enum Place {
     Right,
     /// In the middle of the bottom edge.
     Bottom,
+    /// Over everything, the bar too.
+    Whole,
+    /// Over the windows, this far from the left and top.
+    At(i32, i32),
 }
 
 struct Surface {
-    name: &'static str,
+    name: String,
     layer: LayerSurface,
     window: Rc<MinimalSoftwareWindow>,
     pool: SlotPool,
@@ -214,21 +218,29 @@ impl<A: App> Host<A> {
 
     pub fn open(
         &mut self,
-        name: &'static str,
+        name: impl Into<String>,
         window: &Rc<MinimalSoftwareWindow>,
         place: Place,
         size: (u32, u32),
         keyboard: bool,
     ) -> Result<()> {
+        let name = name.into();
+        let level = match place {
+            Place::Whole | Place::At(..) => Layer::Overlay,
+            _ => Layer::Top,
+        };
         let surface = self.compositor.create_surface(&self.qh);
         let layer =
             self.layer_shell
-                .create_layer_surface(&self.qh, surface, Layer::Top, Some(name), None);
+                .create_layer_surface(&self.qh, surface, level, Some(&name), None);
         if keyboard {
             layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         }
-        if place == Place::Bar {
-            layer.set_exclusive_zone(size.1 as i32);
+        match place {
+            Place::Bar => layer.set_exclusive_zone(size.1 as i32),
+            // Measured from the edges of the screen, not of the bar.
+            Place::Whole | Place::At(..) => layer.set_exclusive_zone(-1),
+            _ => {}
         }
         let surface = Surface {
             name,
@@ -251,9 +263,14 @@ impl<A: App> Host<A> {
         if let Some(s) = self.surfaces.iter_mut().find(|s| s.name == name)
             && (s.place, s.size) != (place, size)
         {
+            let moved = s.size == size;
             (s.place, s.size) = (place, size);
             s.arrange();
-            s.window.request_redraw();
+            if moved && s.configured {
+                s.layer.commit();
+            } else {
+                s.window.request_redraw();
+            }
         }
     }
 
@@ -299,19 +316,25 @@ impl<A: App> Host<A> {
 impl Surface {
     fn arrange(&self) {
         let (anchor, left) = match self.place {
+            Place::Whole => (Anchor::all(), 0),
+            Place::At(x, _) => (Anchor::TOP | Anchor::LEFT, x),
             Place::Bar => (Anchor::TOP | Anchor::LEFT | Anchor::RIGHT, 0),
             Place::Left(x) => (Anchor::TOP | Anchor::LEFT, x),
             Place::Right => (Anchor::TOP | Anchor::RIGHT, 0),
             Place::Bottom => (Anchor::BOTTOM, 0),
         };
         self.layer.set_anchor(anchor);
-        self.layer.set_margin(0, 0, 0, left);
-        let width = if self.place == Place::Bar {
-            0
-        } else {
-            self.size.0
+        let top = match self.place {
+            Place::At(_, y) => y,
+            _ => 0,
         };
-        self.layer.set_size(width, self.size.1);
+        self.layer.set_margin(top, 0, 0, left);
+        let (w, h) = match self.place {
+            Place::Bar => (0, self.size.1),
+            Place::Whole => (0, 0),
+            _ => self.size,
+        };
+        self.layer.set_size(w, h);
     }
 
     fn draw(&mut self) {
@@ -431,6 +454,9 @@ impl<A: App> LayerShellHandler for Host<A> {
         if s.place == Place::Bar && w > 0 {
             self.width = w as i32;
             s.size = (w, if h > 0 { h } else { s.size.1 });
+        }
+        if s.place == Place::Whole && w > 0 && h > 0 {
+            s.size = (w, h);
         }
         s.configured = true;
         s.window.request_redraw();

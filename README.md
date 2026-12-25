@@ -79,6 +79,14 @@ again, so what was inside it is not kept. A bind can open one:
 
 Hold Super to see every shortcut. Type in the overview to search.
 
+## Screenshots
+
+BOS's breadshot binds open Knead's own tool, because breadshot asks Hyprland
+where windows are. Click a window or drag a region. The notification then
+offers to annotate, copy the text (this needs `tesseract`), or pin the picture
+above every window. Drag a pin to move it, scroll to resize it, and double
+click to annotate it. Files go to `~/Pictures/Screenshots`.
+
 ## Lock screen
 
 `lock`, or `loginctl lock-session` in a bind, starts breadlock, or the command

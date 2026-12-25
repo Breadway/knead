@@ -34,6 +34,8 @@ export global Act {
     callback run(string);
     callback edit(string, string);
     callback slide(string, float);
+    // The mouse, and where it is.
+    callback at(string, length, length);
 }
 
 export component Glyph inherits Rectangle {
