@@ -1,0 +1,79 @@
+//! Messages on Knead's socket: one JSON object per line, and one reply to each.
+//!
+//! ```json
+//! {"request":"do","action":"focus","workspace":2}
+//! {"ok":true}
+//! ```
+
+use knead_core::Action;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Requests longer than this are refused.
+pub const MAX_LINE: usize = 64 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "request", rename_all = "snake_case")]
+pub enum Request {
+    /// Workspaces and windows.
+    State,
+    /// Counters for checking that an idle desktop really is idle.
+    Stats,
+    /// Carry out an action, written as it would be in `binds.json`.
+    Do(Action),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Reply {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl Reply {
+    pub fn done(data: Option<Value>) -> Self {
+        Self {
+            ok: true,
+            data,
+            error: None,
+        }
+    }
+
+    pub fn failed(error: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            data: None,
+            error: Some(error.into()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Stats {
+    /// Frames sent to the display.
+    pub frames: u64,
+    /// Times the event loop woke for any reason.
+    pub wakeups: u64,
+    /// Average and worst CPU time for the frames since the last request.
+    pub cpu_ms_average: f64,
+    pub cpu_ms_worst: f64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn socket_actions_match_binds_json() {
+        let r: Request =
+            serde_json::from_str(r#"{"request":"do","action":"focus","workspace":"e-1"}"#).unwrap();
+        assert!(matches!(r, Request::Do(Action::Focus { .. })));
+        assert!(serde_json::from_str::<Request>(r#"{"request":"do","action":"fly"}"#).is_err());
+        assert_eq!(
+            serde_json::from_str::<Request>(r#"{"request":"state"}"#).unwrap(),
+            Request::State
+        );
+    }
+}

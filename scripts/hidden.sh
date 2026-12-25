@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Runs Knead inside a hidden Sway on the real GPU, away from the live desktop,
+# then runs the given script with these set:
+#   OUTER_RUNTIME, OUTER_DISPLAY   the hidden Sway, for screenshots and input
+#   XDG_RUNTIME_DIR, WAYLAND_DISPLAY, KNEAD_SOCKET   Knead itself
+#   KNEAD_PID, KNEAD_LOGFILE
+# Usage: scripts/hidden.sh SCRIPT [ARGS...]
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+knead=${KNEAD_BIN:-$root/target/release/knead}
+# Socket paths have a length limit, so keep this short.
+run=$(mktemp -d /tmp/kn.XXXX)
+mkdir -m700 "$run/o" "$run/k" "$run/home"
+pids=()
+cleanup() {
+    for ((i = ${#pids[@]} - 1; i >= 0; i--)); do
+        kill "${pids[i]}" 2>/dev/null || true
+    done
+    wait 2>/dev/null || true
+    rm -rf "$run"
+}
+trap cleanup EXIT
+
+unset WAYLAND_DISPLAY DISPLAY SWAYSOCK DBUS_SESSION_BUS_ADDRESS
+unset HYPRLAND_INSTANCE_SIGNATURE HYPRLAND_CMD KITTY_LISTEN_ON KITTY_PID KITTY_WINDOW_ID
+
+wait_for() {
+    for _ in $(seq 100); do
+        [ -S "$1" ] && return 0
+        sleep 0.05
+    done
+    echo "timed out waiting for $1" >&2
+    return 1
+}
+
+# Xwayland stays off: it would share /tmp/.X11-unix with the live session.
+cat > "$run/sway" <<'CONF'
+xwayland disable
+output HEADLESS-1 resolution 1920x1200
+default_border none
+for_window [app_id=".*"] fullscreen enable
+CONF
+XDG_RUNTIME_DIR=$run/o WLR_BACKENDS=headless WLR_RENDERER=gles2 \
+    WLR_RENDER_DRM_DEVICE=${GPU:-/dev/dri/renderD128} WLR_LIBINPUT_NO_DEVICES=1 \
+    sway -c "$run/sway" >"$run/sway.log" 2>&1 &
+pids+=($!)
+wait_for "$run/o/wayland-1"
+
+export KNEAD_LOGFILE=${KNEAD_LOGFILE:-$run/knead.log}
+export KNEAD_CONFIG_DIR=${KNEAD_CONFIG_DIR:-$HOME/.config/hypr}
+export HOME=$run/home XDG_CONFIG_HOME=$run/home/.config
+# An absolute display path lets Knead keep its own runtime directory.
+XDG_RUNTIME_DIR=$run/k WAYLAND_DISPLAY=$run/o/wayland-1 "$knead" 2>"$KNEAD_LOGFILE" &
+export KNEAD_PID=$!
+pids+=("$KNEAD_PID")
+wait_for "$run/k/knead-wayland-1.sock" || { cat "$KNEAD_LOGFILE" >&2; exit 1; }
+
+export OUTER_RUNTIME=$run/o OUTER_DISPLAY=wayland-1
+export XDG_RUNTIME_DIR=$run/k WAYLAND_DISPLAY=wayland-1 KNEAD_BIN=$knead
+export KNEAD_SOCKET=$run/k/knead-wayland-1.sock
+"$@"

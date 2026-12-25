@@ -1,0 +1,439 @@
+//! What Knead does when an app asks for something over Wayland.
+
+use smithay::{
+    backend::{
+        allocator::dmabuf::Dmabuf,
+        renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state},
+    },
+    desktop::{
+        PopupGrab, PopupKeyboardGrab, PopupKind, PopupPointerGrab, PopupUngrabStrategy, Window,
+        find_popup_root_surface, get_popup_toplevel_coords,
+    },
+    input::{
+        Seat, SeatHandler, SeatState,
+        dnd::{DnDGrab, DndGrabHandler, GrabType, Source},
+        pointer::{CursorIcon, CursorImageStatus, Focus},
+        tablet::TabletSeatHandler,
+    },
+    reexports::{
+        wayland_protocols::xdg::{
+            decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as Decoration,
+            shell::server::xdg_toplevel,
+        },
+        wayland_server::{
+            Client as WlClient, Resource,
+            protocol::{
+                wl_buffer::WlBuffer, wl_output::WlOutput, wl_seat::WlSeat, wl_surface::WlSurface,
+            },
+        },
+    },
+    utils::{Rectangle, Serial},
+    wayland::{
+        buffer::BufferHandler,
+        compositor::{
+            CompositorClientState, CompositorHandler, CompositorState, get_parent,
+            is_sync_subsurface, with_states,
+        },
+        dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
+        fractional_scale::{FractionalScaleHandler, with_fractional_scale},
+        output::OutputHandler,
+        pointer_constraints::PointerConstraintsHandler,
+        selection::{
+            SelectionHandler,
+            data_device::{
+                DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler, set_data_device_focus,
+            },
+            primary_selection::{
+                PrimarySelectionHandler, PrimarySelectionState, set_primary_focus,
+            },
+        },
+        shell::xdg::{
+            PopupSurface, PositionerState, SurfaceCachedState, ToplevelSurface, XdgShellHandler,
+            XdgShellState, decoration::XdgDecorationHandler,
+        },
+        shm::{ShmHandler, ShmState},
+    },
+};
+
+use knead_core::Action;
+
+use crate::{
+    input::Mouse,
+    state::{Client, Knead, set_tiled},
+};
+
+// Surfaces and buffers
+
+impl CompositorHandler for Knead {
+    fn compositor_state(&mut self) -> &mut CompositorState {
+        &mut self.compositor
+    }
+
+    fn client_compositor_state<'a>(&self, client: &'a WlClient) -> &'a CompositorClientState {
+        &client
+            .get_data::<Client>()
+            .expect("every client is added with this data")
+            .compositor
+    }
+
+    fn commit(&mut self, surface: &WlSurface) {
+        on_commit_buffer_handler::<Self>(surface);
+        if is_sync_subsurface(surface) {
+            return;
+        }
+        let mut root = surface.clone();
+        while let Some(parent) = get_parent(&root) {
+            root = parent;
+        }
+        self.popups.commit(surface);
+        if let Some(PopupKind::Xdg(popup)) = self.popups.find_popup(&root) {
+            if !popup.is_initial_configure_sent() {
+                let _ = popup.send_configure();
+            }
+            self.queue_redraw();
+            return;
+        }
+        if let Some(id) = self.id_of(&root) {
+            let window = self.windows[&id].clone();
+            window.on_commit();
+            if has_content(&root) {
+                if self.world.visible().iter().any(|p| p.id == id) {
+                    self.queue_redraw();
+                }
+            } else if let Some(window) = self.hide_window(id) {
+                self.waiting.push(window);
+            }
+            return;
+        }
+        let waiting = self
+            .waiting
+            .iter()
+            .position(|w| w.toplevel().is_some_and(|t| *t.wl_surface() == root));
+        if let Some(at) = waiting {
+            self.prepare(at, &root);
+        }
+    }
+}
+
+impl Knead {
+    /// A window that is not on screen yet: suggest a size first, then show it
+    /// once it has drawn something.
+    fn prepare(&mut self, at: usize, root: &WlSurface) {
+        let window = self.waiting[at].clone();
+        let Some(toplevel) = window.toplevel() else {
+            return;
+        };
+        let float = wants_to_float(toplevel);
+        if !toplevel.is_initial_configure_sent() {
+            let size = self.content_size(self.world.next_size(), false);
+            toplevel.with_pending_state(|state| {
+                state.size = (!float).then_some(size.into());
+                state.states.set(xdg_toplevel::State::Activated);
+                set_tiled(state, !float);
+            });
+            toplevel.send_configure();
+        } else if has_content(root) {
+            window.on_commit();
+            let window = self.waiting.swap_remove(at);
+            let size = window.geometry().size;
+            let border = 2.0 * self.world.look.border;
+            let float = float.then(|| (f64::from(size.w) + border, f64::from(size.h) + border));
+            self.show_window(window, float);
+        }
+    }
+}
+
+fn has_content(surface: &WlSurface) -> bool {
+    with_renderer_surface_state(surface, |state| state.buffer().is_some()).unwrap_or(false)
+}
+
+/// Dialogs, and windows that cannot change size, are left to float.
+fn wants_to_float(toplevel: &ToplevelSurface) -> bool {
+    toplevel.parent().is_some()
+        || with_states(toplevel.wl_surface(), |states| {
+            let mut cached = states.cached_state.get::<SurfaceCachedState>();
+            let (min, max) = (cached.current().min_size, cached.current().max_size);
+            max.w > 0 && max.h > 0 && min == max
+        })
+}
+
+impl BufferHandler for Knead {
+    fn buffer_destroyed(&mut self, _: &WlBuffer) {}
+}
+
+impl ShmHandler for Knead {
+    fn shm_state(&self) -> &ShmState {
+        &self.shm
+    }
+}
+
+impl DmabufHandler for Knead {
+    fn dmabuf_state(&mut self) -> &mut DmabufState {
+        &mut self.dmabuf
+    }
+
+    fn dmabuf_imported(&mut self, _: &DmabufGlobal, buffer: Dmabuf, notifier: ImportNotifier) {
+        if self.gfx.import_dmabuf(&buffer) {
+            let _ = notifier.successful::<Self>();
+        } else {
+            notifier.failed();
+        }
+    }
+}
+
+// Windows and popups
+
+impl XdgShellHandler for Knead {
+    fn xdg_shell_state(&mut self) -> &mut XdgShellState {
+        &mut self.xdg
+    }
+
+    fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        self.waiting.push(Window::new_wayland_window(surface));
+    }
+
+    fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+        self.waiting.retain(|w| w.toplevel() != Some(&surface));
+        if let Some(id) = self.id_of(surface.wl_surface()) {
+            self.hide_window(id);
+        }
+    }
+
+    fn fullscreen_request(&mut self, surface: ToplevelSurface, _: Option<WlOutput>) {
+        self.set_fullscreen(&surface, true);
+    }
+
+    fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
+        self.set_fullscreen(&surface, false);
+    }
+
+    fn move_request(&mut self, surface: ToplevelSurface, _: WlSeat, serial: Serial) {
+        self.mouse_request(&surface, serial, |_| Mouse::Drag);
+    }
+
+    fn resize_request(
+        &mut self,
+        surface: ToplevelSurface,
+        _: WlSeat,
+        serial: Serial,
+        _: xdg_toplevel::ResizeEdge,
+    ) {
+        self.mouse_request(&surface, serial, Mouse::Resize);
+    }
+
+    fn new_popup(&mut self, surface: PopupSurface, _: PositionerState) {
+        self.keep_on_screen(&surface);
+        let _ = self.popups.track_popup(PopupKind::Xdg(surface));
+    }
+
+    fn popup_destroyed(&mut self, _: PopupSurface) {
+        self.queue_redraw();
+    }
+
+    fn reposition_request(
+        &mut self,
+        surface: PopupSurface,
+        positioner: PositionerState,
+        token: u32,
+    ) {
+        surface.with_pending_state(|state| {
+            state.geometry = positioner.get_geometry();
+            state.positioner = positioner;
+        });
+        self.keep_on_screen(&surface);
+        surface.send_repositioned(token);
+    }
+
+    fn grab(&mut self, surface: PopupSurface, seat: WlSeat, serial: Serial) {
+        let kind = PopupKind::Xdg(surface);
+        let (Some(seat), Ok(root)) = (Seat::from_resource(&seat), find_popup_root_surface(&kind))
+        else {
+            return;
+        };
+        let Ok(mut grab) = self.popups.grab_popup(root, kind, &seat, serial) else {
+            return;
+        };
+        self.start_popup_grab(&seat, &mut grab, serial);
+    }
+}
+
+impl Knead {
+    fn set_fullscreen(&mut self, surface: &ToplevelSurface, on: bool) {
+        let Some(id) = self.id_of(surface.wl_surface()) else {
+            return;
+        };
+        if self.world.is_fullscreen(id) != on && self.world.focused() == Some(id) {
+            let _ = self.act(&Action::Fullscreen);
+        }
+    }
+
+    /// An app asked to be moved or resized. Only believe it if it is replying
+    /// to a button that is still held on it.
+    fn mouse_request(
+        &mut self,
+        surface: &ToplevelSurface,
+        serial: Serial,
+        mouse: impl FnOnce(knead_core::WindowId) -> Mouse,
+    ) {
+        let asked = self.id_of(surface.wl_surface());
+        let (Some(id), Some(pointer)) = (asked, self.seat.get_pointer()) else {
+            return;
+        };
+        let theirs = pointer.has_grab(serial)
+            && pointer
+                .grab_start_data()
+                .and_then(|start| start.focus)
+                .is_some_and(|(s, _)| s.id().same_client_as(&surface.wl_surface().id()));
+        if theirs {
+            self.take_mouse(id, mouse(id));
+        }
+    }
+
+    fn start_popup_grab(&mut self, seat: &Seat<Self>, grab: &mut PopupGrab<Self>, serial: Serial) {
+        let before = grab.previous_serial().unwrap_or(serial);
+        if let Some(keyboard) = seat.get_keyboard() {
+            if keyboard.is_grabbed() && !(keyboard.has_grab(serial) || keyboard.has_grab(before)) {
+                grab.ungrab(PopupUngrabStrategy::All);
+                return;
+            }
+            keyboard.set_focus(self, grab.current_grab(), serial);
+            keyboard.set_grab(self, PopupKeyboardGrab::new(grab), serial);
+        }
+        if let Some(pointer) = seat.get_pointer() {
+            if pointer.is_grabbed() && !(pointer.has_grab(serial) || pointer.has_grab(before)) {
+                grab.ungrab(PopupUngrabStrategy::All);
+                return;
+            }
+            pointer.set_grab(self, PopupPointerGrab::new(grab), serial, Focus::Keep);
+        }
+    }
+
+    fn keep_on_screen(&self, popup: &PopupSurface) {
+        let kind = PopupKind::Xdg(popup.clone());
+        let Some(rect) = find_popup_root_surface(&kind)
+            .ok()
+            .and_then(|root| self.id_of(&root))
+            .and_then(|id| self.world.target(id))
+        else {
+            return;
+        };
+        let Some(mode) = self.output.current_mode() else {
+            return;
+        };
+        let size = mode.size.to_f64().to_logical(self.scale()).to_i32_round();
+        let mut screen = Rectangle::from_size(size);
+        screen.loc -= get_popup_toplevel_coords(&kind);
+        screen.loc -= (rect.x.round() as i32, rect.y.round() as i32).into();
+        popup.with_pending_state(|state| {
+            state.geometry = state.positioner.get_unconstrained_geometry(screen);
+        });
+    }
+}
+
+impl XdgDecorationHandler for Knead {
+    fn new_decoration(&mut self, toplevel: ToplevelSurface) {
+        toplevel.with_pending_state(|state| {
+            state.decoration_mode = Some(Decoration::ServerSide);
+        });
+    }
+
+    fn request_mode(&mut self, toplevel: ToplevelSurface, _: Decoration) {
+        self.unset_mode(toplevel);
+    }
+
+    fn unset_mode(&mut self, toplevel: ToplevelSurface) {
+        toplevel.with_pending_state(|state| {
+            state.decoration_mode = Some(Decoration::ServerSide);
+        });
+        if toplevel.is_initial_configure_sent() {
+            toplevel.send_pending_configure();
+        }
+    }
+
+    fn decoration_destroyed(&mut self, _: ToplevelSurface) {}
+}
+
+impl FractionalScaleHandler for Knead {
+    fn new_fractional_scale(&mut self, surface: WlSurface) {
+        let scale = self.scale();
+        with_states(&surface, |states| {
+            with_fractional_scale(states, |f| f.set_preferred_scale(scale));
+        });
+    }
+}
+
+impl OutputHandler for Knead {}
+
+// Input, clipboard and drag and drop
+
+impl SeatHandler for Knead {
+    type KeyboardFocus = WlSurface;
+    type PointerFocus = WlSurface;
+    type TouchFocus = WlSurface;
+
+    fn seat_state(&mut self) -> &mut SeatState<Self> {
+        &mut self.seats
+    }
+
+    fn cursor_image(&mut self, _: &Seat<Self>, image: CursorImageStatus) {
+        self.gfx.set_cursor(match image {
+            CursorImageStatus::Hidden => None,
+            CursorImageStatus::Named(icon) => Some(icon),
+            // Cursors drawn by the app come with the real display backend.
+            CursorImageStatus::Surface(_) => Some(CursorIcon::Default),
+        });
+    }
+
+    fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
+        let client = focused.and_then(|s| self.display.get_client(s.id()).ok());
+        set_data_device_focus(&self.display, seat, client.clone());
+        set_primary_focus(&self.display, seat, client);
+    }
+}
+
+impl TabletSeatHandler for Knead {
+    type ToolFocus = WlSurface;
+}
+impl PointerConstraintsHandler for Knead {}
+
+impl SelectionHandler for Knead {
+    type SelectionUserData = ();
+}
+
+impl DataDeviceHandler for Knead {
+    fn data_device_state(&mut self) -> &mut DataDeviceState {
+        &mut self.data_device
+    }
+}
+
+impl PrimarySelectionHandler for Knead {
+    fn primary_selection_state(&mut self) -> &mut PrimarySelectionState {
+        &mut self.primary
+    }
+}
+
+impl DndGrabHandler for Knead {}
+
+impl WaylandDndGrabHandler for Knead {
+    fn dnd_requested<S: Source>(
+        &mut self,
+        source: S,
+        _: Option<WlSurface>,
+        seat: Seat<Self>,
+        serial: Serial,
+        kind: GrabType,
+    ) {
+        let start = seat
+            .get_pointer()
+            .and_then(|pointer| Some((pointer.grab_start_data()?, pointer)));
+        match (kind, start) {
+            (GrabType::Pointer, Some((start, pointer))) => {
+                let grab = DnDGrab::new_pointer(&self.display, start, source, seat);
+                pointer.set_grab(self, grab, serial, Focus::Keep);
+            }
+            _ => source.cancel(),
+        }
+    }
+}
+
+smithay::delegate_dispatch2!(Knead);
