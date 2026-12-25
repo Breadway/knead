@@ -17,7 +17,8 @@ cleanup() {
         kill "${pids[i]}" 2>/dev/null || true
     done
     wait 2>/dev/null || true
-    rm -rf "$run"
+    # Apps may still be leaving, and writing as they go.
+    rm -rf "$run" 2>/dev/null || { sleep 1; rm -rf "$run"; }
 }
 trap cleanup EXIT
 
@@ -48,6 +49,11 @@ wait_for "$run/o/wayland-1"
 
 export KNEAD_LOGFILE=${KNEAD_LOGFILE:-$run/knead.log}
 export KNEAD_CONFIG_DIR=${KNEAD_CONFIG_DIR:-$HOME/.config/hypr}
+# Low power turns blur off, so do not depend on how the laptop is set.
+if [ -z "${KNEAD_POWER_PROFILE:-}" ]; then
+    echo balanced > "$run/profile"
+    export KNEAD_POWER_PROFILE=$run/profile
+fi
 export HOME=$run/home XDG_CONFIG_HOME=$run/home/.config
 # An absolute display path lets Knead keep its own runtime directory.
 XDG_RUNTIME_DIR=$run/k WAYLAND_DISPLAY=$run/o/wayland-1 "$knead" 2>"$KNEAD_LOGFILE" &

@@ -1,6 +1,8 @@
 use std::{
     collections::HashMap,
     ffi::OsString,
+    fs::File,
+    os::unix::fs::FileExt,
     path::PathBuf,
     process::{Command, Stdio},
     sync::Arc,
@@ -13,7 +15,7 @@ use knead_core::{
     config::{self, Bind, Look},
 };
 use knead_ipc::Stats;
-use knead_render::{Border, Item, Nested};
+use knead_render::{Blur, Border, Effects, Item, Nested, Shadow};
 use smithay::{
     backend::winit::WinitEvent,
     desktop::{PopupManager, Window, WindowSurfaceType},
@@ -56,6 +58,9 @@ use crate::{input::Held, ipc::IpcServer};
 /// new to draw, and so no refresh to pace them.
 const FRAME: Duration = Duration::from_micros(16_667);
 
+/// The same soft black that BOS uses today, premultiplied.
+const SHADOW: [f32; 4] = [0.095, 0.095, 0.095, 0.93];
+
 pub struct Knead {
     pub display: DisplayHandle,
     pub handle: LoopHandle<'static, Knead>,
@@ -83,6 +88,7 @@ pub struct Knead {
     pub pointer_at: Point<f64, Logical>,
     pub stats: Stats,
     timed_frames: u32,
+    battery_saver: bool,
 
     pub compositor: CompositorState,
     pub xdg: XdgShellState,
@@ -200,6 +206,7 @@ impl Knead {
             pointer_at: (0.0, 0.0).into(),
             stats: Stats::default(),
             timed_frames: 0,
+            battery_saver: false,
             compositor: CompositorState::new::<Self>(&dh),
             xdg: XdgShellState::new::<Self>(&dh),
             shm,
@@ -221,6 +228,8 @@ impl Knead {
             socket,
             ipc,
         };
+        state.watch_battery_saver();
+        state.apply_effects();
         state.resized();
         info!(
             wayland = %state.socket.display(),
@@ -228,6 +237,49 @@ impl Knead {
             "ready"
         );
         Ok(state)
+    }
+
+    fn apply_effects(&mut self) {
+        let look = &self.world.look;
+        self.gfx.set_effects(Effects {
+            rounding: look.rounding,
+            shadow: look.shadow.map(|s| Shadow {
+                range: s.range,
+                power: s.power,
+                colour: SHADOW,
+            }),
+            blur: look.blur.filter(|_| !self.battery_saver).map(|b| Blur {
+                size: b.size,
+                passes: b.passes,
+            }),
+        });
+        self.queue_redraw();
+    }
+
+    /// Blur goes off while the laptop is in its low power profile. The kernel
+    /// says when that changes, so nothing has to keep checking.
+    fn watch_battery_saver(&mut self) {
+        let path = std::env::var_os("KNEAD_POWER_PROFILE").map_or_else(
+            || PathBuf::from("/sys/firmware/acpi/platform_profile"),
+            PathBuf::from,
+        );
+        let Ok(file) = File::open(&path) else {
+            return;
+        };
+        self.battery_saver = is_low_power(&file);
+        // Edge, because a file like this always counts as readable.
+        let source = Generic::new(file, Interest::READ, Trigger::Edge);
+        let watching = self.handle.insert_source(source, |_, file, state| {
+            let saver = is_low_power(file);
+            if state.battery_saver != saver {
+                state.battery_saver = saver;
+                state.apply_effects();
+            }
+            Ok(PostAction::Continue)
+        });
+        if let Err(error) = watching {
+            tracing::debug!("{} will not be watched: {error}", path.display());
+        }
     }
 
     pub fn after_events(&mut self) {
@@ -505,6 +557,7 @@ impl Knead {
                     stretch: placed.moving,
                     alpha: placed.alpha,
                     border,
+                    lifted: placed.lifted,
                 })
             })
             .collect()
@@ -558,12 +611,24 @@ impl Knead {
 
     /// Current counters. Frame times start again from here.
     pub fn take_stats(&mut self) -> Stats {
-        let stats = self.stats.clone();
+        let mut stats = self.stats.clone();
+        stats.blurs = self.gfx.blurs();
+        if let Some((average, worst)) = self.gfx.take_gpu_times() {
+            stats.gpu_ms_average = Some(average);
+            stats.gpu_ms_worst = Some(worst);
+        }
         self.stats.cpu_ms_average = 0.0;
         self.stats.cpu_ms_worst = 0.0;
         self.timed_frames = 0;
         stats
     }
+}
+
+/// Reads from the start each time, which also re-arms the kernel's notice.
+fn is_low_power(file: &File) -> bool {
+    let mut text = [0; 32];
+    file.read_at(&mut text, 0)
+        .is_ok_and(|n| text[..n].trim_ascii() == b"low-power")
 }
 
 fn set(

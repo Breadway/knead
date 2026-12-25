@@ -54,11 +54,19 @@ impl Reply {
 pub struct Stats {
     /// Frames sent to the display.
     pub frames: u64,
+    /// Times a blur was made instead of reused.
+    #[serde(default)]
+    pub blurs: u64,
     /// Times the event loop woke for any reason.
     pub wakeups: u64,
     /// Average and worst CPU time for the frames since the last request.
     pub cpu_ms_average: f64,
     pub cpu_ms_worst: f64,
+    /// The same for the GPU, or nothing if it cannot be measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_ms_average: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_ms_worst: Option<f64>,
 }
 
 #[cfg(test)]

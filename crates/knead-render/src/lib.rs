@@ -3,8 +3,12 @@
 //! The rest of Knead describes what should be on screen with [`Item`]s and
 //! never says how to draw it, so OpenGL can be replaced by Vulkan here alone.
 
+mod blur;
 mod nested;
 mod scene;
+mod shaders;
+mod timer;
 
+pub use blur::Blur;
 pub use nested::Nested;
-pub use scene::{Border, Item};
+pub use scene::{Border, Effects, Item, Shadow};

@@ -168,9 +168,30 @@ def shot(name):
         subprocess.run(["grim", f"{SHOTS}/{name}.png"], env=OUTER, check=True)
 
 
+def pixels(x, y, w, h):
+    """Rows of (r, g, b) from the hidden screen."""
+    command = ["grim", "-t", "ppm", "-g", f"{x},{y} {w}x{h}", "-"]
+    data = subprocess.check_output(command, env=OUTER)
+    data = data[len(data) - w * h * 3 :]
+    return [[tuple(data[i : i + 3]) for i in range(r * w * 3, (r + 1) * w * 3, 3)] for r in range(h)]
+
+
+def sharpness(rows):
+    """Average step between neighbouring pixels."""
+    steps = [abs(a[1] - b[1]) for row in rows for a, b in zip(row, row[1:])]
+    return sum(steps) / len(steps)
+
+
 def cpu_ticks():
     fields = open(f"/proc/{PID}/stat").read().rsplit(")", 1)[1].split()
     return int(fields[11]) + int(fields[12])
+
+
+def low_power():
+    try:
+        return open("/sys/firmware/acpi/platform_profile").read().strip() == "low-power"
+    except OSError:
+        return False
 
 
 def memory():
@@ -182,13 +203,65 @@ def memory():
 apps = []
 
 
-def terminal(text):
+def terminal(text, *options, script=None):
     before = len(windows())
     # A blinking cursor would keep drawing, and hide a compositor that does.
-    command = ["kitty", "-o", "cursor_blink_interval=0", "sh", "-c", f"echo {text}; cat"]
+    command = ["kitty", "-o", "cursor_blink_interval=0", *options]
+    command += ["sh", "-c", script or f"echo {text}; cat"]
     apps.append(subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
     until(f"{text} opens", lambda: len(windows()) == before + 1)
     time.sleep(0.6)
+
+
+def effects(pointer):
+    do("focus", workspace=9)
+    time.sleep(0.8)
+    # Wide lines of text, with bare background in the bottom rows.
+    lines = "for i in $(seq 40); do printf 'Hx%.0s' $(seq 95); echo; done; cat"
+    terminal("solid", "-o", "background=#205060", script=lines)
+    bare = {p for row in pixels(20, 900, 1880, 280) for p in row}
+    check("window colours are exact", bare == {(0x20, 0x50, 0x60)}, list(bare)[:3])
+    # Rows from top to bottom, since a shader can fail in only part of the screen.
+    left = [row[0] for row in pixels(12, 30, 1, 1140)]
+    check("nothing is missing from top to bottom", set(left) == {(0x20, 0x50, 0x60)})
+    check("corners are cut", pixels(10, 10, 1, 1)[0][0] != (0x20, 0x50, 0x60))
+
+    terminal("glass", "-o", "background_opacity=0.6", "-o", "background=#101418")
+    do("float")
+    time.sleep(1)
+    shot("blur")
+    outside, inside = sharpness(pixels(60, 300, 280, 400)), sharpness(pixels(450, 300, 280, 400))
+    # The tint alone would leave about 0.4 of it.
+    check("blur softens what is behind", inside < outside * 0.15, f"{outside:.1f} to {inside:.1f}")
+
+    before = ask({"request": "stats"})["data"]
+    for _ in range(10):
+        pointer.tap("a")
+    time.sleep(0.3)
+    after = ask({"request": "stats"})["data"]
+    check("typing draws", after["frames"] > before["frames"], after["frames"] - before["frames"])
+    check("typing reuses the blur", after["blurs"] == before["blurs"], after["blurs"] - before["blurs"])
+
+    for i in range(16):
+        do("resize_dir", x=60 if i % 2 else -60, y=30 if i % 2 else -30)
+        time.sleep(0.15)
+    stats = ask({"request": "stats"})["data"]
+    check("moving things renew the blur", stats["blurs"] > after["blurs"], stats["blurs"] - after["blurs"])
+    if stats.get("gpu_ms_average"):
+        times = f"{stats['gpu_ms_average']:.2f} average, {stats['gpu_ms_worst']:.2f} worst"
+        check("GPU per frame with blur under 4 ms", stats["gpu_ms_average"] < 4, times)
+    times = f"{stats['cpu_ms_average']:.2f} average, {stats['cpu_ms_worst']:.2f} worst"
+    if low_power():
+        # Knead turns blur off here. The test forces it on with a slowed CPU.
+        print(f"      CPU per frame with blur, not judged in low power: {times}")
+    else:
+        check("CPU per frame with blur under 1 ms", stats["cpu_ms_average"] < 1, times)
+    time.sleep(0.8)
+    first = ask({"request": "stats"})["data"]["frames"]
+    time.sleep(2)
+    check("no frames while idle with blur", ask({"request": "stats"})["data"]["frames"] == first)
+    do("focus", workspace=1)
+    time.sleep(0.8)
 
 
 def main():
@@ -262,8 +335,10 @@ def main():
     for bad in ("nonsense", '{"request":"do","action":"focus"}', '{"request":"do","action":"exec","command":"loginctl lock-session"}'):
         check("bad request refused", not ask(bad)["ok"])
 
+    effects(pointer)
+
     os.kill(apps[0].pid, signal.SIGKILL)
-    until("a killed app leaves", lambda: len(windows()) == 2)
+    until("a killed app leaves", lambda: 1 not in windows())
     count = len(windows())
     pointer.tap("q", ALT)
     time.sleep(1)

@@ -128,6 +128,8 @@ pub struct Placed {
     pub focused: bool,
     pub fullscreen: bool,
     pub moving: bool,
+    /// Floating or being dragged, so above the tiled windows.
+    pub lifted: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -458,7 +460,14 @@ impl World {
             order.extend(self.drag.map(|d| d.id).filter(|id| w.history.contains(id)));
             order.extend(w.fullscreen);
             order.extend(w.floating.iter().rev());
-            order.extend(w.history.iter().rev());
+            // Tiles keep a fixed order, because reordering them means drawing
+            // them all again. The focused one goes on top only while it moves.
+            let mut tiles = w.history.clone();
+            tiles.sort_by_key(|id| {
+                let on_top = w.focused() == Some(*id) && self.windows[id].motion.moving();
+                std::cmp::Reverse((on_top, *id))
+            });
+            order.extend(tiles);
             let mut seen = Vec::with_capacity(order.len());
             for id in order {
                 if seen.contains(&id) {
@@ -476,6 +485,7 @@ impl World {
                         focused: focused == Some(id),
                         fullscreen: w.fullscreen == Some(id),
                         moving: win.motion.moving(),
+                        lifted: win.float.is_some() || self.drag.is_some_and(|d| d.id == id),
                     });
                 }
             }
@@ -938,6 +948,18 @@ mod tests {
         w.apply(&Action::Float).unwrap();
         assert!(!w.is_floating(B));
         assert!(w.target(A).unwrap().w < 1000.0);
+    }
+
+    #[test]
+    fn focus_does_not_reorder_tiles() {
+        let mut w = world(&[A, B, C]);
+        let order = |w: &World| w.visible().iter().map(|p| p.id).collect::<Vec<_>>();
+        let before = order(&w);
+        w.focus(A);
+        assert_eq!(order(&w), before);
+        w.apply(&Action::Float).unwrap();
+        settle(&mut w);
+        assert_eq!(order(&w)[0], A, "but floating windows are in front");
     }
 
     #[test]
