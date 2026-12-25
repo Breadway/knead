@@ -15,6 +15,10 @@ pull request on GitHub, and delete the branch once merged.
 
 Issues are tracked on breadboard under the key `KNEAD`.
 
+Every PR description needs a closing line with the GitHub issue number, such as
+`Closes #3 (KNEAD-3)`. Breadboard uses it to show the PR and issue as one; a
+plain mention or a comment with the URL does not link them.
+
 ## Safety
 
 - Test Knead nested in a window or in a private headless session. Never take

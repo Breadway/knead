@@ -128,7 +128,23 @@ pub struct Look {
     pub border: f64,
     pub active_border: [f32; 4],
     pub inactive_border: [f32; 4],
+    pub rounding: f64,
+    pub shadow: Option<Shadow>,
+    pub blur: Option<Blur>,
     pub spring: SpringConfig,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shadow {
+    pub range: f64,
+    /// How quickly it fades. Higher is tighter.
+    pub power: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Blur {
+    pub size: f64,
+    pub passes: usize,
 }
 
 impl Default for Look {
@@ -139,6 +155,15 @@ impl Default for Look {
             border: 2.0,
             active_border: [0.43, 0.88, 0.78, 1.0],
             inactive_border: [0.15, 0.2, 0.22, 1.0],
+            rounding: 8.0,
+            shadow: Some(Shadow {
+                range: 12.0,
+                power: 3.0,
+            }),
+            blur: Some(Blur {
+                size: 6.0,
+                passes: 2,
+            }),
             spring: SpringConfig::default(),
         }
     }
@@ -153,12 +178,30 @@ pub fn parse_look(text: &str) -> anyhow::Result<Look> {
             .and_then(Value::as_f64)
             .map(|n| n.clamp(0.0, max))
     };
+    let on = |key: &str| root.get(key).and_then(Value::as_bool).unwrap_or(true);
     let colour = |key: &str| root.get(key).and_then(Value::as_str).and_then(parse_rgba);
     look.gap_in = number("gaps_in", 200.0).unwrap_or(look.gap_in);
     look.gap_out = number("gaps_out", 200.0).unwrap_or(look.gap_out);
     look.border = number("border_size", 50.0).unwrap_or(look.border).round();
     look.active_border = colour("active_border").unwrap_or(look.active_border);
     look.inactive_border = colour("inactive_border").unwrap_or(look.inactive_border);
+    look.rounding = number("rounding", 100.0).unwrap_or(look.rounding);
+    look.shadow = look
+        .shadow
+        .filter(|_| on("shadow_enabled"))
+        .map(|s| Shadow {
+            range: number("shadow_range", 100.0).unwrap_or(s.range),
+            power: number("shadow_render_power", 4.0)
+                .unwrap_or(s.power)
+                .max(1.0),
+        });
+    look.blur = look.blur.filter(|_| on("blur_enabled")).map(|b| Blur {
+        size: number("blur_size", 20.0).unwrap_or(b.size),
+        passes: number("blur_passes", 5.0).map_or(b.passes, |n| n as usize),
+    });
+    // Zero means none.
+    look.shadow = look.shadow.filter(|s| s.range > 0.0);
+    look.blur = look.blur.filter(|b| b.size > 0.0 && b.passes > 0);
     Ok(look)
 }
 
@@ -230,5 +273,24 @@ mod tests {
         assert_eq!(look.active_border[3], 1.0);
         assert!((look.active_border[0] - 0x88 as f32 / 255.0).abs() < 1e-6);
         assert_eq!(look.inactive_border, Look::default().inactive_border);
+        assert_eq!(look.blur, Look::default().blur);
+    }
+
+    #[test]
+    fn effects_can_be_changed_and_turned_off() {
+        let look = parse_look(
+            r#"{"rounding":0,"shadow_range":8,"shadow_render_power":9,"blur_enabled":false}"#,
+        )
+        .unwrap();
+        assert_eq!(look.rounding, 0.0);
+        assert_eq!(
+            look.shadow,
+            Some(Shadow {
+                range: 8.0,
+                power: 4.0
+            })
+        );
+        assert_eq!(look.blur, None);
+        assert_eq!(parse_look(r#"{"blur_passes":0}"#).unwrap().blur, None);
     }
 }

@@ -68,12 +68,15 @@ but the rest needs plugins tied to its internals.
 |---|---|---|
 | Frames drawn while idle | 0 | 0 in 5 s |
 | Timer wakeups while idle | 0 | 0 in 5 s |
-| CPU per frame | under 1 ms | 0.67 ms average, 2.19 ms worst |
-| GPU per frame, with blur | under 4 ms | no blur yet |
-| Memory (PSS) | under 150 MB | 30 MB |
+| CPU per frame | under 1 ms | 0.90 ms without blur, 1.05 to 1.14 ms with it |
+| GPU per frame, with blur | under 4 ms | 0.6 to 0.8 ms |
+| Memory (PSS) | under 150 MB | 34 MB |
 
 Measured on 2026-12-26 on a Radeon 860M at 1920x1200, nested in a hidden Sway
-with three terminals, by `scripts/smoke.py`. Knead does much less than a full
+with a few terminals. Frame times are averages while resizing a translucent
+window, with the laptop in low power and its CPU held to 2 GHz. Knead turns blur
+off in low power, so the test forces it on; the figure with blur has not been
+measured at normal speed yet. Knead does much less than a full
 desktop so far, so expect these to rise.
 
 For reference, Hyprland on the same laptop used 72 MiB PSS, 9.4% of one core and
