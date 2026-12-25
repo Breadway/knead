@@ -30,6 +30,10 @@ use crate::{
     system::{self, Topic},
 };
 
+mod shot;
+
+pub use shot::Line;
+
 const BAR: &str = "bread-shell";
 const PANEL: &str = "bread-shell-panel";
 const HINTS: &str = "bread-shell-hints";
@@ -122,6 +126,8 @@ pub struct Shell {
     note_kind: String,
     scenes: Vec<Scene>,
     scene_trouble: String,
+    shots: shot::Shots,
+    look: Value,
 }
 
 fn list<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
@@ -206,6 +212,26 @@ fn copy(kind: Option<&str>, bytes: &[u8]) {
     }
 }
 
+/// Pass on what is done in a window.
+fn wire(act: &Act, to: &Sender) {
+    let sender = to.clone();
+    act.on_run(move |what| {
+        let _ = sender.send(Message::Run(what.into()));
+    });
+    let sender = to.clone();
+    act.on_edit(move |what, text| {
+        let _ = sender.send(Message::Edit(what.into(), text.into()));
+    });
+    let sender = to.clone();
+    act.on_slide(move |what, value| {
+        let _ = sender.send(Message::Slide(what.into(), value));
+    });
+    let sender = to.clone();
+    act.on_at(move |what, x, y| {
+        let _ = sender.send(Message::At(what.into(), x, y));
+    });
+}
+
 impl Shell {
     pub fn start(host: &mut HostOf, to: Sender) -> Result<Self> {
         let (bar, bar_window) = crate::host::component(Bar::new)?;
@@ -226,18 +252,7 @@ impl Shell {
             panel.global::<Act>(),
             toast.global::<Act>(),
         ] {
-            let sender = to.clone();
-            act.on_run(move |what| {
-                let _ = sender.send(Message::Run(what.into()));
-            });
-            let sender = to.clone();
-            act.on_edit(move |what, text| {
-                let _ = sender.send(Message::Edit(what.into(), text.into()));
-            });
-            let sender = to.clone();
-            act.on_slide(move |what, value| {
-                let _ = sender.send(Message::Slide(what.into(), value));
-            });
+            wire(&act, &to);
         }
         let bus = notices::serve(to.clone())
             .map_err(|error| tracing::info!("not showing notifications: {error}"))
@@ -253,6 +268,8 @@ impl Shell {
             hints_window,
             scenes: scenes::load(),
             scene_trouble: String::new(),
+            shots: shot::Shots::default(),
+            look: Value::Null,
             view: String::new(),
             anchor: 0.0,
             panel_at: (0, 0),
@@ -310,14 +327,22 @@ impl Shell {
         Ok(shell)
     }
 
-    fn settings(&self, all: &Value) {
-        let get = |name: &str| all[name].as_str().and_then(colour);
+    fn settings(&mut self, all: &Value) {
+        self.look = all.clone();
         for theme in [
             self.bar.global::<Theme>(),
             self.panel.global::<Theme>(),
             self.toast.global::<Theme>(),
             self.hints.global::<Theme>(),
         ] {
+            Self::paint(&theme, all);
+        }
+        self.paint_shots();
+    }
+
+    fn paint(theme: &Theme, all: &Value) {
+        let get = |name: &str| all[name].as_str().and_then(colour);
+        {
             if let Some(c) = get("panel_colour") {
                 theme.set_bg(c);
             }
@@ -1266,8 +1291,13 @@ impl Shell {
         });
         if let Some(key) = key {
             if id >= OURS {
-                if key == "minute" {
-                    self.start_timer(host, 60);
+                match key.split_once(':') {
+                    Some((what, path)) => {
+                        self.forget(host, id, 2);
+                        return self.with_shot(host, what, Path::new(path));
+                    }
+                    None if key == "minute" => self.start_timer(host, 60),
+                    None => {}
                 }
             } else if let Some(bus) = &self.bus {
                 notices::acted(bus, id, &key);
@@ -1508,6 +1538,8 @@ impl Shell {
                 self.read(Topic::Media);
             }
             "power" => self.power(host, rest),
+            "shot" => self.shoot(host, rest),
+            verb if verb.starts_with("shot-") => self.shot_act(host, verb, rest),
             "dnd" => {
                 self.quiet = !self.quiet;
                 self.count();
@@ -1578,6 +1610,8 @@ impl Shell {
                 self.selected = 0;
             }
             "pad" => self.note = text,
+            "shot-key" => return self.shot_key(host, false, &text),
+            "shot-ctrl" => return self.shot_key(host, true, &text),
             "scene-save" => self.save_scene(&text),
             "wifi-password" => {
                 let name = std::mem::take(&mut self.asking);
@@ -1634,6 +1668,9 @@ impl Shell {
             "settings" => self.settings(&event.data),
             "panel" => {
                 let view = event.data["open"].as_str().unwrap_or("").to_owned();
+                if let Some(what) = view.strip_prefix("shot:") {
+                    return self.shoot(host, what);
+                }
                 match event.data["type"].as_str() {
                     // Typed in the overview, perhaps several letters at once.
                     Some(text) => {
@@ -1716,6 +1753,15 @@ impl App for Shell {
             Message::Gone => host.close(BAR),
             Message::Run(what) => self.act(host, &what),
             Message::Edit(what, text) => self.edit(host, &what, text),
+            Message::At(what, x, y) => self.shot_at(host, &what, x, y),
+            Message::Frame(what, frame) => self.frame(host, &what, frame),
+            Message::Shot {
+                title,
+                size,
+                kept,
+                copy_only,
+            } => self.stored(host, title, size, kept, copy_only),
+            Message::Lines(path, lines) => self.found_text(&path, lines),
             Message::Slide(what, value) => self.slide(host, &what, value),
             Message::Bar(what, x) => {
                 let view = if what.starts_with("live") {
@@ -1817,6 +1863,9 @@ impl App for Shell {
     }
 
     fn escape(&mut self, host: &mut Host<Self>) {
+        if self.leave_shot(host) {
+            return;
+        }
         self.close(host);
     }
 }

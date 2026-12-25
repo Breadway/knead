@@ -15,6 +15,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 knead-core.workspace = true
 knead-ipc.workspace = true
+libc = "0.2"
 rusqlite = { version = "0.31", features = ["bundled"] }
 serde.workspace = true
 serde_json.workspace = true

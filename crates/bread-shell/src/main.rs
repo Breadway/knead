@@ -22,6 +22,19 @@ pub enum Message {
     Run(String),
     Edit(String, String),
     Slide(String, f32),
+    /// The mouse did something, and where.
+    At(String, f32, f32),
+    /// What to capture, and the screen as it was.
+    Frame(String, Result<image::RgbImage, String>),
+    /// A capture was saved, or not.
+    Shot {
+        title: String,
+        size: (u32, u32),
+        kept: Result<std::path::PathBuf, String>,
+        copy_only: bool,
+    },
+    /// The text found in a capture.
+    Lines(std::path::PathBuf, Result<Vec<shell::Line>, String>),
     /// The bar was clicked, with the middle of what was clicked.
     Bar(String, f32),
     Changed(system::Topic),
@@ -61,7 +74,18 @@ impl Sender {
     }
 }
 
+/// By default the allocator holds on to big blocks once it has seen a few, so
+/// one screenshot would cost tens of megabytes for good.
+fn give_memory_back() {
+    // SAFETY: called before there are any other threads.
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 256 * 1024);
+        libc::mallopt(libc::M_ARENA_MAX, 2);
+    }
+}
+
 fn main() -> Result<()> {
+    give_memory_back();
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("BREAD_SHELL_LOG")

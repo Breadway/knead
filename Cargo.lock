@@ -410,6 +410,7 @@ dependencies = [
  "image",
  "knead-core",
  "knead-ipc",
+ "libc",
  "rusqlite",
  "serde",
  "serde_json",

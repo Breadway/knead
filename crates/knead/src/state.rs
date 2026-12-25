@@ -849,6 +849,16 @@ pub fn set_tiled(state: &mut smithay::wayland::shell::xdg::ToplevelState, on: bo
 
 /// The part of the panel that takes the place of an app.
 fn in_panel(command: &str) -> Option<&'static str> {
+    let mut words = command.split_whitespace();
+    if words.next() == Some("breadshot") {
+        return match words.next()? {
+            "region" if words.any(|w| w == "-c" || w == "--clipboard-only") => Some("shot:copy"),
+            "region" | "window" => Some("shot:region"),
+            "active-window" => Some("shot:window"),
+            "output" | "active-output" => Some("shot:screen"),
+            _ => None,
+        };
+    }
     match command.trim().trim_start_matches("bash -c ") {
         "breadbox" => Some("find"),
         "breadclip" => Some("clip"),

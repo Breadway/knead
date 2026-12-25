@@ -13,6 +13,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(__file__))
 import smoke
+from PIL import Image
 from smoke import ALT, ask, check, do, pixels, shot, terminal, until, windows
 
 HOME = os.environ["HOME"]
@@ -53,8 +54,8 @@ def panel_height():
 
 
 def pasted():
-    out = subprocess.run(["wl-paste", "-n"], capture_output=True, text=True, timeout=5)
-    return out.stdout
+    out = subprocess.run(["wl-paste", "-n"], capture_output=True, timeout=5)
+    return out.stdout.decode(errors="replace")[:200]
 
 
 def notify(*args):
@@ -109,6 +110,84 @@ def scenes(keys):
     if ask({"request": "state"})["data"].get("overview"):
         do("overview")
     time.sleep(0.6)
+
+
+def screenshots(keys):
+    folder = HOME + "/Pictures/Screenshots"
+    taken = lambda: sorted(os.listdir(folder)) if os.path.isdir(folder) else []
+    teal, ink = (0x20, 0x50, 0x60), (0xFF, 0x5D, 0x5D)
+    window = windows()[1]["rect"]
+
+    keys.tap("s", ALT, smoke.SHIFT)
+    time.sleep(0.9)
+    keys.move(400, 700)
+    time.sleep(0.3)
+    shot("pick")
+    check("the rest of the screen is dimmed", pixels(1500, 800, 1, 1)[0][0] != (0x60, 0x20, 0x50))
+    check("the window under the mouse is not", pixels(400, 800, 1, 1)[0][0] == teal)
+    keys.click(400, 700)
+    until("a click saves the window", lambda: len(taken()) == 1, 4)
+    time.sleep(0.8)
+    shot("shot-saved")
+    size = Image.open(f"{folder}/{taken()[0]}").size
+    check("at its real size", size == (round(window["w"]), round(window["h"])), size)
+    types = subprocess.run(["wl-paste", "-l"], capture_output=True, text=True, timeout=5).stdout
+    check("and copies it", "image/png" in types, types.split())
+
+    do("panel", open="shot:annotate")
+    time.sleep(0.9)
+    keys.move(600, 500)
+    keys.button(smoke.LEFT, 1)
+    keys.glide((600, 500), (900, 700))
+    keys.button(smoke.LEFT, 0)
+    time.sleep(0.3)
+    shot("annotate")
+    keys.tap("\n")
+    until("Enter saves the drawing", lambda: len(taken()) == 2, 4)
+    drawn = Image.open(f"{folder}/{taken()[1]}").convert("RGB")
+    check("which has the arrow on it", drawn.size == size and ink in {c for _, c in drawn.getcolors(1 << 24)}, drawn.size)
+
+    keys.tap("s", ALT, smoke.SHIFT)
+    time.sleep(0.9)
+    keys.move(15, 57)
+    keys.button(smoke.LEFT, 1)
+    keys.glide((15, 57), (315, 157))
+    keys.button(smoke.LEFT, 0)
+    until("dragging saves a region", lambda: len(taken()) == 3, 4)
+    check("of that size", Image.open(f"{folder}/{taken()[2]}").size == (300, 100))
+    time.sleep(0.5)
+    do("panel", open="shot:text")
+    time.sleep(2.5)
+    shot("read")
+    keys.tap("\n")
+    time.sleep(0.6)
+    check("its text can be copied", "under" in pasted(), pasted())
+
+    do("panel", open="shot:pin")
+    time.sleep(0.7)
+    shot("pinned")
+    # In the corner, over the purple window.
+    check("a pin shows", pixels(1650, 1100, 1, 1)[0][0] == teal, pixels(1650, 1100, 1, 1)[0][0])
+    check("without taking the keyboard", smoke.focused() is not None)
+    keys.move(1650, 1100)
+    keys.button(smoke.LEFT, 1)
+    keys.glide((1650, 1100), (1350, 800))
+    keys.button(smoke.LEFT, 0)
+    time.sleep(0.4)
+    check("it can be moved", pixels(1350, 800, 1, 1)[0][0] == teal and pixels(1650, 1110, 1, 1)[0][0] != teal)
+    keys.tap("2", ALT)
+    time.sleep(0.9)
+    check("and stays on other workspaces", pixels(1350, 800, 1, 1)[0][0] == teal)
+    keys.tap("1", ALT)
+    time.sleep(0.8)
+
+    keys.tap("s", ALT, smoke.SHIFT)
+    time.sleep(0.9)
+    keys.tap("esc")
+    time.sleep(0.5)
+    check("Escape takes nothing", len(taken()) == 3)
+    keys.click(300, 600)
+    time.sleep(0.3)
 
 
 def main():
@@ -209,6 +288,7 @@ def main():
     time.sleep(0.7)
 
     scenes(keys)
+    screenshots(keys)
 
     pid = subprocess.check_output(["pgrep", "-n", "bread-shell"], text=True).strip()
     pss = next(line for line in open(f"/proc/{pid}/smaps_rollup") if line.startswith("Pss:"))
