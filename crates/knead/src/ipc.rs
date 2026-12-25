@@ -1,0 +1,149 @@
+//! The control socket. It lives in the user's private runtime directory and
+//! only its owner can open it.
+
+use std::{
+    ffi::OsStr,
+    fs::Permissions,
+    io::{ErrorKind, Read, Write},
+    os::unix::{fs::PermissionsExt, net::UnixListener, net::UnixStream},
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, Result, anyhow};
+use knead_ipc::{MAX_LINE, Reply, Request};
+use serde_json::{Value, json};
+use smithay::{
+    reexports::calloop::{Interest, LoopHandle, Mode, PostAction, generic::Generic},
+    wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
+};
+use tracing::warn;
+
+use crate::state::Knead;
+
+pub struct IpcServer {
+    path: PathBuf,
+}
+
+impl Drop for IpcServer {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+impl IpcServer {
+    /// `name` is our Wayland socket. Its lock means no other Knead is using
+    /// this name, so a file left behind by a crash is safe to replace.
+    pub fn start(handle: &LoopHandle<'static, Knead>, name: &OsStr) -> Result<Self> {
+        let dir = std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is not set")?;
+        let path = Path::new(&dir).join(format!("knead-{}.sock", name.display()));
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path)
+            .with_context(|| format!("could not create {}", path.display()))?;
+        std::fs::set_permissions(&path, Permissions::from_mode(0o600))?;
+        listener.set_nonblocking(true)?;
+        handle
+            .insert_source(
+                Generic::new(listener, Interest::READ, Mode::Level),
+                |_, listener, state| {
+                    loop {
+                        match listener.accept() {
+                            Ok((stream, _)) => connect(&state.handle, stream),
+                            Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                            Err(e) => {
+                                warn!("control socket: {e}");
+                                break;
+                            }
+                        }
+                    }
+                    Ok(PostAction::Continue)
+                },
+            )
+            .map_err(|e| anyhow!("{e}"))?;
+        Ok(Self { path })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+fn connect(handle: &LoopHandle<'static, Knead>, stream: UnixStream) {
+    if stream.set_nonblocking(true).is_err() {
+        return;
+    }
+    let mut pending = Vec::new();
+    let added = handle.insert_source(
+        Generic::new(stream, Interest::READ, Mode::Level),
+        move |_, stream, state| Ok(serve(&mut &**stream, &mut pending, state)),
+    );
+    if let Err(error) = added {
+        warn!("control socket: {error}");
+    }
+}
+
+fn serve(stream: &mut &UnixStream, pending: &mut Vec<u8>, state: &mut Knead) -> PostAction {
+    let mut chunk = [0; 4096];
+    match stream.read(&mut chunk) {
+        Ok(0) => return PostAction::Remove,
+        Ok(n) => pending.extend_from_slice(&chunk[..n]),
+        Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
+            return PostAction::Continue;
+        }
+        Err(_) => return PostAction::Remove,
+    }
+    while let Some(end) = pending.iter().position(|b| *b == b'\n') {
+        let line: Vec<u8> = pending.drain(..=end).collect();
+        let reply = match serde_json::from_slice::<Request>(&line) {
+            Ok(request) => state.answer(request),
+            Err(error) => Reply::failed(format!("not understood: {error}")),
+        };
+        if send(stream, &reply).is_err() {
+            return PostAction::Remove;
+        }
+    }
+    if pending.len() > MAX_LINE {
+        let _ = send(stream, &Reply::failed("request too long"));
+        return PostAction::Remove;
+    }
+    PostAction::Continue
+}
+
+/// A client too slow to read its replies is dropped, never waited for.
+fn send(stream: &mut &UnixStream, reply: &Reply) -> std::io::Result<()> {
+    let mut line = serde_json::to_vec(reply)?;
+    line.push(b'\n');
+    stream.write_all(&line)
+}
+
+impl Knead {
+    fn answer(&mut self, request: Request) -> Reply {
+        match request {
+            Request::State => Reply::done(Some(self.describe())),
+            Request::Stats => Reply::done(serde_json::to_value(self.take_stats()).ok()),
+            Request::Do(action) => match self.act(&action) {
+                Ok(()) => Reply::done(None),
+                Err(why) => Reply::failed(why),
+            },
+        }
+    }
+
+    fn describe(&self) -> Value {
+        let titles: serde_json::Map<String, Value> = self
+            .windows
+            .iter()
+            .filter_map(|(id, window)| {
+                let surface = window.toplevel()?.wl_surface().clone();
+                let (app, title) = with_states(&surface, |states| {
+                    let data = states
+                        .data_map
+                        .get::<XdgToplevelSurfaceData>()?
+                        .lock()
+                        .ok()?;
+                    Some((data.app_id.clone(), data.title.clone()))
+                })?;
+                Some((id.0.to_string(), json!({ "app": app, "title": title })))
+            })
+            .collect();
+        json!({ "workspaces": self.world.state(), "windows": titles })
+    }
+}

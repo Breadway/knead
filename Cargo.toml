@@ -1,0 +1,33 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/Breadway/knead"
+publish = false
+
+[workspace.dependencies]
+knead-core = { path = "crates/knead-core" }
+knead-ipc = { path = "crates/knead-ipc" }
+knead-render = { path = "crates/knead-render" }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Smithay's released versions trail the renderer work Knead needs, so pin a
+# commit. Move the pin on purpose, never to a branch.
+[workspace.dependencies.smithay]
+git = "https://github.com/Smithay/smithay.git"
+rev = "907cdaa774f9d7d62a2767a4de98bd4c6780df12"
+default-features = false
+features = ["backend_winit", "backend_egl", "backend_drm", "renderer_gl", "wayland_frontend", "desktop"]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
