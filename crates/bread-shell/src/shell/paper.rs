@@ -50,7 +50,7 @@ fn save(all: &Map<String, Value>) -> Result<()> {
     Ok(fs::rename(new, path)?)
 }
 
-fn is_picture(path: &Path) -> bool {
+pub(super) fn is_picture(path: &Path) -> bool {
     let kind = path.extension().and_then(|e| e.to_str());
     kind.is_some_and(|k| ["jpg", "jpeg", "png", "webp"].contains(&k.to_lowercase().as_str()))
 }

@@ -137,7 +137,9 @@ pub fn knead_binds() -> Vec<Bind> {
             {"action":"stack_next","key":"Tab","mods":["SUPER","SHIFT"],"label":"Next window in the stack","category":"windows"},
             {"action":"panel","open":"clock","key":"N","mods":["SUPER","SHIFT"],"label":"Notifications","category":"apps"},
             {"action":"panel","open":"scenes","key":"D","label":"Scenes","category":"workspaces"},
-            {"action":"panel","open":"paper","key":"W","mods":["SUPER","SHIFT"],"label":"Change the wallpaper","category":"apps"}
+            {"action":"panel","open":"paper","key":"W","mods":["SUPER","SHIFT"],"label":"Change the wallpaper","category":"apps"},
+            {"action":"panel","open":"auto","key":"A","label":"Automations and history","category":"apps"},
+            {"action":"panel","open":"hold","key":"Y","label":"Drop shelf","category":"apps"}
         ]}"#,
     )
     .map(|(binds, _)| binds)
@@ -435,7 +437,7 @@ mod tests {
 
     #[test]
     fn built_in_binds_are_valid() {
-        assert_eq!(knead_binds().len(), 8);
+        assert_eq!(knead_binds().len(), 10);
     }
 
     #[test]

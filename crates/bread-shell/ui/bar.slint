@@ -56,6 +56,8 @@ export component Bar inherits Window {
     in property <string> level-text;
     in property <string> open;
     in property <bool> automations;
+    // Something that can be dropped here is above.
+    in property <bool> catching;
     // What was clicked, and where its middle is.
     callback pressed(string, length);
 
@@ -116,12 +118,13 @@ export component Bar inherits Window {
             filled: true;
             clicked => { Act.run("show:" + item.id); }
         }
-        if root.held > 0: Cell {
+        if root.held > 0 || root.catching: Cell {
             icon: "tray";
-            text: root.held;
+            text: root.catching ? "Drop here to keep it" : root.held;
+            tint: root.catching ? Theme.accent : Theme.fg;
             label: "Drop shelf";
             filled: true;
-            open: root.open == "hold";
+            open: root.open == "hold" || root.catching;
             clicked(x) => { root.pressed("hold", x); }
         }
     }
@@ -198,7 +201,7 @@ export component Bar inherits Window {
         padding-right: 10px;
         spacing: 4px;
         alignment: end;
-        if root.automations: Cell { icon: "bolt"; label: "Automations"; open: root.open == "auto"; clicked(x) => { root.pressed("auto", x); } }
+        if root.automations: Cell { icon: "bolt"; label: "Automations"; open: root.open == "auto" || root.open == "log" || root.open == "build"; clicked(x) => { root.pressed("auto", x); } }
         if root.weather != "": Cell { icon: "cloud"; text: root.weather; open: root.open == "lua"; clicked(x) => { root.pressed("lua", x); } }
         Cell { icon: "cpu"; text: root.vitals; label: "System, " + root.vitals; open: root.open == "system"; clicked(x) => { root.pressed("system", x); } }
         Cell { icon: "bt"; label: "Bluetooth"; tint: root.bluetooth ? Theme.fg : Theme.mute; open: root.open == "bt"; clicked(x) => { root.pressed("bt", x); } }

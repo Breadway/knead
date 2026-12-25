@@ -1,5 +1,6 @@
 //! The bar, and everything that rises out of it.
 
+mod breadd;
 mod colours;
 mod find;
 mod host;
@@ -34,6 +35,14 @@ pub enum Message {
         kept: Result<std::path::PathBuf, String>,
         copy_only: bool,
     },
+    /// Something was dropped on the bar: what kind, and the thing itself.
+    Dropped(String, Vec<u8>),
+    /// Something that could be dropped here is above the bar, or has left.
+    DragOver(bool),
+    /// A drag from here is over, and whether an app took it.
+    DragEnded(bool),
+    /// What rules did, why, and when. Or why breadd cannot say.
+    Past(Result<Vec<(String, String, String)>, String>),
     /// A wallpaper to choose from.
     Paper(std::path::PathBuf, image::RgbImage),
     /// New colours are in place, or why not.
@@ -101,5 +110,7 @@ fn main() -> Result<()> {
     let (sender, messages) = calloop::channel::channel();
     let sender = Sender(sender);
     knead::listen(sender.clone());
-    host::run(messages, |host| shell::Shell::start(host, sender))
+    host::run(messages, sender.clone(), |host| {
+        shell::Shell::start(host, sender)
+    })
 }

@@ -153,7 +153,12 @@ impl Knead {
                 .and_then(|d| d.lock().ok().map(|d| d.initial_configure_sent))
                 .unwrap_or(false)
         });
-        if !configured {
+        let shown = self.layers.entries.iter();
+        let shown = shown.filter(|e| e.mapped).any(|e| e.surface == layer);
+        if shown && !has_content(root) {
+            // Hidden, which also makes it unconfigured again.
+            self.hide_layer(&layer);
+        } else if !configured {
             layer.layer_surface().send_configure();
         } else if has_content(root) {
             self.show_layer(&layer);
@@ -288,7 +293,8 @@ impl Knead {
             .world
             .focused()
             .is_some_and(|id| self.world.is_fullscreen(id));
-        let away = full && !open && !self.world.zoomed();
+        // Something in the hand may be meant for the bar.
+        let away = full && !open && !self.world.zoomed() && self.carrying.is_none();
         self.layers
             .away
             .get_or_insert_with(|| Spring::at(0.0, 0.0005))

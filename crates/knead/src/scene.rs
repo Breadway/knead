@@ -3,7 +3,8 @@
 use knead_core::{Placed, Rect, WindowId};
 use knead_render::{Align, Border, Item, Label, Panel, Window};
 use smithay::{
-    utils::{Logical, Rectangle},
+    backend::renderer::utils::with_renderer_surface_state,
+    utils::{Logical, Point, Rectangle},
     wayland::{
         compositor::with_states,
         shell::{wlr_layer::Layer, xdg::XdgToplevelSurfaceData},
@@ -11,6 +12,9 @@ use smithay::{
 };
 
 use crate::state::Knead;
+
+/// Render key for what is being dragged, clear of windows and layers.
+const CARRIED: u64 = 1 << 51;
 
 fn area(r: Rect) -> Rectangle<f64, Logical> {
     Rectangle::new((r.x, r.y).into(), (r.w, r.h).into())
@@ -38,7 +42,7 @@ impl Knead {
     }
 
     pub fn scene(&self) -> Vec<Item> {
-        let mut items = Vec::new();
+        let mut items: Vec<Item> = self.carried().into_iter().collect();
         self.draw_layers(&[Layer::Overlay, Layer::Top], &mut items);
         let mut preview = self.preview();
         for placed in self.world.visible() {
@@ -55,6 +59,26 @@ impl Knead {
         self.draw_layers(&[Layer::Bottom, Layer::Background], &mut items);
         self.draw_wallpaper(&mut items);
         items
+    }
+
+    /// The picture an app gave of what is being dragged.
+    fn carried(&self) -> Option<Item> {
+        let surface = self.carrying.clone()??;
+        let size = with_renderer_surface_state(&surface, |s| s.surface_size())??;
+        // Beside the pointer, so that it hides nothing below.
+        let at = self.pointer_at + Point::from((12.0, 10.0));
+        Some(Item::Window(Window {
+            key: CARRIED,
+            surface: Some(surface),
+            rect: Rectangle::new(at, size.to_f64()),
+            geometry: Rectangle::from_size(size),
+            stretch: false,
+            alpha: 1.0,
+            border: None,
+            lifted: false,
+            frame_scale: 1.0,
+            blur: false,
+        }))
     }
 
     fn window(&self, placed: &Placed) -> Option<Window> {

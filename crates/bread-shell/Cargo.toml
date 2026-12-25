@@ -21,6 +21,7 @@ serde.workspace = true
 serde_json.workspace = true
 slint = { version = "1.18", default-features = false, features = ["compat-1-2", "std", "renderer-software", "software-renderer-systemfonts", "software-renderer-path"] }
 smithay-client-toolkit = "0.20"
+toml_edit = "0.25"
 tracing.workspace = true
 tracing-subscriber.workspace = true
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }

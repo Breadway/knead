@@ -108,6 +108,8 @@ pub struct Knead {
     pub layers: Layers,
     pub lock: Lock,
     pub wall: Wall,
+    /// An app has something in the mouse's hand, and perhaps a picture of it.
+    pub carrying: Option<Option<WlSurface>>,
     pub restoring: Option<Restoring>,
     pub capture: Capture,
     pub subscribers: Vec<std::os::unix::net::UnixStream>,
@@ -241,6 +243,7 @@ impl Knead {
             layers: Layers::default(),
             lock: Lock::default(),
             wall: Wall::default(),
+            carrying: None,
             restoring: None,
             capture: Capture {
                 outputs: OutputCaptureSourceState::new::<Self>(&dh),

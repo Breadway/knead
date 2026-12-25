@@ -11,7 +11,7 @@ use smithay::{
     },
     input::{
         Seat, SeatHandler, SeatState,
-        dnd::{DnDGrab, DndGrabHandler, GrabType, Source},
+        dnd::{DnDGrab, DndGrabHandler, DndTarget, GrabType, Source},
         pointer::{CursorIcon, CursorImageStatus, Focus},
         tablet::TabletSeatHandler,
     },
@@ -27,7 +27,7 @@ use smithay::{
             },
         },
     },
-    utils::{Rectangle, Serial},
+    utils::{Logical, Point, Rectangle, Serial},
     wayland::{
         buffer::BufferHandler,
         compositor::{
@@ -108,6 +108,10 @@ impl CompositorHandler for Knead {
             return;
         }
         if self.lock_surface().as_ref() == Some(&root) {
+            self.queue_redraw();
+            return;
+        }
+        if self.carrying.as_ref().and_then(Option::as_ref) == Some(&root) {
             self.queue_redraw();
             return;
         }
@@ -458,13 +462,29 @@ impl wlr_data_control::DataControlHandler for Knead {
     }
 }
 
-impl DndGrabHandler for Knead {}
+impl DndGrabHandler for Knead {
+    fn dropped(
+        &mut self,
+        _: Option<DndTarget<'_, Self>>,
+        _: bool,
+        _: Seat<Self>,
+        _: Point<f64, Logical>,
+    ) {
+        self.carrying = None;
+        self.queue_redraw();
+    }
+
+    fn cancelled(&mut self, _: Seat<Self>, _: Point<f64, Logical>) {
+        self.carrying = None;
+        self.queue_redraw();
+    }
+}
 
 impl WaylandDndGrabHandler for Knead {
     fn dnd_requested<S: Source>(
         &mut self,
         source: S,
-        _: Option<WlSurface>,
+        icon: Option<WlSurface>,
         seat: Seat<Self>,
         serial: Serial,
         kind: GrabType,
@@ -476,6 +496,8 @@ impl WaylandDndGrabHandler for Knead {
             (GrabType::Pointer, Some((start, pointer))) => {
                 let grab = DnDGrab::new_pointer(&self.display, start, source, seat);
                 pointer.set_grab(self, grab, serial, Focus::Keep);
+                self.carrying = Some(icon);
+                self.queue_redraw();
             }
             _ => source.cancel(),
         }

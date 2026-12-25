@@ -16,7 +16,9 @@ use slint::{
     LogicalPosition, PhysicalSize, PlatformError, SharedString,
     platform::{
         Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
-        software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType},
+        software_renderer::{
+            MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType, SoftwareRenderer,
+        },
     },
 };
 use smithay_client_toolkit::{
@@ -45,6 +47,10 @@ use smithay_client_toolkit::{
     },
     shm::{Shm, ShmHandler, slot::SlotPool},
 };
+
+mod drag;
+
+pub use drag::Payload;
 
 thread_local! {
     static MADE: RefCell<Option<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(None) };
@@ -122,11 +128,14 @@ pub struct Host<A: App> {
     pointer: Option<wl_pointer::WlPointer>,
     typing_in: Option<wl_surface::WlSurface>,
     held: Modifiers,
+    drags: drag::Drags,
+    sender: crate::Sender,
     pub width: i32,
 }
 
 pub fn run<A: App>(
     messages: calloop::channel::Channel<crate::Message>,
+    sender: crate::Sender,
     start: impl FnOnce(&mut Host<A>) -> Result<A>,
 ) -> Result<()> {
     slint::platform::set_platform(Box::new(Shared)).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -146,6 +155,8 @@ pub fn run<A: App>(
         compositor: CompositorState::bind(&globals, &qh)?,
         layer_shell: LayerShell::bind(&globals, &qh).context("layer-shell is not supported")?,
         shm: Shm::bind(&globals, &qh)?,
+        drags: drag::Drags::new(&globals, &qh),
+        sender,
         qh,
         surfaces: Vec::new(),
         keyboard: None,
@@ -278,6 +289,10 @@ impl<A: App> Host<A> {
         self.surfaces.retain(|s| {
             if s.name == name {
                 s.window.dispatch_event(WindowEvent::PointerExited);
+                if self.drags.started_from(&s.layer) {
+                    s.layer.wl_surface().attach(None, 0, 0);
+                    s.layer.commit();
+                }
             }
             s.name != name
         });
@@ -349,16 +364,20 @@ impl Surface {
                 tracing::warn!("no memory to draw with");
                 return;
             };
-            bytes.fill(0);
-            // SAFETY: a pixel is four plain bytes, valid whatever they hold.
-            let (_, pixels, _) = unsafe { bytes.align_to_mut::<PremultipliedRgbaColor>() };
-            renderer.render(pixels, w as usize);
+            paint(renderer, bytes, w as u32);
             if buffer.attach_to(layer.wl_surface()).is_ok() {
                 layer.wl_surface().damage_buffer(0, 0, w, h);
                 layer.commit();
             }
         });
     }
+}
+
+fn paint(renderer: &SoftwareRenderer, bytes: &mut [u8], width: u32) {
+    bytes.fill(0);
+    // SAFETY: a pixel is four plain bytes, valid whatever they hold.
+    let (_, pixels, _) = unsafe { bytes.align_to_mut::<PremultipliedRgbaColor>() };
+    renderer.render(pixels, width as usize);
 }
 
 fn text_of(event: &KeyEvent) -> Option<SharedString> {
@@ -487,6 +506,7 @@ impl<A: App> SeatHandler for Host<A> {
         }
         if capability == Capability::Pointer && self.pointer.is_none() {
             self.pointer = self.seats.get_pointer(qh, &seat).ok();
+            self.drags.seat(qh, &seat);
         }
     }
 
@@ -598,6 +618,9 @@ impl<A: App> PointerHandler for Host<A> {
             let Some(window) = self.of(&event.surface).map(|s| s.window.clone()) else {
                 continue;
             };
+            if let PointerEventKind::Press { serial, .. } = event.kind {
+                self.drags.press = Some((serial, event.surface.clone()));
+            }
             let position = LogicalPosition::new(event.position.0 as f32, event.position.1 as f32);
             let which = |button| match button {
                 0x110 => PointerEventButton::Left,

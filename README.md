@@ -95,6 +95,15 @@ Dark, light, or with the sun, which is light from 7:00 to 18:00. The choice is
 kept in `~/.config/knead/look.json`, which wins over `settings.json`. Until you
 choose, Knead shows the picture breadpaper has set.
 
+## Drop shelf and automations
+
+Drag files, text or images onto the bar to hold them there, and drag them out
+somewhere else. Super+Y shows them.
+
+Super+A shows breadd's rules in plain words, what they did today and why. Rules
+stay in breadd's own `~/.config/bread/rules.toml`, with your comments. A rule
+that is switched off is kept there as `[[rule-off]]`, which breadd ignores.
+
 ## Lock screen
 
 `lock`, or `loginctl lock-session` in a bind, starts breadlock, or the command
