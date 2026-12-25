@@ -94,7 +94,9 @@ impl Server {
             urgent,
             passing,
             actions: actions
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|a| (a[0].clone(), a[1].clone()))
                 .collect(),
             timeout: expire_timeout,
