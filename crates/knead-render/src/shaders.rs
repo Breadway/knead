@@ -64,6 +64,15 @@ void main() {
 }
 ";
 
+const FILL: &str = "
+uniform float alpha;
+uniform vec4 colour;
+
+void main() {
+    gl_FragColor = colour * alpha * coverage(distance_to(rect, radius));
+}
+";
+
 const SHADOW: &str = "
 uniform float alpha;
 uniform vec4 colour;
@@ -83,6 +92,7 @@ pub(crate) struct Shaders {
     pub rounded: GlesTexProgram,
     pub border: GlesPixelProgram,
     pub shadow: GlesPixelProgram,
+    pub fill: GlesPixelProgram,
 }
 
 impl Shaders {
@@ -112,6 +122,7 @@ impl Shaders {
             rounded: renderer.compile_custom_texture_shader(texture, &with(&["dither"]))?,
             border: renderer
                 .compile_custom_pixel_shader(pixel(BORDER), &with(&["colour", "width"]))?,
+            fill: renderer.compile_custom_pixel_shader(pixel(FILL), &with(&["colour"]))?,
             shadow: renderer
                 .compile_custom_pixel_shader(pixel(SHADOW), &with(&["colour", "range", "power"]))?,
         })

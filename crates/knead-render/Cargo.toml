@@ -8,6 +8,7 @@ publish.workspace = true
 description = "The only crate in Knead that talks to a graphics API"
 
 [dependencies]
+ab_glyph = "0.2"
 anyhow.workspace = true
 smithay.workspace = true
 tracing.workspace = true

@@ -21,6 +21,12 @@ type WorkspaceId = u64;
 const WORKSPACE_GAP: f64 = 60.0;
 const PIXEL: f64 = 0.2;
 const FRACTION: f64 = 0.0005;
+/// Height of a row of tabs, and the space it takes above a stack.
+const TAB: f64 = 32.0;
+const TAB_ROOM: f64 = 36.0;
+/// Dropping a window this close to the top puts it away in the bar.
+const BAR_EDGE: f64 = 44.0;
+const PIP_SIZE: (f64, f64) = (320.0, 230.0);
 
 #[derive(Debug, Clone)]
 struct Workspace {
@@ -95,6 +101,20 @@ impl Motion {
         self.h.target = r.h;
     }
 
+    /// Carry position and speed over to another coordinate space.
+    fn map(&mut self, scale: f64, x: f64, y: f64) {
+        for (spring, offset) in [
+            (&mut self.x, x),
+            (&mut self.y, y),
+            (&mut self.w, 0.0),
+            (&mut self.h, 0.0),
+        ] {
+            spring.value = spring.value * scale + offset;
+            spring.target = spring.target * scale + offset;
+            spring.velocity *= scale;
+        }
+    }
+
     fn moving(&self) -> bool {
         !(self.x.settled() && self.y.settled() && self.w.settled() && self.h.settled())
     }
@@ -107,6 +127,81 @@ struct Win {
     alpha: Spring,
     float: Option<Rect>,
     pseudo: bool,
+    /// Its motion is in screen coordinates, not its workspace's.
+    loose: bool,
+    /// The size its app keeps while it is only a picture.
+    kept: Option<(f64, f64)>,
+}
+
+/// Windows sharing one tile. Only the active one has a place in the layout.
+#[derive(Debug, Clone)]
+struct Stack {
+    members: Vec<WindowId>,
+    active: WindowId,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Corner {
+    pub right: bool,
+    pub bottom: bool,
+}
+
+/// Where a workspace is drawn: scaled, then moved.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Pose {
+    x: f64,
+    y: f64,
+    scale: f64,
+}
+
+impl Pose {
+    fn apply(&self, r: Rect) -> Rect {
+        let s = self.scale;
+        Rect::new(self.x + r.x * s, self.y + r.y * s, r.w * s, r.h * s)
+    }
+
+    fn undo(&self, p: Point) -> Point {
+        Point {
+            x: (p.x - self.x) / self.scale,
+            y: (p.y - self.y) / self.scale,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Drop {
+    Beside(WindowId, Side),
+    Onto(WindowId),
+}
+
+/// Where a dragged window will land.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Preview {
+    pub rect: Rect,
+    pub scale: f64,
+    pub alpha: f32,
+    /// It will join the window there as a tab.
+    pub stack: bool,
+}
+
+/// The tabs above a stack, left to right.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tabs {
+    pub tabs: Vec<(WindowId, Rect)>,
+    pub active: WindowId,
+    pub scale: f64,
+}
+
+/// One workspace in the overview.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Plate {
+    pub number: usize,
+    pub rect: Rect,
+    pub scale: f64,
+    pub alpha: f32,
+    /// The current one, or the one a window is being dragged over.
+    pub lit: bool,
+    pub windows: Vec<WindowId>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -130,6 +225,12 @@ pub struct Placed {
     pub moving: bool,
     /// Floating or being dragged, so above the tiled windows.
     pub lifted: bool,
+    /// How much smaller than usual its frame is drawn.
+    pub scale: f64,
+    /// Only a picture: the app is not drawing at this size.
+    pub picture: bool,
+    /// Already gone, and fading out.
+    pub closed: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -139,6 +240,11 @@ pub struct WindowState {
     pub floating: bool,
     pub fullscreen: bool,
     pub focused: bool,
+    /// The other windows in its stack, and itself.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stack: Vec<WindowId>,
+    /// Behind another window in its stack.
+    pub hidden: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -160,6 +266,23 @@ pub struct World {
     windows: BTreeMap<WindowId, Win>,
     last: Option<WindowId>,
     drag: Option<Drag>,
+    drop: Option<Drop>,
+    preview: Option<(Motion, Spring, bool)>,
+    stacks: Vec<Stack>,
+    /// Put away in the bar, oldest first.
+    shelf: Vec<WindowId>,
+    shelf_at: Point,
+    pips: Vec<(WindowId, Corner)>,
+    /// How far the overview is open, from 0 to 1.
+    over: Spring,
+    over_open: bool,
+    /// How far fingers have moved the workspaces.
+    swipe: Option<f64>,
+    pinching: bool,
+    /// Kept clear for bars: top, right, bottom, left.
+    reserved: [f64; 4],
+    /// Gone, but still fading out.
+    closing: Vec<(WindowId, Motion, Spring)>,
 }
 
 impl World {
@@ -174,7 +297,36 @@ impl World {
             windows: BTreeMap::new(),
             last: None,
             drag: None,
+            drop: None,
+            preview: None,
+            stacks: Vec::new(),
+            shelf: Vec::new(),
+            shelf_at: Point {
+                x: screen.w / 2.0,
+                y: 20.0,
+            },
+            pips: Vec::new(),
+            over: Spring::at(0.0, FRACTION),
+            over_open: false,
+            swipe: None,
+            pinching: false,
+            reserved: [0.0; 4],
+            closing: Vec::new(),
         }
+    }
+
+    /// Space that bars keep for themselves: top, right, bottom, left.
+    pub fn set_reserved(&mut self, reserved: [f64; 4]) {
+        if self.reserved != reserved {
+            self.reserved = reserved;
+            self.relayout();
+        }
+    }
+
+    /// Where in the bar windows go when they are put away.
+    pub fn set_shelf_spot(&mut self, at: Point) {
+        self.shelf_at = at;
+        self.relayout();
     }
 
     pub fn set_screen(&mut self, screen: Rect) {
@@ -204,9 +356,18 @@ impl World {
         self.windows.contains_key(&id)
     }
 
-    /// Where a window is heading. This is the size its app should draw at.
+    /// Where a window is heading.
     pub fn target(&self, id: WindowId) -> Option<Rect> {
         self.windows.get(&id).map(|w| w.motion.target())
+    }
+
+    /// The size a window's app should draw at.
+    pub fn app_size(&self, id: WindowId) -> Option<Rect> {
+        let win = self.windows.get(&id)?;
+        Some(match win.kept {
+            Some((w, h)) => Rect::new(0.0, 0.0, w, h),
+            None => win.motion.target(),
+        })
     }
 
     pub fn is_fullscreen(&self, id: WindowId) -> bool {
@@ -218,7 +379,95 @@ impl World {
     }
 
     fn area(&self) -> Rect {
-        self.screen.inset(self.look.gap_out)
+        let ([top, right, bottom, left], s) = (self.reserved, self.screen);
+        Rect::new(
+            s.x + left,
+            s.y + top,
+            (s.w - left - right).max(1.0),
+            (s.h - top - bottom).max(1.0),
+        )
+        .inset(self.look.gap_out)
+    }
+
+    fn stack_of(&self, id: WindowId) -> Option<usize> {
+        self.stacks.iter().position(|s| s.members.contains(&id))
+    }
+
+    /// Behind another window in its stack.
+    fn hidden(&self, id: WindowId) -> bool {
+        self.stack_of(id)
+            .is_some_and(|i| self.stacks[i].active != id)
+    }
+
+    fn members(&self, id: WindowId) -> Vec<WindowId> {
+        self.stack_of(id)
+            .map_or_else(|| vec![id], |i| self.stacks[i].members.clone())
+    }
+
+    /// Side by side as usual, or on a grid in the overview, or in between.
+    fn pose(&self, index: usize) -> Pose {
+        let s = self.screen;
+        let x = (index as f64 - self.view.value) * (s.w + WORKSPACE_GAP);
+        let strip = Pose {
+            x,
+            y: 0.0,
+            scale: 1.0,
+        };
+        let p = self.over.value;
+        if p == 0.0 {
+            return strip;
+        }
+        let count = self.workspaces.len();
+        let columns = (count as f64).sqrt().ceil() as usize;
+        let rows = count.div_ceil(columns);
+        let (c, r) = (columns as f64, rows as f64);
+        let (side, between, below) = (60.0, 30.0, 54.0);
+        let top = self.reserved[0] + 66.0;
+        let room = s.h - top - 24.0;
+        let scale = ((s.w - 2.0 * side - (c - 1.0) * between) / c / s.w)
+            .min((room - (r - 1.0) * below) / r / s.h)
+            .clamp(0.05, 0.62);
+        let row = index / columns;
+        let here = columns.min(count - row * columns) as f64;
+        let (w, h) = (s.w * scale, s.h * scale);
+        let grid = Pose {
+            x: (s.w - here * w - (here - 1.0) * between) / 2.0
+                + (index % columns) as f64 * (w + between),
+            y: top + (room - r * h - (r - 1.0) * below) / 2.0 + row as f64 * (h + below),
+            scale,
+        };
+        let mix = |a: f64, b: f64| a + (b - a) * p;
+        Pose {
+            x: mix(strip.x, grid.x),
+            y: mix(strip.y, grid.y),
+            scale: mix(1.0, grid.scale),
+        }
+    }
+
+    /// Hold a window in place on screen while its workspace moves.
+    fn loosen(&mut self, id: WindowId) {
+        let Some(win) = self.windows.get(&id).filter(|w| !w.loose) else {
+            return;
+        };
+        let pose = self.pose(self.index_of(win.workspace));
+        if let Some(win) = self.windows.get_mut(&id) {
+            win.motion.map(pose.scale, pose.x, pose.y);
+            win.loose = true;
+        }
+    }
+
+    /// Give a window back to a workspace, from wherever it is on screen.
+    fn settle_in(&mut self, id: WindowId, index: usize) {
+        self.loosen(id);
+        let (pose, workspace) = (self.pose(index), self.workspaces[index].id);
+        if let Some(win) = self.windows.get_mut(&id) {
+            let s = 1.0 / pose.scale;
+            win.motion.map(s, -pose.x * s, -pose.y * s);
+            win.loose = false;
+            win.kept = None;
+            win.alpha.target = 1.0;
+            win.workspace = workspace;
+        }
     }
 
     fn gap(&self) -> f64 {
@@ -274,10 +523,12 @@ impl World {
     }
 
     /// Show a new window. A `float` size opens it floating in the middle.
-    pub fn open(&mut self, id: WindowId, float: Option<(f64, f64)>) {
+    /// It grows out of `from`, or appears in place without one.
+    pub fn open(&mut self, id: WindowId, float: Option<(f64, f64)>, from: Option<Point>) {
         if self.windows.contains_key(&id) {
             return;
         }
+        self.set_overview(false);
         let area = self.area();
         let float = float.map(|(w, h)| {
             let (w, h) = (w.min(area.w), h.min(area.h));
@@ -300,6 +551,8 @@ impl World {
         if float.is_some() {
             workspace.floating.push(id);
         }
+        // Behind the others until it is focused below.
+        workspace.history.insert(0, id);
         self.windows.insert(
             id,
             Win {
@@ -308,30 +561,54 @@ impl World {
                 alpha: Spring::at(0.0, FRACTION),
                 float,
                 pseudo: false,
+                loose: false,
+                kept: None,
             },
         );
         self.focus(id);
         self.relayout();
         let win = self.windows.get_mut(&id).expect("just inserted");
         let target = win.motion.target();
-        win.motion = Motion::at(target.scaled(0.88, 0.88));
+        win.motion = Motion::at(match from {
+            Some(p) => {
+                let (w, h) = (target.w * 0.12, target.h * 0.12);
+                Rect::new(p.x - w / 2.0, p.y - h / 2.0, w, h)
+            }
+            None => target.scaled(0.88, 0.88),
+        });
         win.motion.aim(target);
         win.alpha.target = 1.0;
         self.tidy();
     }
 
     pub fn close(&mut self, id: WindowId) {
-        if self.windows.remove(&id).is_none() {
+        if !self.windows.contains_key(&id) {
             return;
         }
+        if self.visible().iter().any(|p| p.id == id) {
+            self.loosen(id);
+            let win = &self.windows[&id];
+            let (mut motion, mut alpha) = (win.motion.clone(), win.alpha);
+            motion.aim(motion.now().scaled(0.8, 0.8));
+            alpha.target = 0.0;
+            self.closing.push((id, motion, alpha));
+        }
         self.detach(id);
-        self.drag = self.drag.filter(|d| d.id != id);
-        self.last = self.last.filter(|l| *l != id);
+        self.windows.remove(&id);
+        if self.drag.is_some_and(|d| d.id == id) {
+            self.drag = None;
+            self.drop = None;
+        }
         self.relayout();
         self.tidy();
     }
 
+    /// Take a window out of the layout, wherever it is.
     fn detach(&mut self, id: WindowId) {
+        self.unstack(id);
+        self.shelf.retain(|w| *w != id);
+        self.pips.retain(|(w, _)| *w != id);
+        self.last = self.last.filter(|l| *l != id);
         for w in &mut self.workspaces {
             w.tree = w.tree.take().and_then(|t| t.without(id));
             w.floating.retain(|f| *f != id);
@@ -345,6 +622,12 @@ impl World {
             return;
         };
         let index = self.index_of(win.workspace);
+        if !self.workspaces[index].history.contains(&id) {
+            return;
+        }
+        if self.hidden(id) {
+            self.activate(id);
+        }
         let before = self.focused();
         let workspace = &mut self.workspaces[index];
         workspace.history.retain(|f| *f != id);
@@ -356,6 +639,309 @@ impl World {
         if before.is_some() && before != Some(id) {
             self.last = before;
         }
+    }
+
+    // Stacks
+
+    /// Bring a tab to the front of its stack.
+    fn activate(&mut self, id: WindowId) {
+        let Some(stack) = self.stack_of(id) else {
+            return;
+        };
+        let stack = &mut self.stacks[stack];
+        let old = std::mem::replace(&mut stack.active, id);
+        if old == id {
+            return;
+        }
+        let place = |w: WindowId| stack.members.iter().position(|m| *m == w);
+        let from_right = place(id) > place(old);
+        for w in &mut self.workspaces {
+            if let Some(tree) = &mut w.tree {
+                tree.swap(old, id);
+            }
+            for f in &mut w.floating {
+                if *f == old {
+                    *f = id;
+                }
+            }
+            w.fullscreen = w.fullscreen.map(|f| if f == old { id } else { f });
+        }
+        let Some(before) = self.windows.get_mut(&old) else {
+            return;
+        };
+        let (motion, float, pseudo) = (
+            before.motion.clone(),
+            before.float.take(),
+            std::mem::take(&mut before.pseudo),
+        );
+        if let Some(win) = self.windows.get_mut(&id) {
+            win.motion = motion;
+            win.motion.x.value += if from_right { 46.0 } else { -46.0 };
+            win.float = float;
+            win.pseudo = pseudo;
+        }
+        self.relayout();
+    }
+
+    /// Take a window out of its stack, leaving it without a place.
+    fn unstack(&mut self, id: WindowId) {
+        let Some(at) = self.stack_of(id) else {
+            return;
+        };
+        let members = &self.stacks[at].members;
+        if self.stacks[at].active == id
+            && let Some(i) = members.iter().position(|m| *m == id)
+        {
+            let next = members.get(i + 1).unwrap_or(&members[i.saturating_sub(1)]);
+            self.activate(*next);
+        }
+        self.stacks[at].members.retain(|m| *m != id);
+        if self.stacks[at].members.len() < 2 {
+            self.stacks.remove(at);
+        }
+    }
+
+    /// Put a window, and any stacked with it, in the same tile as `at`.
+    fn join(&mut self, id: WindowId, at: WindowId) {
+        let moving = self.members(id);
+        if moving.contains(&at) || !self.windows.contains_key(&at) {
+            return;
+        }
+        for id in &moving {
+            self.detach(*id);
+        }
+        let index = self.index_of(self.windows[&at].workspace);
+        for id in &moving {
+            self.settle_in(*id, index);
+            if let Some(win) = self.windows.get_mut(id) {
+                win.float = None;
+                win.pseudo = false;
+            }
+        }
+        self.workspaces[index].history.extend(&moving);
+        let stack = self.stack_of(at).unwrap_or_else(|| {
+            self.stacks.push(Stack {
+                members: vec![at],
+                active: at,
+            });
+            self.stacks.len() - 1
+        });
+        self.stacks[stack].members.extend(&moving);
+        // Arrive from where it was dropped, not from the tile it joins.
+        let motion = self.windows[&id].motion.clone();
+        self.focus(id);
+        if let Some(win) = self.windows.get_mut(&id) {
+            win.motion = motion;
+        }
+        self.relayout();
+    }
+
+    /// The tabs above a window, if it is stacked and shows them.
+    pub fn tabs(&self, id: WindowId) -> Option<Tabs> {
+        let stack = &self.stacks[self.stack_of(id)?];
+        if stack.active != id || self.is_fullscreen(id) || self.drag.is_some_and(|d| d.id == id) {
+            return None;
+        }
+        let win = &self.windows[&id];
+        let pose = self.pose(self.index_of(win.workspace));
+        let r = win.motion.now();
+        let (n, gap) = (stack.members.len() as f64, 4.0);
+        let w = (r.w - gap * (n - 1.0)) / n;
+        let tab = |(i, id): (usize, &WindowId)| {
+            let at = Rect::new(r.x + i as f64 * (w + gap), r.y - TAB_ROOM, w, TAB);
+            (*id, pose.apply(at))
+        };
+        Some(Tabs {
+            tabs: stack.members.iter().enumerate().map(tab).collect(),
+            active: id,
+            scale: pose.scale,
+        })
+    }
+
+    /// The tab under a point.
+    pub fn tab_at(&self, p: Point) -> Option<WindowId> {
+        self.visible()
+            .iter()
+            .filter_map(|placed| self.tabs(placed.id))
+            .flat_map(|t| t.tabs)
+            .find(|(_, r)| r.contains(p))
+            .map(|(id, _)| id)
+    }
+
+    // The bar's shelf, and picture in picture
+
+    fn put_away(&mut self, id: WindowId) {
+        self.loosen(id);
+        let keep = self.app_size(id).map(|r| (r.w, r.h));
+        self.detach(id);
+        self.shelf.push(id);
+        if let Some(win) = self.windows.get_mut(&id) {
+            win.kept = win.kept.or(keep);
+            win.alpha.target = 0.0;
+        }
+        self.relayout();
+        self.tidy();
+    }
+
+    fn shrink(&mut self, id: WindowId) {
+        self.loosen(id);
+        let keep = self.app_size(id).map(|r| (r.w, r.h));
+        self.detach(id);
+        let corner = Corner {
+            right: true,
+            bottom: true,
+        };
+        self.pips.push((id, corner));
+        if let Some(win) = self.windows.get_mut(&id) {
+            win.kept = win.kept.or(keep);
+        }
+        self.relayout();
+        self.tidy();
+    }
+
+    /// Bring a window back from the bar or a corner, to this workspace.
+    fn bring_back(&mut self, id: WindowId) {
+        self.set_overview(false);
+        self.detach(id);
+        self.settle_in(id, self.active);
+        self.insert_at(id, self.active);
+        self.focus(id);
+    }
+
+    pub fn is_pip(&self, id: WindowId) -> bool {
+        self.pips.iter().any(|(w, _)| *w == id)
+    }
+
+    pub fn shelf(&self) -> &[WindowId] {
+        &self.shelf
+    }
+
+    pub fn pips(&self) -> &[(WindowId, Corner)] {
+        &self.pips
+    }
+
+    /// Give a window that is in no layout a place on a workspace.
+    fn insert_at(&mut self, id: WindowId, index: usize) {
+        let mut tree = self.workspaces[index].tree.clone();
+        let float = self.is_floating(id);
+        if !float {
+            let focus = self.workspaces[index].focused();
+            self.place_new(&mut tree, id, focus);
+        }
+        let workspace = &mut self.workspaces[index];
+        workspace.tree = tree;
+        workspace.fullscreen = None;
+        if float {
+            workspace.floating.push(id);
+        }
+        workspace.history.push(id);
+    }
+
+    // Overview and gestures
+
+    pub fn overview(&self) -> bool {
+        self.over_open
+    }
+
+    /// Between or away from ordinary workspaces, so apps get no input.
+    pub fn zoomed(&self) -> bool {
+        self.over_open || self.pinching || self.over.value > 0.01
+    }
+
+    pub fn set_overview(&mut self, open: bool) {
+        self.pinching = false;
+        self.over_open = open;
+        self.over.target = f64::from(u8::from(open));
+    }
+
+    /// Fingers moved sideways. Workspaces follow, and resist past the ends.
+    pub fn swipe_by(&mut self, dx: f64) {
+        if self.over_open {
+            return;
+        }
+        let moved = self.swipe.unwrap_or(0.0) - dx;
+        self.swipe = Some(moved);
+        let last = self.workspaces.len() - 1;
+        let end = (self.active == 0 && moved > 0.0) || (self.active == last && moved < 0.0);
+        let shown = if end { moved * 0.22 } else { moved };
+        // Never past the next workspace: one swipe moves one.
+        let turn = (shown / self.screen.w).clamp(-1.0, 1.0);
+        self.view.snap(self.active as f64 - turn);
+    }
+
+    pub fn swipe_end(&mut self) {
+        let Some(moved) = self.swipe.take() else {
+            return;
+        };
+        let turn = moved / self.screen.w;
+        let last = self.workspaces.len() - 1;
+        let to = match turn {
+            t if t < -0.16 => (self.active + 1).min(last),
+            t if t > 0.16 => self.active.saturating_sub(1),
+            _ => self.active,
+        };
+        self.view.target = self.active as f64;
+        self.show(to);
+    }
+
+    /// Fingers pinched, by a fraction of the way to the overview.
+    pub fn pinch_by(&mut self, amount: f64) {
+        self.pinching = true;
+        self.over.snap((self.over.value + amount).clamp(0.0, 1.0));
+    }
+
+    pub fn pinch_end(&mut self) {
+        if self.pinching {
+            let far = if self.over_open { 0.75 } else { 0.25 };
+            self.set_overview(self.over.value > far);
+        }
+    }
+
+    /// Move the highlight in the overview, without leaving it.
+    pub fn browse(&mut self, direction: Direction) {
+        let columns = (self.workspaces.len() as f64).sqrt().ceil() as usize;
+        let last = self.workspaces.len() - 1;
+        let to = match direction {
+            Direction::Left => self.active.saturating_sub(1),
+            Direction::Right => (self.active + 1).min(last),
+            Direction::Up => self.active.checked_sub(columns).unwrap_or(self.active),
+            Direction::Down => Some(self.active + columns)
+                .filter(|n| *n <= last)
+                .unwrap_or(self.active),
+        };
+        self.show(to);
+    }
+
+    /// The workspace drawn at a point in the overview, counting from 1.
+    pub fn workspace_at(&self, p: Point) -> Option<usize> {
+        (0..self.workspaces.len())
+            .find(|i| self.pose(*i).apply(self.screen).contains(p))
+            .map(|i| i + 1)
+    }
+
+    pub fn plates(&self) -> Vec<Plate> {
+        if self.over.value == 0.0 {
+            return Vec::new();
+        }
+        let hot = self
+            .drag
+            .and_then(|d| self.workspace_at(d.pointer))
+            .unwrap_or(self.active + 1);
+        self.workspaces
+            .iter()
+            .enumerate()
+            .map(|(i, w)| {
+                let pose = self.pose(i);
+                Plate {
+                    number: i + 1,
+                    rect: pose.apply(self.screen),
+                    scale: pose.scale,
+                    alpha: self.over.value.clamp(0.0, 1.0) as f32,
+                    lit: i + 1 == hot,
+                    windows: w.history.clone(),
+                }
+            })
+            .collect()
     }
 
     fn show(&mut self, index: usize) {
@@ -374,7 +960,9 @@ impl World {
             self.workspaces.push(Workspace::new(self.next_workspace));
             self.next_workspace += 1;
         }
-        if !self.view.settled() || self.drag.is_some() {
+        let busy = self.drag.is_some() || self.swipe.is_some() || self.pinching;
+        // Workspaces must not renumber themselves while they are being looked at.
+        if busy || !self.view.settled() || self.over_open || !self.over.settled() {
             return;
         }
         let mut index = 0;
@@ -409,14 +997,64 @@ impl World {
                     targets.push((*id, float));
                 }
             }
+            for (id, rect) in &mut targets[start..] {
+                if self.stack_of(*id).is_some() {
+                    rect.y += TAB_ROOM;
+                    rect.h = (rect.h - TAB_ROOM).max(1.0);
+                }
+            }
             if let Some(id) = w.fullscreen {
                 targets.retain(|(other, _)| *other != id);
                 targets.push((id, screen));
             }
         }
+        // Tabs behind the front one stay the same size, ready to show.
+        for stack in &self.stacks {
+            let front = targets.iter().find(|(id, _)| *id == stack.active).copied();
+            if let Some((_, rect)) = front {
+                let behind = stack.members.iter().filter(|m| **m != stack.active);
+                targets.extend(behind.map(|id| (*id, rect)));
+            }
+        }
+        for id in &self.shelf {
+            let (w, h) = self.windows[id].kept.unwrap_or((100.0, 100.0));
+            let at = self.shelf_at;
+            let (w, h) = (w * 0.05, h * 0.05);
+            targets.push((*id, Rect::new(at.x - w / 2.0, at.y - h / 2.0, w, h)));
+        }
+        let mut stacked = [[0.0; 2]; 2];
+        for (id, corner) in &self.pips {
+            let (w, h) = self.windows[id].kept.unwrap_or(PIP_SIZE);
+            let k = (PIP_SIZE.0 / w).min(PIP_SIZE.1 / h);
+            let (w, h) = (w * k, h * k);
+            let used = &mut stacked[usize::from(corner.right)][usize::from(corner.bottom)];
+            let x = if corner.right {
+                screen.w - w - 20.0
+            } else {
+                20.0
+            };
+            let y = if corner.bottom {
+                screen.h - self.reserved[2] - h - 20.0 - *used
+            } else {
+                self.reserved[0] + 20.0 + *used
+            };
+            *used += h + 12.0;
+            targets.push((*id, Rect::new(x, y, w, h)));
+        }
         if let Some(d) = self.drag {
             targets.retain(|(id, _)| *id != d.id);
-            targets.push((d.id, d.rect()));
+            let rect = d.rect();
+            // Shrink towards the pointer when it is about to go in the bar.
+            let k = if self.to_bar(&d) { 0.45 } else { 1.0 };
+            targets.push((
+                d.id,
+                Rect::new(
+                    d.pointer.x + (rect.x - d.pointer.x) * k,
+                    d.pointer.y + (rect.y - d.pointer.y) * k,
+                    rect.w * k,
+                    rect.h * k,
+                ),
+            ));
         }
         for (id, rect) in targets {
             if let Some(win) = self.windows.get_mut(&id) {
@@ -427,6 +1065,12 @@ impl World {
 
     pub fn animating(&self) -> bool {
         !self.view.settled()
+            || !self.over.settled()
+            || !self.closing.is_empty()
+            || self
+                .preview
+                .as_ref()
+                .is_some_and(|(m, a, _)| m.moving() || !a.settled())
             || self
                 .windows
                 .values()
@@ -437,27 +1081,84 @@ impl World {
     pub fn step(&mut self, dt: f64) -> bool {
         let spring = self.look.spring;
         self.view.step(spring, dt);
+        self.over.step(spring, dt);
+        if let Some((motion, alpha, _)) = &mut self.preview {
+            for s in motion.all() {
+                s.step(spring, dt);
+            }
+            alpha.step(spring, dt);
+            if alpha.settled() && alpha.value == 0.0 {
+                self.preview = None;
+            }
+        }
         for win in self.windows.values_mut() {
             for s in win.motion.all() {
                 s.step(spring, dt);
             }
             win.alpha.step(spring, dt);
         }
-        if self.view.settled() {
-            self.tidy();
+        for (_, motion, alpha) in &mut self.closing {
+            for s in motion.all() {
+                s.step(spring, dt);
+            }
+            alpha.step(spring, dt);
         }
+        self.closing.retain(|(_, _, alpha)| alpha.value > 0.004);
+        self.tidy();
         self.animating()
     }
 
-    /// Everything on screen, front to back.
+    /// Every window on screen, front to back.
     pub fn visible(&self) -> Vec<Placed> {
-        let stride = self.screen.w + WORKSPACE_GAP;
         let focused = self.focused();
         let mut out = Vec::new();
+        let dragged = self.drag.map(|d| d.id);
+        // Corner pictures stay out of the way of the overview.
+        let aside = 1.0 - self.over.value.clamp(0.0, 1.0);
+        let loose = dragged
+            .into_iter()
+            .chain(self.shelf.iter().rev().copied())
+            .chain(self.pips.iter().rev().map(|(id, _)| *id));
+        for id in loose {
+            let win = &self.windows[&id];
+            let is_drag = dragged == Some(id);
+            if (is_drag && !win.loose) || out.iter().any(|p: &Placed| p.id == id) {
+                continue;
+            }
+            let fade = if is_drag { 1.0 } else { aside };
+            let alpha = (win.alpha.value.clamp(0.0, 1.0) * fade) as f32;
+            if alpha > 0.0 {
+                out.push(Placed {
+                    id,
+                    rect: win.motion.now(),
+                    alpha,
+                    focused: focused == Some(id),
+                    fullscreen: false,
+                    moving: win.motion.moving(),
+                    lifted: true,
+                    scale: 1.0,
+                    picture: true,
+                    closed: false,
+                });
+            }
+        }
+        for (id, motion, alpha) in self.closing.iter().rev() {
+            out.push(Placed {
+                id: *id,
+                rect: motion.now(),
+                alpha: alpha.value.clamp(0.0, 1.0) as f32,
+                focused: false,
+                fullscreen: false,
+                moving: true,
+                lifted: false,
+                scale: 1.0,
+                picture: true,
+                closed: true,
+            });
+        }
         for (index, w) in self.workspaces.iter().enumerate() {
-            let shift = (index as f64 - self.view.value) * stride;
+            let pose = self.pose(index);
             let mut order: Vec<WindowId> = Vec::new();
-            order.extend(self.drag.map(|d| d.id).filter(|id| w.history.contains(id)));
             order.extend(w.fullscreen);
             order.extend(w.floating.iter().rev());
             // Tiles keep a fixed order, because reordering them means drawing
@@ -470,27 +1171,44 @@ impl World {
             order.extend(tiles);
             let mut seen = Vec::with_capacity(order.len());
             for id in order {
-                if seen.contains(&id) {
+                let win = &self.windows[&id];
+                if seen.contains(&id) || win.loose || self.hidden(id) {
                     continue;
                 }
                 seen.push(id);
-                let win = &self.windows[&id];
-                let mut rect = win.motion.now();
-                rect.x += shift;
+                let rect = pose.apply(win.motion.now());
                 if rect.overlaps(&self.screen) {
                     out.push(Placed {
                         id,
                         rect,
                         alpha: win.alpha.value.clamp(0.0, 1.0) as f32,
                         focused: focused == Some(id),
-                        fullscreen: w.fullscreen == Some(id),
+                        fullscreen: w.fullscreen == Some(id) && pose.scale == 1.0,
                         moving: win.motion.moving(),
-                        lifted: win.float.is_some() || self.drag.is_some_and(|d| d.id == id),
+                        lifted: win.float.is_some(),
+                        scale: pose.scale,
+                        picture: pose.scale != 1.0,
+                        closed: false,
                     });
                 }
             }
         }
         out
+    }
+
+    /// Where the dragged window will land, while it is over somewhere.
+    pub fn preview(&self) -> Option<Preview> {
+        let (motion, alpha, stack) = self.preview.as_ref()?;
+        Some(Preview {
+            rect: motion.now(),
+            scale: if self.over_open {
+                self.pose(self.active).scale
+            } else {
+                1.0
+            },
+            alpha: alpha.value.clamp(0.0, 1.0) as f32,
+            stack: *stack,
+        })
     }
 
     fn neighbour(&self, direction: Direction) -> Option<WindowId> {
@@ -504,6 +1222,7 @@ impl World {
         self.workspaces[self.active]
             .history
             .iter()
+            .filter(|id| !self.hidden(**id))
             .filter_map(|id| {
                 let to = self.target(*id)?.centre();
                 let (x, y) = (to.x - from.x, to.y - from.y);
@@ -525,12 +1244,18 @@ impl World {
 
     /// Carry out a window action. An error says why nothing happened.
     pub fn apply(&mut self, action: &Action) -> Result<(), String> {
+        // A window in the hand has no place in the layout to act on.
+        self.drag_end();
         let focused = || self.focused().ok_or("no window is focused");
         match action {
             Action::Focus {
                 workspace: Some(to),
                 direction: None,
-            } => self.show(self.resolve(*to)),
+            } => {
+                let to = self.resolve(*to);
+                self.set_overview(false);
+                self.show(to);
+            }
             Action::Focus {
                 direction: Some(direction),
                 workspace: None,
@@ -590,6 +1315,60 @@ impl World {
                     win.pseudo = !win.pseudo;
                 }
             }
+            Action::Overview => {
+                self.set_overview(!self.over_open);
+            }
+            Action::Tuck => match (self.focused(), self.shelf.last()) {
+                (Some(id), _) => self.put_away(id),
+                (None, Some(id)) => self.bring_back(*id),
+                (None, None) => return Err("no window to put away or bring back".into()),
+            },
+            Action::Pip => match (self.pips.last(), self.focused()) {
+                (Some((id, _)), _) => self.bring_back(*id),
+                (None, Some(id)) => self.shrink(id),
+                (None, None) => return Err("no window is focused".into()),
+            },
+            Action::Stack => {
+                let id = focused()?;
+                if self.stack_of(id).is_some() {
+                    let index = self.index_of(self.windows[&id].workspace);
+                    self.detach(id);
+                    self.insert_at(id, index);
+                    self.focus(id);
+                } else {
+                    let to = [
+                        Direction::Right,
+                        Direction::Left,
+                        Direction::Down,
+                        Direction::Up,
+                    ]
+                    .into_iter()
+                    .find_map(|d| self.neighbour(d))
+                    .ok_or("no window to stack with")?;
+                    self.join(id, to);
+                }
+            }
+            Action::StackNext { back } => {
+                let id = focused()?;
+                let members = self.members(id);
+                let at = members.iter().position(|m| *m == id).unwrap_or(0);
+                let step = if *back { members.len() - 1 } else { 1 };
+                if members.len() < 2 {
+                    return Err("that window is not in a stack".into());
+                }
+                self.focus(members[(at + step) % members.len()]);
+            }
+            Action::Show { window } => {
+                let win = self.windows.get(window).ok_or("no such window")?;
+                if self.shelf.contains(window) || self.is_pip(*window) {
+                    self.bring_back(*window);
+                } else {
+                    let index = self.index_of(win.workspace);
+                    self.set_overview(false);
+                    self.show(index);
+                    self.focus(*window);
+                }
+            }
             Action::Layout { layout } if layout == "togglesplit" => {
                 let id = focused()?;
                 let tree = self.workspaces[self.active].tree.as_mut();
@@ -608,30 +1387,24 @@ impl World {
         Ok(())
     }
 
-    /// Send a window to another workspace and follow it there.
+    /// Send a window, with its stack, to another workspace and follow it there.
     fn send(&mut self, id: WindowId, to: usize) {
-        let shift = (to as f64 - self.active as f64) * (self.screen.w + WORKSPACE_GAP);
-        self.detach(id);
-        let mut tree = self.workspaces[to].tree.clone();
-        let float = self.is_floating(id);
-        if !float {
-            let focus = self.workspaces[to].focused();
-            self.place_new(&mut tree, id, focus);
-        }
-        let workspace = &mut self.workspaces[to];
-        workspace.tree = tree;
-        workspace.fullscreen = None;
-        if float {
-            workspace.floating.push(id);
-        }
-        let ws = workspace.id;
-        if let Some(win) = self.windows.get_mut(&id) {
-            win.workspace = ws;
-            // Stay where it is on screen while the workspaces slide under it.
-            win.motion.x.value -= shift;
-        }
+        let members = self.members(id);
+        self.send_only(&members, id, to);
         self.show(to);
         self.focus(id);
+    }
+
+    fn send_only(&mut self, members: &[WindowId], id: WindowId, to: usize) {
+        let stack = self.stack_of(id).map(|i| self.stacks.remove(i));
+        for id in members {
+            self.detach(*id);
+            self.settle_in(*id, to);
+        }
+        self.insert_at(id, to);
+        let others = members.iter().filter(|m| **m != id);
+        self.workspaces[to].history.splice(0..0, others.copied());
+        self.stacks.extend(stack);
     }
 
     fn toggle_float(&mut self, id: WindowId) {
@@ -662,6 +1435,24 @@ impl World {
         }
     }
 
+    /// Drag an edge or corner of a window. `left` and `top` say which.
+    pub fn resize_edge(&mut self, id: WindowId, dx: f64, dy: f64, left: bool, top: bool) {
+        let Some(float) = self.windows.get_mut(&id).and_then(|w| w.float.as_mut()) else {
+            return self.resize(id, dx, dy);
+        };
+        let before = *float;
+        self.resize(id, if left { -dx } else { dx }, if top { -dy } else { dy });
+        if let Some(float) = self.windows.get_mut(&id).and_then(|w| w.float.as_mut()) {
+            if left {
+                float.x += before.w - float.w;
+            }
+            if top {
+                float.y += before.h - float.h;
+            }
+        }
+        self.relayout();
+    }
+
     pub fn resize(&mut self, id: WindowId, dx: f64, dy: f64) {
         let (area, gap) = (self.area(), self.gap());
         let Some(win) = self.windows.get_mut(&id) else {
@@ -681,12 +1472,16 @@ impl World {
 
     /// Pick a window up with the pointer.
     pub fn drag_start(&mut self, id: WindowId, pointer: Point) {
-        let Some(win) = self.windows.get(&id) else {
+        self.drag_end();
+        if !self.windows.contains_key(&id) {
             return;
-        };
+        }
+        self.loosen(id);
+        let win = &self.windows[&id];
         let now = win.motion.now();
         let was_float = win.float.is_some();
-        let shrink = if was_float {
+        let pip = self.is_pip(id);
+        let shrink = if was_float || pip || self.over_open {
             1.0
         } else {
             (440.0 / now.w).min(1.0)
@@ -701,50 +1496,140 @@ impl World {
             pointer,
             was_float,
         });
-        let w = &mut self.workspaces[self.active];
-        w.tree = w.tree.take().and_then(|t| t.without(id));
-        w.fullscreen = None;
+        if !pip {
+            let (index, size) = (self.index_of(win.workspace), self.app_size(id));
+            if self.stack_of(id).is_some() {
+                self.unstack(id);
+            }
+            let w = &mut self.workspaces[index];
+            w.tree = w.tree.take().and_then(|t| t.without(id));
+            w.fullscreen = None;
+            if let Some(win) = self.windows.get_mut(&id) {
+                win.kept = size.map(|r| (r.w, r.h));
+            }
+        }
         self.relayout();
     }
 
     pub fn drag_move(&mut self, pointer: Point) {
-        if let Some(d) = &mut self.drag {
-            d.pointer = pointer;
-            self.relayout();
+        let Some(mut d) = self.drag else {
+            return;
+        };
+        d.pointer = pointer;
+        self.drag = Some(d);
+        let to_bar = self.to_bar(&d);
+        if let Some(win) = self.windows.get_mut(&d.id) {
+            win.alpha.target = if to_bar { 0.75 } else { 1.0 };
         }
+        let drop = (!d.was_float && !to_bar && !self.is_pip(d.id))
+            .then(|| self.drop_at(pointer))
+            .flatten();
+        self.drop = drop.map(|(_, drop, _)| drop);
+        match (drop, &mut self.preview) {
+            (Some((_, kind, rect)), slot) => {
+                let (motion, alpha, stack) = slot
+                    .get_or_insert_with(|| (Motion::at(rect), Spring::at(0.0, FRACTION), false));
+                motion.aim(rect);
+                alpha.target = 1.0;
+                *stack = matches!(kind, Drop::Onto(_));
+            }
+            (None, Some((_, alpha, _))) => alpha.target = 0.0,
+            (None, None) => {}
+        }
+        self.relayout();
     }
 
-    /// Let go: beside whichever window is under the pointer, on the near side.
+    fn to_bar(&self, d: &Drag) -> bool {
+        !self.over_open && !self.is_pip(d.id) && d.pointer.y < BAR_EDGE
+    }
+
+    /// What dropping at a point would do: the workspace, how, and the space
+    /// on screen it would take.
+    fn drop_at(&self, p: Point) -> Option<(usize, Drop, Rect)> {
+        let index = if self.over_open {
+            self.workspace_at(p)? - 1
+        } else {
+            self.active
+        };
+        let pose = self.pose(index);
+        let at = pose.undo(p);
+        let mut rects = Vec::new();
+        self.workspaces[index]
+            .tree
+            .as_ref()?
+            .place(self.area(), self.gap(), &mut rects);
+        let (id, r) = rects.into_iter().find(|(_, r)| r.contains(at))?;
+        let u = (at.x - r.x) / r.w - 0.5;
+        let v = (at.y - r.y) / r.h - 0.5;
+        if u.abs().max(v.abs()) < 0.2 {
+            return Some((index, Drop::Onto(id), pose.apply(r)));
+        }
+        let (w, h) = (r.w / 2.0, r.h / 2.0);
+        let (side, half) = match (u.abs() > v.abs(), u < 0.0, v < 0.0) {
+            (true, true, _) => (Side::Left, Rect { w, ..r }),
+            (true, false, _) => (Side::Right, Rect::new(r.x + w, r.y, w, r.h)),
+            (false, _, true) => (Side::Top, Rect { h, ..r }),
+            (false, _, false) => (Side::Bottom, Rect::new(r.x, r.y + h, r.w, h)),
+        };
+        Some((index, Drop::Beside(id, side), pose.apply(half)))
+    }
+
+    /// Let go: into the bar, a corner, a stack, or beside another window.
     pub fn drag_end(&mut self) {
         let Some(d) = self.drag.take() else {
             return;
         };
-        if d.was_float {
-            if let Some(win) = self.windows.get_mut(&d.id) {
-                win.float = Some(d.rect());
-            }
+        self.drop = None;
+        if let Some((_, alpha, _)) = &mut self.preview {
+            alpha.target = 0.0;
+        }
+        if let Some((_, corner)) = self.pips.iter_mut().find(|(id, _)| *id == d.id) {
+            corner.right = d.pointer.x > self.screen.w / 2.0;
+            corner.bottom = d.pointer.y > self.screen.h / 2.0;
+            self.relayout();
+            return;
+        }
+        if self.to_bar(&d) {
+            self.put_away(d.id);
+            return;
+        }
+        let place = self.drop_at(d.pointer).filter(|_| !d.was_float);
+        let index = if self.over_open {
+            self.workspace_at(d.pointer)
+                .map_or(self.index_of(self.windows[&d.id].workspace), |n| n - 1)
         } else {
-            let mut tree = self.workspaces[self.active].tree.take();
-            let mut rects = Vec::new();
-            if let Some(t) = &tree {
-                t.place(self.area(), self.gap(), &mut rects);
-            }
-            let under = rects.into_iter().find(|(_, r)| r.contains(d.pointer));
-            match (&mut tree, under) {
-                (Some(t), Some((at, r))) => {
-                    let u = (d.pointer.x - r.x) / r.w - 0.5;
-                    let v = (d.pointer.y - r.y) / r.h - 0.5;
-                    let side = match (u.abs() > v.abs(), u < 0.0, v < 0.0) {
-                        (true, true, _) => Side::Left,
-                        (true, false, _) => Side::Right,
-                        (false, _, true) => Side::Top,
-                        (false, _, false) => Side::Bottom,
-                    };
-                    t.insert(d.id, at, side);
+            self.active
+        };
+        if let Some((_, Drop::Onto(at), _)) = place {
+            self.detach(d.id);
+            self.workspaces[index].history.push(d.id);
+            self.join(d.id, at);
+        } else {
+            if d.was_float {
+                // Its middle stays put, whatever scale it was dropped at.
+                let pose = self.pose(index);
+                let r = d.rect();
+                let at = pose.undo(Point { x: r.x, y: r.y });
+                if let Some(win) = self.windows.get_mut(&d.id) {
+                    let s = 1.0 / pose.scale;
+                    win.float = Some(Rect::new(at.x, at.y, r.w * s, r.h * s));
                 }
-                _ => self.place_new(&mut tree, d.id, None),
             }
-            self.workspaces[self.active].tree = tree;
+            self.detach(d.id);
+            self.settle_in(d.id, index);
+            match place {
+                Some((_, Drop::Beside(at, side), _)) => {
+                    let w = &mut self.workspaces[index];
+                    if let Some(tree) = &mut w.tree {
+                        tree.insert(d.id, at, side);
+                    }
+                    w.history.push(d.id);
+                }
+                _ => self.insert_at(d.id, index),
+            }
+        }
+        if self.over_open {
+            self.show(index);
         }
         self.focus(d.id);
         self.relayout();
@@ -767,6 +1652,11 @@ impl World {
                         floating: self.windows[id].float.is_some(),
                         fullscreen: w.fullscreen == Some(*id),
                         focused: index == self.active && w.focused() == Some(*id),
+                        stack: self
+                            .stack_of(*id)
+                            .map(|i| self.stacks[i].members.clone())
+                            .unwrap_or_default(),
+                        hidden: self.hidden(*id),
                     })
                     .collect(),
             })
@@ -801,7 +1691,7 @@ mod tests {
         };
         let mut w = World::new(Rect::new(0.0, 0.0, 1920.0, 1200.0), look);
         for id in windows {
-            w.open(*id, None);
+            w.open(*id, None, None);
         }
         settle(&mut w);
         w
@@ -850,7 +1740,7 @@ mod tests {
     fn a_new_window_is_told_its_size_in_advance() {
         let mut w = world(&[A, B]);
         let predicted = w.next_size();
-        w.open(C, None);
+        w.open(C, None, None);
         assert_eq!(w.target(C), Some(predicted));
     }
 
@@ -888,7 +1778,7 @@ mod tests {
         w.apply(&go(9)).unwrap();
         settle(&mut w);
         assert_eq!(w.state().len(), 2, "9 means the spare one for now");
-        w.open(B, None);
+        w.open(B, None, None);
         assert_eq!(w.state().len(), 3);
         w.close(A);
         settle(&mut w);
@@ -960,6 +1850,286 @@ mod tests {
         w.apply(&Action::Float).unwrap();
         settle(&mut w);
         assert_eq!(order(&w)[0], A, "but floating windows are in front");
+    }
+
+    fn act(w: &mut World, action: Action) {
+        w.apply(&action).unwrap();
+        settle(w);
+    }
+
+    fn at(x: f64, y: f64) -> Point {
+        Point { x, y }
+    }
+
+    #[test]
+    fn stacks_share_a_tile() {
+        let mut w = world(&[A, B]);
+        act(&mut w, Action::Stack);
+        assert_eq!(w.visible().len(), 1);
+        assert_eq!(w.target(A), w.target(B));
+        assert_eq!(w.target(B), Some(Rect::new(10.0, 46.0, 1900.0, 1144.0)));
+        let tabs = w.tabs(B).unwrap();
+        assert_eq!(tabs.tabs.len(), 2);
+        assert_eq!(w.tab_at(at(20.0, 20.0)), Some(tabs.tabs[0].0));
+        act(&mut w, Action::StackNext { back: false });
+        assert_eq!(w.focused(), Some(A));
+        assert_eq!(w.visible()[0].id, A);
+        act(
+            &mut w,
+            Action::Move {
+                workspace: WorkspaceRef::Number(2),
+            },
+        );
+        let state = w.state();
+        let here = state.iter().find(|s| s.active).unwrap();
+        assert_eq!(here.windows.len(), 2, "the whole stack moved");
+        assert!(w.tabs(A).is_some());
+        act(&mut w, Action::Stack);
+        assert_eq!(w.visible().len(), 2);
+        assert!(w.tabs(A).is_none() && w.tabs(B).is_none());
+    }
+
+    #[test]
+    fn closing_the_front_tab_shows_the_next() {
+        let mut w = world(&[A, B, C]);
+        act(&mut w, Action::Stack);
+        act(&mut w, Action::Stack);
+        act(&mut w, Action::Stack);
+        let front = w.focused().unwrap();
+        w.close(front);
+        settle(&mut w);
+        let left: Vec<_> = [A, B, C].into_iter().filter(|i| *i != front).collect();
+        for id in left {
+            assert!(w.target(id).is_some());
+            w.close(id);
+        }
+        settle(&mut w);
+        assert!(w.visible().is_empty());
+    }
+
+    #[test]
+    fn dropping_in_the_middle_stacks() {
+        let mut w = world(&[A, B]);
+        w.drag_start(A, at(100.0, 100.0));
+        w.drag_move(at(960.0, 600.0));
+        assert!(w.preview().unwrap().stack);
+        w.drag_end();
+        settle(&mut w);
+        assert!(w.tabs(A).is_some());
+        assert!(w.preview().is_none());
+    }
+
+    #[test]
+    fn windows_wait_in_the_bar() {
+        let mut w = world(&[A, B]);
+        let size = w.app_size(B);
+        act(&mut w, Action::Tuck);
+        assert_eq!(w.shelf(), [B]);
+        assert_eq!(w.visible().len(), 1);
+        let kept = w.app_size(B).unwrap();
+        assert_eq!((kept.w, kept.h), (size.unwrap().w, size.unwrap().h));
+        act(&mut w, go(2));
+        act(&mut w, Action::Tuck);
+        assert!(w.shelf().is_empty());
+        assert_eq!(w.focused(), Some(B));
+        w.drag_start(B, at(300.0, 300.0));
+        w.drag_move(at(900.0, 10.0));
+        w.drag_end();
+        settle(&mut w);
+        assert_eq!(w.shelf(), [B], "thrown at the bar");
+        w.close(B);
+        assert!(w.shelf().is_empty());
+    }
+
+    #[test]
+    fn pictures_stay_in_their_corner() {
+        let mut w = world(&[A, B]);
+        act(&mut w, Action::Pip);
+        let r = w.target(B).unwrap();
+        assert!(r.w <= 320.0 && r.h <= 230.0 && r.x > 1000.0 && r.y > 600.0);
+        assert!(w.app_size(B).unwrap().w > 900.0, "the app is not resized");
+        act(&mut w, go(2));
+        assert_eq!(w.visible().len(), 1, "it follows to other workspaces");
+        w.drag_start(B, at(r.x + 5.0, r.y + 5.0));
+        w.drag_move(at(100.0, 100.0));
+        w.drag_end();
+        settle(&mut w);
+        assert_eq!(
+            (w.target(B).unwrap().x, w.target(B).unwrap().y),
+            (20.0, 20.0)
+        );
+        act(&mut w, Action::Pip);
+        assert_eq!(w.focused(), Some(B));
+        assert_eq!(w.target(B).unwrap().w, 1900.0);
+    }
+
+    #[test]
+    fn overview_shows_every_workspace() {
+        let mut w = world(&[A, B]);
+        act(
+            &mut w,
+            Action::Move {
+                workspace: WorkspaceRef::Number(2),
+            },
+        );
+        act(&mut w, Action::Overview);
+        assert_eq!(w.visible().len(), 2);
+        let plates = w.plates();
+        assert_eq!(plates.len(), 3);
+        for (i, a) in plates.iter().enumerate() {
+            assert!(plates[i + 1..].iter().all(|b| !a.rect.overlaps(&b.rect)));
+            assert!(a.rect.y > 0.0 && a.rect.y + a.rect.h < 1200.0);
+        }
+        let from = w
+            .visible()
+            .iter()
+            .find(|p| p.id == B)
+            .unwrap()
+            .rect
+            .centre();
+        w.drag_start(B, from);
+        w.drag_move(plates[2].rect.centre());
+        w.drag_end();
+        settle(&mut w);
+        let state = w.state();
+        assert_eq!(state[2].windows[0].id, B);
+        act(&mut w, Action::Overview);
+        assert_eq!(w.focused(), Some(B));
+        assert_eq!(w.visible()[0].scale, 1.0);
+    }
+
+    #[test]
+    fn swipes_follow_and_spring_back() {
+        let mut w = world(&[A]);
+        act(&mut w, go(2));
+        w.open(B, None, None);
+        settle(&mut w);
+        let shown = |w: &World| w.state().iter().position(|s| s.active).unwrap();
+        w.swipe_by(-100.0);
+        assert!(w.visible().len() == 2, "both are partly on screen");
+        w.swipe_end();
+        settle(&mut w);
+        assert_eq!(shown(&w), 1, "a small swipe springs back");
+        w.swipe_by(-900.0);
+        w.swipe_by(-5000.0);
+        w.swipe_end();
+        settle(&mut w);
+        assert_eq!(shown(&w), 0, "a long one moves a single workspace");
+        for _ in 0..10 {
+            w.pinch_by(0.05);
+        }
+        w.pinch_end();
+        assert!(w.overview());
+        w.pinch_by(-0.4);
+        w.pinch_end();
+        settle(&mut w);
+        assert!(!w.zoomed());
+    }
+
+    #[test]
+    fn anything_in_any_order_keeps_the_layout_sound() {
+        let mut w = world(&[]);
+        let mut seed = 7u64;
+        let mut roll = |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        let mut next = 1;
+        for step in 0..6000 {
+            let p = at(roll(1920) as f64, roll(1200) as f64);
+            let some = WindowId(1 + roll(next));
+            let _ = match roll(22) {
+                0 | 1 if w.windows.len() < 9 => {
+                    w.open(
+                        WindowId(next),
+                        (roll(5) == 0).then_some((400.0, 300.0)),
+                        None,
+                    );
+                    next += 1;
+                    Ok(())
+                }
+                2 => {
+                    w.close(some);
+                    Ok(())
+                }
+                3 => w.apply(&go(1 + roll(5) as u32)),
+                4 => w.apply(&Action::Move {
+                    workspace: WorkspaceRef::Number(1 + roll(5) as u32),
+                }),
+                5 | 6 => w.apply(&Action::Stack),
+                7 => w.apply(&Action::StackNext { back: roll(2) == 0 }),
+                8 => w.apply(&Action::Tuck),
+                9 => w.apply(&Action::Pip),
+                10 => w.apply(&Action::Overview),
+                11 => w.apply(&Action::Float),
+                12 => w.apply(&Action::Fullscreen),
+                13 => w.apply(&Action::Show { window: some }),
+                14 => w.apply(&Action::FocusLast),
+                15 | 16 if w.visible().iter().any(|p| p.id == some) => {
+                    w.drag_start(some, p);
+                    Ok(())
+                }
+                17 => {
+                    w.drag_move(p);
+                    Ok(())
+                }
+                18 => {
+                    w.drag_end();
+                    Ok(())
+                }
+                19 => {
+                    w.swipe_by(p.x - 960.0);
+                    w.swipe_end();
+                    Ok(())
+                }
+                20 => w.apply(&Action::Pseudo),
+                _ => {
+                    w.step(0.1);
+                    Ok(())
+                }
+            };
+            for p in w.visible() {
+                assert!(p.closed || w.contains(p.id));
+                assert!(p.rect.x.is_finite() && p.rect.w > 0.0, "step {step}");
+            }
+            // Every window is in exactly one place.
+            let mut seen: Vec<_> = w.shelf.clone();
+            seen.extend(w.pips.iter().map(|p| p.0));
+            seen.extend(w.workspaces.iter().flat_map(|s| s.history.iter()));
+            seen.sort();
+            let all: Vec<_> = w.windows.keys().copied().collect();
+            assert_eq!(seen, all, "step {step}");
+            for s in &w.workspaces {
+                let mut placed = Vec::new();
+                if let Some(t) = &s.tree {
+                    t.place(w.area(), 0.0, &mut placed);
+                }
+                let mut placed: Vec<_> = placed.into_iter().map(|p| p.0).collect();
+                placed.extend(&s.floating);
+                placed.extend(
+                    w.drag
+                        .map(|d| d.id)
+                        .filter(|id| s.history.contains(id) && !placed.contains(id)),
+                );
+                placed.sort();
+                let mut front: Vec<_> = s
+                    .history
+                    .iter()
+                    .copied()
+                    .filter(|i| !w.hidden(*i))
+                    .collect();
+                front.sort();
+                assert_eq!(placed, front, "step {step}");
+            }
+            for stack in &w.stacks {
+                assert!(stack.members.len() > 1 && stack.members.contains(&stack.active));
+            }
+        }
+        w.drag_end();
+        w.set_overview(false);
+        settle(&mut w);
     }
 
     #[test]

@@ -148,6 +148,8 @@ impl Knead {
                 Some((id.0.to_string(), json!({ "app": app, "title": title })))
             })
             .collect();
-        json!({ "workspaces": self.world.state(), "windows": titles, "config_error": self.scripts.error })
+        json!({ "workspaces": self.world.state(), "windows": titles, "config_error": self.scripts.error,
+            "shelf": self.world.shelf(), "overview": self.world.overview(),
+            "pips": self.world.pips().iter().map(|(id, _)| id).collect::<Vec<_>>() })
     }
 }

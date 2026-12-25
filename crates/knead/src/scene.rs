@@ -1,0 +1,237 @@
+//! Describes the screen for knead-render, front to back.
+
+use knead_core::{Placed, Rect, WindowId};
+use knead_render::{Align, Border, Item, Label, Panel, Window};
+use smithay::{
+    utils::{Logical, Rectangle},
+    wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
+};
+
+use crate::state::Knead;
+
+fn area(r: Rect) -> Rectangle<f64, Logical> {
+    Rectangle::new((r.x, r.y).into(), (r.w, r.h).into())
+}
+
+fn faded(colour: [f32; 4], by: f32) -> [f32; 4] {
+    colour.map(|c| c * by)
+}
+
+impl Knead {
+    /// An app's name and its window's title.
+    pub fn names(&self, id: WindowId) -> (Option<String>, Option<String>) {
+        self.toplevel(id)
+            .and_then(|toplevel| {
+                with_states(toplevel.wl_surface(), |states| {
+                    let data = states
+                        .data_map
+                        .get::<XdgToplevelSurfaceData>()?
+                        .lock()
+                        .ok()?;
+                    Some((data.app_id.clone(), data.title.clone()))
+                })
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn scene(&self) -> Vec<Item> {
+        let mut items = Vec::new();
+        let mut preview = self.preview();
+        for placed in self.world.visible() {
+            // The preview goes over the windows it is about to move, and
+            // under the one in the hand.
+            if !placed.picture || self.world.zoomed() && !placed.lifted {
+                items.append(&mut preview);
+            }
+            self.tabs(&placed, &mut items);
+            items.extend(self.window(&placed).map(Item::Window));
+        }
+        items.append(&mut preview);
+        self.plates(&mut items);
+        items
+    }
+
+    fn window(&self, placed: &Placed) -> Option<Window> {
+        let look = &self.world.look;
+        let border = (!placed.fullscreen).then_some(Border {
+            width: look.border * placed.scale,
+            colour: if placed.focused {
+                look.active_border
+            } else {
+                look.inactive_border
+            },
+        });
+        let r = placed.rect.inset(border.map_or(0.0, |b| b.width));
+        let window = self.windows.get(&placed.id).filter(|_| !placed.closed);
+        if window.is_none() && !placed.closed {
+            return None;
+        }
+        Some(Window {
+            key: placed.id.0,
+            surface: match window {
+                Some(window) => Some(window.toplevel()?.wl_surface().clone()),
+                None => None,
+            },
+            rect: area(r),
+            geometry: window.map(|w| w.geometry()).unwrap_or_default(),
+            stretch: placed.moving || placed.picture,
+            alpha: placed.alpha,
+            border,
+            lifted: placed.lifted,
+            frame_scale: placed.scale,
+        })
+    }
+
+    fn tabs(&self, placed: &Placed, items: &mut Vec<Item>) {
+        let Some(tabs) = self.world.tabs(placed.id) else {
+            return;
+        };
+        let look = &self.world.look;
+        for (id, r) in &tabs.tabs {
+            let front = *id == tabs.active;
+            let (class, title) = self.names(*id);
+            let s = tabs.scale;
+            items.push(Item::Label(Label {
+                key: ("tab", id.0),
+                text: title.or(class).unwrap_or_default(),
+                at: (r.x + 12.0 * s, r.y + r.h / 2.0).into(),
+                align: Align::Left,
+                size: 14.0,
+                width: r.w / s - 24.0,
+                scale: s,
+                colour: if front {
+                    look.on_accent()
+                } else {
+                    faded(look.text, 0.7)
+                },
+                alpha: placed.alpha,
+            }));
+            items.push(Item::Panel(Panel {
+                key: ("tab", id.0),
+                rect: area(*r),
+                radius: 10.0 * s,
+                colour: if front {
+                    look.active_border
+                } else {
+                    faded(look.panel, 0.82)
+                },
+                alpha: placed.alpha,
+                border: None,
+            }));
+        }
+    }
+
+    fn preview(&self) -> Vec<Item> {
+        let Some(preview) = self.world.preview() else {
+            return Vec::new();
+        };
+        let look = &self.world.look;
+        let (r, s) = (preview.rect, preview.scale);
+        let mut items = Vec::new();
+        if preview.stack {
+            let middle = r.centre();
+            items.push(Item::Label(Label {
+                key: ("drop", 0),
+                text: "Stack as tabs".into(),
+                at: (middle.x, middle.y).into(),
+                align: Align::Centre,
+                size: 17.0,
+                width: 400.0,
+                scale: 1.0,
+                colour: look.on_accent(),
+                alpha: preview.alpha,
+            }));
+            items.push(Item::Panel(Panel {
+                key: ("drop", 1),
+                rect: area(Rect::new(middle.x - 75.0, middle.y - 20.0, 150.0, 40.0)),
+                radius: 12.0,
+                colour: look.active_border,
+                alpha: preview.alpha,
+                border: None,
+            }));
+        }
+        items.push(Item::Panel(Panel {
+            key: ("drop", 0),
+            rect: area(r.inset(2.0)),
+            radius: look.rounding * s,
+            colour: faded(look.active_border, 0.28),
+            alpha: preview.alpha,
+            border: Some(Border {
+                width: 2.0,
+                colour: look.active_border,
+            }),
+        }));
+        items
+    }
+
+    fn plates(&self, items: &mut Vec<Item>) {
+        let look = &self.world.look;
+        for plate in self.world.plates() {
+            let (r, s, n) = (plate.rect, plate.scale, plate.number as u64);
+            let mut apps: Vec<String> = Vec::new();
+            for id in &plate.windows {
+                if let Some(app) = self.names(*id).0
+                    && !apps.contains(&app)
+                {
+                    apps.push(app);
+                }
+            }
+            let names = if apps.is_empty() {
+                "Empty".into()
+            } else {
+                apps.join(", ")
+            };
+            let (tall, wide) = (30.0, 34.0);
+            let y = r.y - 12.0 - tall / 2.0;
+            items.push(Item::Label(Label {
+                key: ("plate", n),
+                text: n.to_string(),
+                at: (r.x + wide / 2.0 + 4.0, y).into(),
+                align: Align::Centre,
+                size: 18.0,
+                width: 60.0,
+                scale: 1.0,
+                colour: if plate.lit {
+                    look.on_accent()
+                } else {
+                    look.text
+                },
+                alpha: plate.alpha,
+            }));
+            items.push(Item::Panel(Panel {
+                key: ("plate number", n),
+                rect: area(Rect::new(r.x + 4.0, y - tall / 2.0, wide, tall)),
+                radius: 9.0,
+                colour: if plate.lit {
+                    look.active_border
+                } else {
+                    look.panel
+                },
+                alpha: plate.alpha,
+                border: None,
+            }));
+            items.push(Item::Label(Label {
+                key: ("plate names", n),
+                text: names,
+                at: (r.x + wide + 14.0, y).into(),
+                align: Align::Left,
+                size: 16.0,
+                width: r.w - wide - 20.0,
+                scale: 1.0,
+                colour: look.text,
+                alpha: plate.alpha,
+            }));
+            items.push(Item::Panel(Panel {
+                key: ("plate", n),
+                rect: area(r),
+                radius: 28.0 * s,
+                colour: faded(look.panel, 0.55),
+                alpha: plate.alpha,
+                border: plate.lit.then_some(Border {
+                    width: 3.0,
+                    colour: look.active_border,
+                }),
+            }));
+        }
+    }
+}

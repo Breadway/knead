@@ -116,6 +116,21 @@ pub fn parse_bind(entry: &Value, default: &[String]) -> Result<Bind, String> {
     })
 }
 
+/// Keys for things BOS has no binds for yet. They give way to the user's own.
+pub fn knead_binds() -> Vec<Bind> {
+    parse_binds(
+        r#"{"bindings":[
+            {"action":"overview","key":"W"},
+            {"action":"tuck","key":"S"},
+            {"action":"pip","key":"O"},
+            {"action":"stack","key":"G"},
+            {"action":"stack_next","key":"Tab","mods":["SUPER","SHIFT"]}
+        ]}"#,
+    )
+    .map(|(binds, _)| binds)
+    .unwrap_or_default()
+}
+
 /// Returns the usable binds, and a message for each entry that was skipped.
 pub fn parse_binds(text: &str) -> anyhow::Result<(Vec<Bind>, Vec<String>)> {
     let root: Value = serde_json::from_str(text)?;
@@ -146,6 +161,9 @@ pub struct Look {
     pub border: f64,
     pub active_border: [f32; 4],
     pub inactive_border: [f32; 4],
+    /// Behind text that Knead draws itself, such as tabs.
+    pub panel: [f32; 4],
+    pub text: [f32; 4],
     pub rounding: f64,
     pub shadow_enabled: bool,
     pub shadow: Shadow,
@@ -175,6 +193,8 @@ impl Default for Look {
             border: 2.0,
             active_border: [0.43, 0.88, 0.78, 1.0],
             inactive_border: [0.15, 0.2, 0.22, 1.0],
+            panel: [0.043, 0.063, 0.075, 1.0],
+            text: [0.91, 0.945, 0.937, 1.0],
             rounding: 8.0,
             shadow_enabled: true,
             shadow: Shadow {
@@ -218,6 +238,8 @@ impl Look {
             "border_size" => self.border = number(0.0, 50.0)?.round(),
             "active_border" => self.active_border = colour()?,
             "inactive_border" => self.inactive_border = colour()?,
+            "panel_colour" => self.panel = colour()?,
+            "text_colour" => self.text = colour()?,
             "rounding" => self.rounding = number(0.0, 100.0)?,
             "shadow_enabled" => self.shadow_enabled = on()?,
             "shadow_range" => self.shadow.range = number(0.0, 100.0)?,
@@ -229,6 +251,16 @@ impl Look {
             _ => return Ok(false),
         }
         Ok(true)
+    }
+
+    /// Dark or light, whichever can be read on top of the accent colour.
+    pub fn on_accent(&self) -> [f32; 4] {
+        let [r, g, b, _] = self.active_border;
+        if 0.3 * r + 0.59 * g + 0.11 * b > 0.45 {
+            [0.024, 0.125, 0.106, 1.0]
+        } else {
+            [1.0; 4]
+        }
     }
 
     pub fn shadow(&self) -> Option<Shadow> {
@@ -336,6 +368,11 @@ mod tests {
         assert!((look.active_border[0] - 0x88 as f32 / 255.0).abs() < 1e-6);
         assert_eq!(look.inactive_border, Look::default().inactive_border);
         assert_eq!(look.blur(), Look::default().blur());
+    }
+
+    #[test]
+    fn built_in_binds_are_valid() {
+        assert_eq!(knead_binds().len(), 5);
     }
 
     #[test]

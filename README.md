@@ -25,6 +25,24 @@ knead msg '{"request":"state"}'
 knead msg '{"request":"do","action":"focus","workspace":2}'
 ```
 
+## Windows
+
+Knead adds these to the binds BOS already has. If `binds.json` or Lua uses the
+same keys, that wins.
+
+| Keys | Action | |
+|---|---|---|
+| Super+W | `overview` | Every workspace at once. Numbers, arrows, clicks and dragging work there |
+| Super+S | `tuck` | Put a window away in the bar, or bring the last one back |
+| Super+O | `pip` | Shrink a window to a live corner picture, or bring it back |
+| Super+G | `stack` | Share a tile with the next window as tabs, or leave the stack |
+| Super+Shift+Tab | `stack_next` | Next tab |
+
+Dropping a window on the middle of another stacks them, and dropping it on the
+top edge puts it away. Three fingers sideways, or Super and two fingers, move
+between workspaces, and a pinch opens the overview. A nested Knead only gets the
+Super version, because the desktop outside keeps three finger swipes.
+
 ## Lua
 
 Knead runs `~/.config/knead/init.lua` (or the one in `KNEAD_LUA_DIR`) after the

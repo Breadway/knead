@@ -15,7 +15,7 @@ use knead_core::{
     config::{Bind, Look},
 };
 use knead_ipc::Stats;
-use knead_render::{Blur, Border, Effects, Item, Nested, Shadow};
+use knead_render::{Blur, Effects, Nested, Shadow};
 use smithay::{
     backend::winit::WinitEvent,
     desktop::{PopupManager, Window, WindowSurfaceType},
@@ -35,7 +35,7 @@ use smithay::{
             protocol::wl_surface::WlSurface,
         },
     },
-    utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Transform},
+    utils::{Logical, Point, SERIAL_COUNTER, Transform},
     wayland::{
         compositor::{CompositorClientState, CompositorState},
         cursor_shape::CursorShapeManagerState,
@@ -60,6 +60,18 @@ const FRAME: Duration = Duration::from_micros(16_667);
 
 /// The same soft black that BOS uses today, premultiplied.
 const SHADOW: [f32; 4] = [0.095, 0.095, 0.095, 0.93];
+
+/// What the pointer is over.
+#[derive(Debug, Clone)]
+pub enum Hit {
+    /// A window, and the surface inside it with the position of its corner.
+    Window(WindowId, Option<(WlSurface, Point<f64, Logical>)>),
+    /// A window that is only a picture: in a corner, or in the overview.
+    Picture(WindowId),
+    Tab(WindowId),
+    /// An empty part of a workspace in the overview.
+    Workspace(usize),
+}
 
 pub struct Knead {
     pub display: DisplayHandle,
@@ -303,6 +315,14 @@ impl Knead {
         }
     }
 
+    pub fn screen_size(&self) -> smithay::utils::Size<f64, Logical> {
+        self.output
+            .current_mode()
+            .map_or((1, 1).into(), |m| m.size)
+            .to_f64()
+            .to_logical(self.scale())
+    }
+
     pub fn scale(&self) -> f64 {
         self.output.current_scale().fractional_scale()
     }
@@ -319,7 +339,7 @@ impl Knead {
             None,
         );
         self.output.set_preferred(mode);
-        let size = mode.size.to_f64().to_logical(self.scale());
+        let size = self.screen_size();
         self.world.set_screen(Rect::new(0.0, 0.0, size.w, size.h));
         self.changed();
     }
@@ -342,7 +362,14 @@ impl Knead {
         self.next_id += 1;
         window.with_surfaces(|surface, _| self.output.enter(surface));
         self.windows.insert(id, window);
-        self.world.open(id, float);
+        let from = self.held.pressed_at.map_or_else(
+            || knead_core::Point {
+                x: self.screen_size().w / 2.0,
+                y: 20.0,
+            },
+            |p| knead_core::Point { x: p.x, y: p.y },
+        );
+        self.world.open(id, float, Some(from));
         self.changed();
         self.refocus();
     }
@@ -379,7 +406,7 @@ impl Knead {
     fn configure_windows(&mut self) {
         let focused = self.world.focused();
         for (id, window) in &self.windows {
-            let (Some(toplevel), Some(rect)) = (window.toplevel(), self.world.target(*id)) else {
+            let (Some(toplevel), Some(rect)) = (window.toplevel(), self.world.app_size(*id)) else {
                 continue;
             };
             let fullscreen = self.world.is_fullscreen(*id);
@@ -454,17 +481,27 @@ impl Knead {
         }
     }
 
-    /// What is under a point: the window, and the surface inside it with the
-    /// position of its corner.
-    #[allow(clippy::type_complexity)]
-    pub fn under(
-        &self,
-        at: Point<f64, Logical>,
-    ) -> Option<(WindowId, Option<(WlSurface, Point<f64, Logical>)>)> {
+    /// What is under a point.
+    pub fn under(&self, at: Point<f64, Logical>) -> Option<Hit> {
+        let point = knead_core::Point { x: at.x, y: at.y };
         for placed in self.world.visible() {
+            let tabs = self.world.tabs(placed.id);
+            if let Some((id, _)) = tabs
+                .iter()
+                .flat_map(|t| &t.tabs)
+                .find(|(_, r)| r.contains(point))
+            {
+                return Some(Hit::Tab(*id));
+            }
             let Some(window) = self.windows.get(&placed.id) else {
                 continue;
             };
+            if placed.picture {
+                if placed.rect.contains(point) {
+                    return Some(Hit::Picture(placed.id));
+                }
+                continue;
+            }
             let border = if placed.fullscreen {
                 0.0
             } else {
@@ -478,12 +515,16 @@ impl Knead {
                     .map(|(s, p)| (s, p.to_f64() + origin))
             };
             if let Some(popup) = find(WindowSurfaceType::POPUP | WindowSurfaceType::SUBSURFACE) {
-                return Some((placed.id, Some(popup)));
+                return Some(Hit::Window(placed.id, Some(popup)));
             }
-            if placed.rect.contains(knead_core::Point { x: at.x, y: at.y }) {
+            if placed.rect.contains(point) {
                 let kind = WindowSurfaceType::TOPLEVEL | WindowSurfaceType::SUBSURFACE;
-                return Some((placed.id, find(kind)));
+                let inside = content.contains(point).then(|| find(kind)).flatten();
+                return Some(Hit::Window(placed.id, inside));
             }
+        }
+        if self.world.zoomed() {
+            return self.world.workspace_at(point).map(Hit::Workspace);
         }
         None
     }
@@ -536,36 +577,6 @@ impl Knead {
             self.start_frame_timer();
         }
         self.time_frame(begun.elapsed());
-    }
-
-    fn scene(&self) -> Vec<Item> {
-        let look = &self.world.look;
-        self.world
-            .visible()
-            .into_iter()
-            .filter_map(|placed| {
-                let window = self.windows.get(&placed.id)?;
-                let border = (!placed.fullscreen).then_some(Border {
-                    width: look.border,
-                    colour: if placed.focused {
-                        look.active_border
-                    } else {
-                        look.inactive_border
-                    },
-                });
-                let r = placed.rect.inset(border.map_or(0.0, |b| b.width));
-                Some(Item {
-                    key: placed.id.0,
-                    surface: window.toplevel()?.wl_surface().clone(),
-                    rect: Rectangle::new((r.x, r.y).into(), (r.w, r.h).into()),
-                    geometry: window.geometry(),
-                    stretch: placed.moving,
-                    alpha: placed.alpha,
-                    border,
-                    lifted: placed.lifted,
-                })
-            })
-            .collect()
     }
 
     /// Tell the apps on screen they can draw again. Hidden ones are left to
