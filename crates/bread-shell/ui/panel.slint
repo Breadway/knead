@@ -398,6 +398,168 @@ component Scenes inherits VerticalLayout {
     if root.trouble != "": Sub { text: root.trouble; color: Theme.amber; }
 }
 
+component HeldRow inherits Rectangle {
+    in property <Item> item;
+    property <length> from-x;
+    property <length> from-y;
+    property <bool> gone;
+    height: 46px;
+    border-radius: 12px;
+    background: area.has-hover ? Theme.raise2 : transparent;
+    accessible-role: button;
+    accessible-label: "Copy " + item.title;
+    accessible-action-default => { Act.run("hold-copy:" + item.id); }
+    area := Press {
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                root.from-x = self.mouse-x;
+                root.from-y = self.mouse-y;
+                root.gone = false;
+            }
+        }
+        moved => {
+            if (!root.gone && (abs(self.mouse-x - root.from-x) > 7px || abs(self.mouse-y - root.from-y) > 7px)) {
+                root.gone = true;
+                Act.run("hold-drag:" + item.id);
+            }
+        }
+        clicked => { if (!root.gone) { Act.run("hold-copy:" + item.id); } }
+    }
+    Glyph { x: 14px; name: item.icon; }
+    Words { x: 46px; y: 6px; width: parent.width - 90px; text: item.title; overflow: elide; }
+    Sub { x: 46px; y: 25px; width: parent.width - 90px; text: item.note; overflow: elide; }
+    bin := Press {
+        x: parent.width - 36px;
+        width: 30px;
+        height: 30px;
+        clicked => { Act.run("hold-drop:" + item.id); }
+        accessible-role: button;
+        accessible-label: "Remove " + item.title;
+        accessible-action-default => { Act.run("hold-drop:" + item.id); }
+        Glyph { name: "x"; size: 14px; tint: bin.has-hover ? Theme.fg : Theme.mute; }
+    }
+}
+
+component Hold inherits VerticalLayout {
+    in property <[Item]> items;
+    Title {
+        text: "Drop shelf";
+        if root.items.length > 0: Button { text: "Clear"; small: true; clicked => { Act.run("hold-clear"); } }
+    }
+    for item in root.items: HeldRow { item: item; }
+    Sub {
+        min-height: 34px;
+        text: root.items.length == 0 ? "Drag files, text or images onto the bar." : "Drag one onto a window to use it there, or click to copy it.";
+    }
+}
+
+// Follows the mouse while something is dragged out.
+export component Ghost inherits Window {
+    in property <string> sign;
+    in property <string> text;
+    out property <length> wide: row.preferred-width;
+    background: transparent;
+    default-font-family: Theme.font;
+    Rectangle {
+        border-radius: 12px;
+        background: Theme.raise2;
+        border-width: 1px;
+        border-color: Theme.accent;
+        row := HorizontalLayout {
+            x: 0;
+            padding-left: 12px;
+            padding-right: 14px;
+            spacing: 9px;
+            VerticalLayout { alignment: center; Glyph { name: root.sign; tint: Theme.accent; } }
+            Words { text: root.text; }
+        }
+    }
+}
+
+component Tabs inherits HorizontalLayout {
+    in property <string> view;
+    min-height: 40px;
+    spacing: 6px;
+    VerticalLayout { alignment: center; Button { text: "Automations"; primary: root.view == "auto"; clicked => { if (root.view != "auto") { Act.run("open:auto"); } } } }
+    VerticalLayout { alignment: center; Button { text: "History"; primary: root.view == "log"; clicked => { if (root.view != "log") { Act.run("open:log"); } } } }
+    Rectangle { horizontal-stretch: 1; }
+    VerticalLayout { alignment: center; Button { text: "New"; clicked => { Act.run("open:build"); } } }
+}
+
+component Automations inherits VerticalLayout {
+    in property <[Item]> rules;
+    in property <string> trouble;
+    spacing: 4px;
+    Tabs { view: "auto"; }
+    for rule in root.rules: HorizontalLayout {
+        min-height: 46px;
+        spacing: 8px;
+        Words { text: rule.title; wrap: word-wrap; horizontal-stretch: 1; color: rule.on ? Theme.fg : Theme.mute; }
+        VerticalLayout { alignment: center; Button { text: "Try"; small: true; clicked => { Act.run("auto-try:" + rule.id); } } }
+        VerticalLayout { alignment: center; Button { icon: "x"; small: true; clicked => { Act.run("auto-remove:" + rule.id); } } }
+        VerticalLayout { alignment: center; Switch { on: rule.on; clicked => { Act.run("auto-flip:" + rule.id); } } }
+    }
+    if root.rules.length == 0: Sub { min-height: 40px; text: "No automations yet. breadd runs them, and keeps them in rules.toml."; }
+    if root.trouble != "": Sub { text: root.trouble; color: Theme.amber; wrap: word-wrap; }
+}
+
+component Past inherits VerticalLayout {
+    in property <[Item]> past;
+    in property <string> trouble;
+    spacing: 4px;
+    Tabs { view: "log"; }
+    Rows { items: root.past; }
+    if root.past.length == 0 && root.trouble == "": Sub { min-height: 40px; text: "Nothing has run today."; }
+    if root.trouble != "": Sub { min-height: 40px; text: root.trouble; color: Theme.amber; }
+}
+
+component Choices inherits VerticalLayout {
+    in property <[Item]> items;
+    spacing: 6px;
+    for line in ceil(root.items.length / 3): HorizontalLayout {
+        spacing: 6px;
+        alignment: start;
+        for column in min(3, root.items.length - line * 3): Button {
+            width: 198px;
+            small: true;
+            text: root.items[line * 3 + column].title;
+            primary: root.items[line * 3 + column].on;
+            clicked => { Act.run(root.items[line * 3 + column].id); }
+        }
+    }
+}
+
+component Build inherits VerticalLayout {
+    in property <[Item]> events;
+    in property <[Item]> deeds;
+    in property <string> sentence;
+    in property <string> code;
+    in property <string> trouble;
+    Title { text: "New automation"; }
+    Section { text: "When"; }
+    Choices { items: root.events; }
+    Section { text: "Then"; }
+    Choices { items: root.deeds; }
+    Words { min-height: 52px; text: root.sentence; font-size: 16px; wrap: word-wrap; }
+    Rectangle {
+        border-radius: 12px;
+        background: Theme.raise;
+        VerticalLayout {
+            padding: 12px;
+            Text { text: root.code; color: Theme.mute; font-family: Theme.mono; font-size: 12px; wrap: word-wrap; }
+        }
+    }
+    HorizontalLayout {
+        padding-top: 14px;
+        spacing: 8px;
+        alignment: start;
+        Button { text: "Save"; primary: true; clicked => { Act.run("auto-save"); } }
+        Button { text: "Try it"; clicked => { Act.run("auto-try"); } }
+        Button { text: "Cancel"; clicked => { Act.run("open:auto"); } }
+    }
+    if root.trouble != "": Sub { min-height: 34px; text: root.trouble; color: Theme.amber; }
+}
+
 export struct Wall {
     path: string,
     name: string,
@@ -566,6 +728,14 @@ export component Panel inherits Window {
     in property <[Wall]> walls;
     in property <[Item]> tones;
     in property <string> wall-trouble;
+    in property <[Item]> held;
+    in property <[Item]> rules;
+    in property <[Item]> past;
+    in property <[Item]> events;
+    in property <[Item]> deeds;
+    in property <string> sentence;
+    in property <string> code;
+    in property <string> auto-trouble;
 
     in property <string> live-what;
     in property <string> live-big;
@@ -600,6 +770,10 @@ export component Panel inherits Window {
             if root.view == "pad": Pad { kinds: root.kinds; hint: root.pad-hint; }
             if root.view == "scenes": Scenes { scenes: root.scenes; can-save: root.scene-can-save; trouble: root.scene-trouble; }
             if root.view == "paper": Papers { walls: root.walls; tones: root.tones; trouble: root.wall-trouble; }
+            if root.view == "hold": Hold { items: root.held; }
+            if root.view == "auto": Automations { rules: root.rules; trouble: root.auto-trouble; }
+            if root.view == "log": Past { past: root.past; trouble: root.auto-trouble; }
+            if root.view == "build": Build { events: root.events; deeds: root.deeds; sentence: root.sentence; code: root.code; trouble: root.auto-trouble; }
             if root.view == "live": Live { what: root.live-what; big: root.live-big; part: root.live-part; buttons: root.live-buttons; }
         }
     }

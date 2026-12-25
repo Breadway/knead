@@ -547,6 +547,8 @@ impl Shell {
             act("text", "Copy text"),
             act("pin", "Pin"),
         ];
+        let file = (!copy_only).then(|| path.display().to_string());
+        std::thread::spawn(move || crate::breadd::captured(file.as_deref()));
         self.shots.last = Some(path);
         self.say(
             host,

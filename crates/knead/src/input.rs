@@ -321,6 +321,9 @@ impl Knead {
     where
         T: Into<smithay::backend::input::InputTime>,
     {
+        if self.carrying.is_some() {
+            self.queue_redraw();
+        }
         let moved = at - self.pointer_at;
         self.pointer_at = at;
         match self.held.mouse {

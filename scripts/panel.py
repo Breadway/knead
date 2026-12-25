@@ -6,10 +6,14 @@ It has its own message bus and home folder, and changes no real settings.
 """
 
 import os
+import json
+import socket
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
+from urllib.parse import unquote
 
 sys.path.insert(0, os.path.dirname(__file__))
 import smoke
@@ -27,6 +31,32 @@ smoke.KEYS = KEYS
 def write(keys, text):
     for c in text:
         keys.tap(c, *([smoke.SHIFT] if c == "*" else []))
+
+
+class Breadd:
+    """Stands in for the real one. Remembers what it was asked."""
+
+    def __init__(self):
+        folder = os.environ["XDG_RUNTIME_DIR"] + "/bread"
+        os.makedirs(folder)
+        self.asked = []
+        self.server = socket.socket(socket.AF_UNIX)
+        self.server.bind(folder + "/breadd.sock")
+        self.server.listen()
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        while True:
+            client = self.server.accept()[0]
+            line = client.makefile().readline()
+            if line:
+                ask = json.loads(line)
+                self.asked.append(ask)
+                now = int(time.time() * 1000)
+                past = [{"event": "bread.ram.pressure", "timestamp": now}, {"event": "bread.power.ac.disconnected", "timestamp": now}]
+                result = past if ask["method"] == "events.replay" else {"ok": True}
+                client.sendall(json.dumps({"id": ask["id"], "result": result}).encode() + b"\n")
+            client.close()
 
 
 def prepare():
@@ -190,6 +220,82 @@ def screenshots(keys):
     time.sleep(0.3)
 
 
+def shelf(keys):
+    offered, log = HOME + "/a file & more.txt", HOME + "/drops"
+    with open(offered, "w") as f:
+        f.write("held")
+    keys.tap("3", ALT)
+    time.sleep(0.8)
+    before = len(windows())
+    app = subprocess.Popen([os.path.dirname(os.path.abspath(__file__)) + "/dragapp.py", offered, log], env={**os.environ, "GDK_BACKEND": "wayland", "NO_AT_BRIDGE": "1"})
+    smoke.apps.append(app)
+    until("the drag app opens", lambda: len(windows()) == before + 1)
+    time.sleep(1)
+
+    def drag(start, end, name):
+        keys.move(*start)
+        keys.button(smoke.LEFT, 1)
+        keys.glide(start, end, 30)
+        time.sleep(0.6)
+        shot(name)
+        check("no panel is in the way", pixels(300, 160, 1, 1)[0][0] == (0xF6, 0xF5, 0xF4), pixels(300, 160, 1, 1)[0][0])
+        keys.button(smoke.LEFT, 0)
+        time.sleep(0.9)
+
+    drag((900, 700), (700, 20), "to-bar")
+    keys.tap("y", ALT)
+    time.sleep(0.8)
+    shot("held")
+    drag((100, 110), (900, 800), "from-bar")
+    until("a held file can be dropped on a window", lambda: os.path.exists(log), 2)
+    dropped = open(log).read().strip() if os.path.exists(log) else ""
+    check("and is the same file", unquote(dropped) == "file://" + offered, dropped)
+    keys.tap("y", ALT)
+    time.sleep(0.7)
+    shot("held-after")
+    # Two rows down, where the file was.
+    check("it leaves the shelf", pixels(300, 190, 1, 1)[0][0] == (0xF6, 0xF5, 0xF4), pixels(300, 190, 1, 1)[0][0])
+    keys.tap("esc")
+    time.sleep(0.5)
+    app.kill()
+    smoke.apps.remove(app)
+    until("the drag app closes", lambda: len(windows()) == before)
+    keys.tap("1", ALT)
+    time.sleep(0.8)
+
+
+def automations(keys):
+    rules = HOME + "/.config/bread/rules.toml"
+    os.makedirs(os.path.dirname(rules), exist_ok=True)
+    written = '# By hand\n[[rule]]\non = "power.ac.disconnected"\nnotify = "Unplugged"\n'
+    with open(rules, "w") as f:
+        f.write(written)
+    keys.tap("a", ALT)
+    time.sleep(0.8)
+    shot("auto")
+    # Its switch, at the right of the first row.
+    left = 1920 - 420 - 300
+    keys.click(left + 600 - 36, 40 + 8 + 40 + 4 + 23)
+    time.sleep(0.6)
+    check("a rule can be switched off", "[[rule-off]]" in open(rules).read(), open(rules).read())
+    check("and breadd is told", BREADD.asked[-1]["method"] == "modules.reload", BREADD.asked[-1])
+    keys.click(left + 600 - 36, 40 + 8 + 40 + 4 + 23)
+    time.sleep(0.6)
+    check("and on again, as it was written", open(rules).read() == written, open(rules).read())
+    keys.tap("esc")
+    time.sleep(0.5)
+    do("panel", open="log")
+    time.sleep(1)
+    shot("log")
+    keys.tap("esc")
+    time.sleep(0.5)
+    do("panel", open="build")
+    time.sleep(0.9)
+    shot("build")
+    keys.tap("esc")
+    time.sleep(0.5)
+
+
 def wallpapers(keys):
     folder = HOME + "/Pictures/Wallpapers"
     os.makedirs(folder)
@@ -254,6 +360,8 @@ def wallpapers(keys):
 
 
 def main():
+    global BREADD
+    BREADD = Breadd()
     db = prepare()
     keys = smoke.Input()
     terminal("under", "-o", "background=#205060")
@@ -352,6 +460,8 @@ def main():
 
     scenes(keys)
     screenshots(keys)
+    shelf(keys)
+    automations(keys)
     wallpapers(keys)
 
     pid = subprocess.check_output(["pgrep", "-n", "bread-shell"], text=True).strip()

@@ -78,11 +78,27 @@ fn run(command: &[String]) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// The Knead this was started in, or else any that is running: breadd runs
+/// commands from outside.
+fn connect() -> Result<UnixStream> {
+    if let Some(path) = std::env::var_os("KNEAD_SOCKET") {
+        return UnixStream::connect(&path)
+            .with_context(|| format!("could not reach Knead at {}", path.display()));
+    }
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is not set")?;
+    let files = std::fs::read_dir(dir)?.flatten().map(|f| f.path());
+    files
+        .filter(|p| {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            name.starts_with("knead-") && name.ends_with(".sock")
+        })
+        .find_map(|p| UnixStream::connect(p).ok())
+        .context("Knead is not running")
+}
+
 fn message(args: &[String]) -> Result<ExitCode> {
     let [json] = args else { bail!("{USAGE}") };
-    let path = std::env::var_os("KNEAD_SOCKET").context("KNEAD_SOCKET is not set")?;
-    let mut stream = UnixStream::connect(&path)
-        .with_context(|| format!("could not reach Knead at {}", path.display()))?;
+    let mut stream = connect()?;
     writeln!(stream, "{}", json.trim())?;
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line)?;

@@ -30,6 +30,8 @@ use crate::{
     system::{self, Topic},
 };
 
+mod auto;
+mod hold;
 mod paper;
 mod shot;
 
@@ -129,6 +131,8 @@ pub struct Shell {
     scene_trouble: String,
     shots: shot::Shots,
     papers: paper::Papers,
+    held: hold::Held,
+    auto: auto::Automations,
     look: Value,
 }
 
@@ -272,6 +276,8 @@ impl Shell {
             scene_trouble: String::new(),
             shots: shot::Shots::default(),
             papers: paper::Papers::default(),
+            held: hold::Held::default(),
+            auto: auto::Automations::default(),
             look: Value::Null,
             view: String::new(),
             anchor: 0.0,
@@ -325,6 +331,7 @@ impl Shell {
             shell.read(topic);
         }
         shell.to.job(|| Message::Apps(find::apps()));
+        shell.bar.set_automations(crate::breadd::is_running());
         shell.start_papers();
         shell.minute(host);
         shell.vitals(host);
@@ -477,6 +484,9 @@ impl Shell {
             "live" => 320,
             "scenes" => 760,
             "paper" => 720,
+            "hold" => 380,
+            "auto" | "log" => 600,
+            "build" => 640,
             _ => 520,
         }
     }
@@ -487,7 +497,7 @@ impl Shell {
         }
         let known = [
             "control", "wifi", "bt", "system", "media", "clock", "find", "clip", "pad", "live",
-            "scenes", "paper",
+            "scenes", "paper", "hold", "auto", "log", "build",
         ];
         if !known.contains(&view) {
             tracing::warn!("there is no panel called {view}");
@@ -497,6 +507,8 @@ impl Shell {
         // Opened by a key: rise from where its part of the bar is.
         self.anchor = anchor.unwrap_or(match view {
             "control" | "wifi" | "bt" | "system" => host.width as f32,
+            "hold" => 180.0,
+            "auto" | "log" | "build" => host.width as f32 - 420.0,
             _ => host.width as f32 / 2.0,
         });
         self.armed.clear();
@@ -526,6 +538,11 @@ impl Shell {
             "media" => self.read(Topic::Media),
             "system" => self.sample(),
             "paper" => self.open_papers(),
+            "auto" | "build" => self.open_automations(),
+            "log" => {
+                self.open_automations();
+                self.read_past();
+            }
             "scenes" => {
                 self.scenes = scenes::load();
                 self.scene_trouble.clear();
@@ -606,6 +623,8 @@ impl Shell {
             "live" => self.fill_live(),
             "scenes" => self.fill_scenes(),
             "paper" => self.fill_papers(),
+            "hold" => self.fill_held(),
+            "auto" | "log" | "build" => self.fill_auto(),
             _ => {}
         }
     }
@@ -1552,6 +1571,8 @@ impl Shell {
             "power" => self.power(host, rest),
             "shot" => self.shoot(host, rest),
             "paper" => self.recolour(Some(rest.into())),
+            verb if verb.starts_with("hold-") => self.hold_act(host, verb, rest),
+            verb if verb.starts_with("auto-") => self.auto_act(host, verb, rest),
             "tone" => {
                 self.set_tone(rest);
                 if from_find {
@@ -1786,6 +1807,10 @@ impl App for Shell {
                 kept,
                 copy_only,
             } => self.stored(host, title, size, kept, copy_only),
+            Message::Dropped(kind, bytes) => self.dropped(host, &kind, bytes),
+            Message::DragOver(over) => self.bar.set_catching(over),
+            Message::DragEnded(taken) => self.drag_ended(host, taken),
+            Message::Past(found) => self.past(host, found),
             Message::Paper(path, picture) => self.paper(host, path, &picture),
             Message::Coloured(trouble) => self.coloured(host, trouble),
             Message::Lines(path, lines) => self.found_text(&path, lines),
