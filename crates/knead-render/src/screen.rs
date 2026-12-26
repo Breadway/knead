@@ -55,6 +55,8 @@ pub struct Found {
     /// The mode it is made for.
     pub best: PixelSize,
     pub sizes: Vec<PixelSize>,
+    /// Every size and rate, best first.
+    pub modes: Vec<(PixelSize, f64)>,
 }
 
 /// One picture, and the screens that show it.
@@ -113,6 +115,8 @@ pub struct Screen {
     timer: Option<GpuTimer>,
     node: Option<DrmNode>,
     active: bool,
+    /// Nobody is there, so nothing is shown.
+    dark: bool,
 }
 
 /// The first row of these framebuffers is the top of the screen.
@@ -162,6 +166,14 @@ fn describe(info: &connector::Info) -> Found {
     let best = preferred.map_or(sizes[0], DrmMode::size);
     sizes.sort_unstable();
     sizes.dedup();
+    let mut modes: Vec<_> = usable(info).map(|m| (m.size(), rate_of(m))).collect();
+    let area = |(w, h): PixelSize| u32::from(w) * u32::from(h);
+    modes.sort_by(|a, b| {
+        let first = (b.0 == best).cmp(&(a.0 == best));
+        let larger = area(b.0).cmp(&area(a.0));
+        first.then(larger).then(b.1.total_cmp(&a.1))
+    });
+    modes.dedup();
     Found {
         name: name_of(info),
         built_in: matches!(
@@ -170,6 +182,7 @@ fn describe(info: &connector::Info) -> Found {
         ),
         best,
         sizes,
+        modes,
     }
 }
 
@@ -205,6 +218,7 @@ impl Screen {
             timer,
             node,
             active: true,
+            dark: false,
         };
         let plans = plans(&screen.found()?);
         if plans.is_empty() {
@@ -438,7 +452,8 @@ impl Screen {
     /// Whether a frame of a picture can be drawn now, on any screen. If not,
     /// [`Self::presented`] or [`Self::resume`] will come first.
     pub fn ready(&self, main: &str) -> bool {
-        self.active && self.heads.iter().any(|h| h.main == main && !h.pending)
+        let free = |h: &Head| h.main == main && !h.pending;
+        self.active && !self.dark && self.heads.iter().any(free)
     }
 
     /// A frame is on its way, so another will be asked for.
@@ -448,7 +463,8 @@ impl Screen {
 
     /// A screen still shows an older picture than others that mirror it.
     pub fn behind(&self, main: &str) -> bool {
-        self.active && self.heads.iter().any(|h| h.main == main && h.stale)
+        let late = |h: &Head| h.main == main && h.stale;
+        self.active && !self.dark && self.heads.iter().any(late)
     }
 
     /// The last frame is on the screen. Says which picture it was.
@@ -457,6 +473,27 @@ impl Screen {
         let head = heads.find(|h| h.compositor.crtc() == crtc)?;
         head.presented();
         Some(head.main.clone())
+    }
+
+    /// What a screen shows now: its size and rate, and the picture's screen.
+    pub fn now(&self, name: &str) -> Option<(PixelSize, f64, &str)> {
+        let head = self.heads.iter().find(|h| h.name == name)?;
+        Some((head.mode.size(), rate_of(&head.mode), &head.main))
+    }
+
+    /// Turn the screens themselves off. The next frame turns them on again.
+    pub fn set_dark(&mut self, dark: bool) {
+        self.dark = dark;
+        for head in &mut self.heads {
+            if dark && self.active {
+                if let Err(error) = head.compositor.clear() {
+                    warn!("{} did not turn off: {error}", head.name);
+                }
+                head.pending = false;
+            }
+            head.compositor.reset_buffers();
+            head.stale = true;
+        }
     }
 
     /// Another console has the screen now.

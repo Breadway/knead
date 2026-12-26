@@ -67,6 +67,7 @@ use smithay::{
 use tracing::{info, warn};
 
 use crate::{
+    away::Away,
     capture::Capture,
     desk::{Frames, Monitor},
     focus::Focus,
@@ -131,6 +132,7 @@ pub struct Knead {
     pub carrying: Option<Option<WlSurface>>,
     pub restoring: Option<Restoring>,
     pub capture: Capture,
+    pub away: Away,
     pub subscribers: Vec<std::os::unix::net::UnixStream>,
     pub last_told: serde_json::Value,
 
@@ -327,6 +329,7 @@ impl Knead {
                 ..Frames::default()
             },
             lid_closed: false,
+            away: Away::new(&dh, &handle),
             seat,
             held: Held::default(),
             pointer_at: (0.0, 0.0).into(),

@@ -26,7 +26,8 @@ const SETTLE: Duration = Duration::from_millis(100);
 const MAX_ROUNDS: usize = 32;
 /// Written by the wallpaper picker, beside the user's Lua.
 const LOOK_FILE: &str = "look.json";
-const JSON_FILES: [&str; 3] = ["binds.json", "settings.json", "monitors.json"];
+const PREFERENCES: &str = "bos-settings-v2.json";
+const JSON_FILES: [&str; 4] = ["binds.json", "settings.json", "monitors.json", PREFERENCES];
 
 #[derive(Default)]
 pub struct Scripts {
@@ -124,6 +125,11 @@ fn load(state: Value) -> Loaded {
             }
             Err(error) => problems.push(format!("settings.json: {error}")),
         }
+    }
+    // Only there once something in it was changed.
+    let preferences = json_dir().and_then(|d| std::fs::read_to_string(d.join(PREFERENCES)).ok());
+    if let Some(text) = preferences {
+        config::add_inputs(&mut inputs, &text);
     }
     // Chosen in the panel, so it wins over the file above but not over Lua.
     if let Some(text) = lua_dir().and_then(|d| std::fs::read_to_string(d.join(LOOK_FILE)).ok())

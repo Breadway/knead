@@ -128,11 +128,14 @@ fn send(stream: &mut &UnixStream, reply: &impl serde::Serialize) -> std::io::Res
 
 impl Knead {
     fn answer(&mut self, request: Request) -> Reply {
-        if self.locked() && !matches!(request, Request::Stats) {
+        if self.locked() && !matches!(request, Request::Stats | Request::Screens { .. }) {
             return Reply::failed("the screen is locked");
         }
         match request {
             Request::State => Reply::done(Some(self.describe())),
+            Request::Monitors => Reply::done(Some(self.describe_monitors())),
+            Request::Screens { on } if self.power_screens(on) => Reply::done(None),
+            Request::Screens { .. } => Reply::failed("this Knead runs in a window"),
             Request::Stats => Reply::done(serde_json::to_value(self.take_stats()).ok()),
             Request::Reload => match self.reload() {
                 Ok(()) => Reply::done(None),

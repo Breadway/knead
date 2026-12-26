@@ -16,7 +16,7 @@ use smithay::{
     reexports::{
         calloop::LoopHandle,
         drm::control::crtc,
-        input::{Device, DeviceCapability, Libinput},
+        input::{ClickMethod, Device, DeviceCapability, Libinput},
         rustix::fs::OFlags,
     },
 };
@@ -31,7 +31,7 @@ pub struct Tty {
     session: LibSeatSession,
     libinput: Libinput,
     devices: Vec<Device>,
-    inputs: Inputs,
+    pub inputs: Inputs,
 }
 
 /// The number of the console a key asks for.
@@ -117,7 +117,15 @@ fn set_up(device: &mut Device, inputs: &Inputs) {
         let _ = device.config_accel_set_speed(inputs.sensitivity);
     }
     if device.config_dwt_is_available() {
-        let _ = device.config_dwt_set_enabled(true);
+        let _ = device.config_dwt_set_enabled(inputs.quiet_typing);
+    }
+    let click = if inputs.click_corners {
+        ClickMethod::ButtonAreas
+    } else {
+        ClickMethod::Clickfinger
+    };
+    if device.config_click_methods().contains(&click) {
+        let _ = device.config_click_set_method(click);
     }
 }
 

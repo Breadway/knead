@@ -142,6 +142,7 @@ impl Knead {
     }
 
     pub fn input<B: InputBackend>(&mut self, event: InputEvent<B>) {
+        self.someone_is_here(&event);
         match event {
             InputEvent::GestureSwipeBegin { .. }
             | InputEvent::GestureSwipeUpdate { .. }
@@ -648,13 +649,14 @@ impl Knead {
         }
         self.held.wheel = 0.0;
 
+        let speed = self.tty.as_ref().map_or(1.0, |t| t.inputs.scroll_factor);
         let mut frame = AxisFrame::new(event.time()).source(event.source());
         for axis in [Axis::Horizontal, Axis::Vertical] {
-            let value = amount(axis);
+            let value = amount(axis) * speed;
             if value != 0.0 {
                 frame = frame.value(axis, value);
                 if let Some(steps) = event.amount_v120(axis) {
-                    frame = frame.v120(axis, steps as i32);
+                    frame = frame.v120(axis, (steps * speed) as i32);
                 }
             } else if event.source() == AxisSource::Finger && event.amount(axis) == Some(0.0) {
                 frame = frame.stop(axis);

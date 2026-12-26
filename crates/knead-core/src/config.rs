@@ -356,6 +356,11 @@ pub struct Inputs {
     pub tap: bool,
     /// From -1 to 1.
     pub sensitivity: f64,
+    pub scroll_factor: f64,
+    /// The touchpad does nothing while keys are pressed.
+    pub quiet_typing: bool,
+    /// The corners of the touchpad are buttons, instead of counting fingers.
+    pub click_corners: bool,
 }
 
 impl Default for Inputs {
@@ -367,6 +372,9 @@ impl Default for Inputs {
             natural_scroll: true,
             tap: true,
             sensitivity: 0.0,
+            scroll_factor: 1.0,
+            quiet_typing: true,
+            click_corners: false,
         }
     }
 }
@@ -382,7 +390,22 @@ pub fn parse_inputs(text: &str) -> Inputs {
         natural_scroll: on("natural_scroll"),
         tap: on("tap_to_click"),
         sensitivity: all["sensitivity"].as_f64().unwrap_or(0.0).clamp(-1.0, 1.0),
+        ..Inputs::default()
     }
+}
+
+/// Use what BOS Settings keeps in `bos-settings-v2.json`, which it has Hyprland
+/// read last.
+pub fn add_inputs(inputs: &mut Inputs, text: &str) {
+    let all: Value = serde_json::from_str(text).unwrap_or_default();
+    let on = |name: &str, now: bool| all[name].as_bool().unwrap_or(now);
+    let number = |name: &str, now: f64| all[name].as_f64().unwrap_or(now);
+    inputs.natural_scroll = on("natural_scroll", inputs.natural_scroll);
+    inputs.tap = on("tap_to_click", inputs.tap);
+    inputs.quiet_typing = on("disable_while_typing", inputs.quiet_typing);
+    inputs.sensitivity = number("pointer_speed", inputs.sensitivity).clamp(-1.0, 1.0);
+    inputs.scroll_factor = number("scroll_factor", inputs.scroll_factor).clamp(0.1, 5.0);
+    inputs.click_corners = all["click_method"] == "buttonareas";
 }
 
 /// Apply a file of settings on top of others. Returns what was wrong with any
@@ -514,5 +537,17 @@ mod tests {
         );
         assert_eq!(look.blur(), None);
         assert_eq!(parse_look(r#"{"blur_passes":0}"#).unwrap().0.blur(), None);
+    }
+
+    #[test]
+    fn preferences_win_over_settings() {
+        let mut inputs = parse_inputs(r#"{"natural_scroll":true,"sensitivity":0.5}"#);
+        add_inputs(&mut inputs, "not json");
+        assert_eq!((inputs.natural_scroll, inputs.sensitivity), (true, 0.5));
+        let text = r#"{"natural_scroll":false,"pointer_speed":-3,"scroll_factor":2,"click_method":"buttonareas","disable_while_typing":false}"#;
+        add_inputs(&mut inputs, text);
+        assert_eq!((inputs.natural_scroll, inputs.sensitivity), (false, -1.0));
+        assert_eq!((inputs.scroll_factor, inputs.click_corners), (2.0, true));
+        assert!(inputs.tap && !inputs.quiet_typing);
     }
 }

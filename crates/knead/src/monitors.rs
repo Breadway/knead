@@ -6,7 +6,7 @@ use knead_core::{
     mirror::{common_area, shared_size},
 };
 use knead_render::{Found, PixelSize, Plan, Wanted};
-use serde_json::Value;
+use serde_json::{Value, json};
 use smithay::desktop::layer_map_for_output;
 use tracing::{info, warn};
 
@@ -139,6 +139,38 @@ fn seen(plan: &Plan) -> (f64, f64) {
 }
 
 impl Knead {
+    /// Like `hyprctl monitors all -j`, so that one program can use both.
+    pub fn describe_monitors(&mut self) -> Value {
+        let all = settings().unwrap_or_default();
+        let mut places: Vec<_> = self
+            .others
+            .iter()
+            .map(|m| (m.output.name(), m.place))
+            .collect();
+        places.push((self.output.name(), self.place));
+        let Some(screen) = self.gfx.screen() else {
+            return json!([]);
+        };
+        let found = screen.found().unwrap_or_default();
+        let mode = |(size, rate): &(PixelSize, f64)| format!("{}x{}@{rate:.2}Hz", size.0, size.1);
+        let one = |f: &Found| {
+            let entry = entry(&all, &f.name);
+            let now = screen.now(&f.name);
+            let (size, rate, main) = now.unwrap_or((f.best, 60.0, &f.name));
+            let place = places.iter().find(|(name, _)| name == main);
+            let (x, y) = place.map_or((0.0, 0.0), |(_, r)| (r.x, r.y));
+            json!({
+                "name": f.name, "width": size.0, "height": size.1, "refreshRate": rate,
+                "x": x.round(), "y": y.round(),
+                "scale": entry.scale.unwrap_or(1.0),
+                "mirrorOf": if main == f.name { "none" } else { main },
+                "disabled": now.is_none(),
+                "availableModes": f.modes.iter().map(mode).collect::<Vec<_>>(),
+            })
+        };
+        found.iter().map(one).collect()
+    }
+
     /// Screens, the lid or `monitors.json` may have changed.
     pub fn use_monitors(&mut self) {
         let lid_closed = self.lid_closed;
@@ -237,7 +269,6 @@ impl Knead {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn laptop() -> Found {
         Found {
@@ -245,6 +276,7 @@ mod tests {
             built_in: true,
             best: (1920, 1200),
             sizes: vec![(1280, 720), (1600, 1200), (1920, 1080), (1920, 1200)],
+            modes: Vec::new(),
         }
     }
 
@@ -254,6 +286,7 @@ mod tests {
             built_in: false,
             best,
             sizes: vec![(1280, 720), best],
+            modes: Vec::new(),
         }
     }
 

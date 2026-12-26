@@ -1785,6 +1785,7 @@ impl Shell {
             "state" => self.layout(host, event.data),
             "settings" => {
                 self.settings(&event.data);
+                self.asked_to_recolour();
                 if ["paper", "control"].contains(&self.view.as_str()) {
                     self.refresh(host);
                 }

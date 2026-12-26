@@ -39,9 +39,13 @@ screen, with Super as Super. This is new: save your work first.
 - `knead --quit-after 60` quits by itself after 60 seconds, even if it is stuck
 - Ctrl+Alt+F1 to F12 switch consoles, also while it is locked
 
-It uses one screen, the built-in one if there is one. The mode and scale come
-from `monitors.json`, and the keyboard layout and scrolling from
-`settings.json`.
+Every screen that is plugged in is used, side by side, each with its own
+workspaces. Modes, scales, places and mirroring come from `monitors.json`. The
+keyboard layout and scrolling come from `settings.json`, and then from
+`bos-settings-v2.json`. BOS Settings edits all of these, and they apply at once.
+
+`knead msg '{"request":"monitors"}'` lists the screens. `knead screen off` turns
+them off until something is touched, and hypridle can ask for that.
 
 ## Windows
 

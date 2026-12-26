@@ -17,6 +17,10 @@ pub const MAX_LINE: usize = 64 * 1024;
 pub enum Request {
     /// Workspaces and windows.
     State,
+    /// Every screen that is plugged in, in the words `monitors.json` uses.
+    Monitors,
+    /// Turn every screen off, or on again. Moving the mouse does that too.
+    Screens { on: bool },
     /// Counters for checking that an idle desktop really is idle.
     Stats,
     /// Keep the connection open and send an [`Event`] for each change.
