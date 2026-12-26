@@ -571,12 +571,53 @@ def arranged(keys):
     do("overview")
     time.sleep(0.7)
 
+    # On the sides
+    for side in ("left", "right"):
+        reply = put(bar_position=side)
+        # The room that all windows leave at the left and right.
+        room = lambda: (min(w["rect"]["x"] for w in smoke.placed_rects()), 1920 - max(w["rect"]["x"] + w["rect"]["w"] for w in smoke.placed_rects()))
+        wanted = (66, 10) if side == "left" else (10, 66)
+        check(f"the bar goes to the {side}, and windows make room", reply["ok"] and room() == wanted and rect()["y"] == 10 and rect()["h"] == 1180, (reply, room(), rect()))
+        # In a window if the bar is not there.
+        inside = 30 if side == "left" else 1890
+        behind = lambda: [at(inside, y) for y in (420, 780)]
+        with_bar = behind()
+        shot(side)
+        for name in ("control", "find", "clock", "system"):
+            do("panel", open=name)
+            time.sleep(0.9)
+            shot(f"{side}-{name}")
+            layer = next(l for l in ask({"request": "state"})["data"]["screens"][0]["layers"] if l["name"] == "bread-shell-panel")["rect"]
+            touches = layer["x"] == 56 if side == "left" else layer["x"] + layer["w"] == 1864
+            check(f"{name} comes out of its side", touches and layer["y"] >= 0 and layer["y"] + layer["h"] <= 1200, layer)
+            do("panel", open=name)
+            time.sleep(0.6)
+        notify("-t", "1500", "Over here", "Beside the bar")
+        time.sleep(0.9)
+        shot(f"{side}-notice")
+        check("notifications are there too", at(200 if side == "left" else 1720, 1170) != under)
+        time.sleep(1.5)
+        put(bar_autohide=True)
+        check("it can hide there", room() == (10, 10) and all(a != b for a, b in zip(behind(), with_bar)), (room(), behind(), with_bar))
+        keys.move(0 if side == "left" else 1919, 600)
+        time.sleep(0.8)
+        check("its edge brings it", behind() == with_bar, (behind(), with_bar))
+        keys.move(960, 600)
+        put(bar_autohide=False)
+        do("overview")
+        time.sleep(0.9)
+        shot(f"{side}-overview")
+        do("overview")
+        time.sleep(0.7)
+
     put(bar_position="top", bar_left=["clock"], bar_middle=["workspaces"], bar_right=["control", "battery"])
     shot("rearranged")
     put(bar_position="top", bar_right=["control", "battery"], bar_hidden=["control", "clock"])
     shot("hidden-items")
     ink = lambda x, w: sum(p != at(500, 20) for row in pixels(x, 8, w, 24) for p in row)
-    check("items can be left out of any order", ink(10, 180) == 0 and ink(1800, 110) > 0, (ink(10, 180), ink(1800, 110)))
+    left_out = lambda: ink(10, 180) == 0 and ink(1800, 110) > 0
+    until("items can be left out of any order", left_out, 5)
+    check("and stay out", left_out(), (ink(10, 180), ink(1800, 110)))
     put(bar_hidden=[])
     check("and come back", ink(10, 180) > 0)
     reply = put(bar_right=["toaster"])
@@ -691,6 +732,36 @@ def dressed(keys):
     shot("sides-light")
     put(contrast=1)
     check("unless the theme says not to", settings()["text_colour"] == "rgba(b0b0b0ff)")
+
+    # Told about without being used
+    put(theme="", tone="dark")
+    listener = socket.socket(socket.AF_UNIX)
+    listener.connect(os.environ["KNEAD_SOCKET"])
+    listener.settimeout(4)
+    listener.sendall(b'{"request":"subscribe"}\n')
+    heard = listener.makefile()
+    heard.readline()
+    with open(f"{lua}/themes/broken.json", "w") as f:
+        f.write('{"no_such_thing": 1}')
+    event = {}
+    while event.get("event") != "themes":
+        event = json.loads(heard.readline())
+    listener.close()
+    listed = {t["name"]: t["wrong"] for t in event["data"]["themes"]}
+    check("a new theme file is told of", "broken" in listed, event)
+    check("with what is wrong with it", "no_such_thing" in (listed["broken"] or "") and listed["sides"] is None, listed)
+    check("and they can be asked for", ask({"request": "themes"})["data"] == event["data"])
+    before = settings()
+    told = {side: ask({"request": "theme_values", "theme": "sides", "tone": side})["data"] for side in ("light", "dark")}
+    check("asking for values changes nothing", settings() == before)
+    for side, values in told.items():
+        put(theme="sides", tone=side)
+        now = settings()
+        check(f"what is told of the {side} side is what it is", now == values, {k: (v, now.get(k)) for k, v in values.items() if now.get(k) != v})
+    refused = ask({"request": "theme_values", "theme": "broken"})
+    check("a broken theme has no values", not refused["ok"] and "no_such_thing" in refused["error"], refused)
+    os.remove(f"{lua}/themes/broken.json")
+    time.sleep(0.4)
 
     # Sizes
     put(theme="", tone="dark")
@@ -842,8 +913,7 @@ def main():
     check("and the window under it stayed", 1 in windows() and windows()[1]["rect"]["y"] == 50)
     db.close()
     do("exit")
-    time.sleep(1)
-    check("it leaves with Knead", not os.path.exists(f"/proc/{again}"))
+    until("it leaves with Knead", lambda: not os.path.exists(f"/proc/{again}"), 8)
 
 
 try:

@@ -165,6 +165,14 @@ impl Knead {
             },
             Request::Subscribe => Reply::done(None),
             Request::Settings => Reply::done(Some(self.world.look.told())),
+            Request::Themes => Reply::done(Some(self.describe_themes())),
+            Request::ThemeValues { theme, tone } => {
+                let tone = tone.map(Value::from);
+                match self.look_with(theme.as_deref(), tone.as_ref()) {
+                    Ok(look) => Reply::done(Some(look.told())),
+                    Err(why) => Reply::failed(why),
+                }
+            }
             Request::Set { values } => match self.set_look(&values) {
                 Ok(()) => Reply::done(None),
                 Err(why) => Reply::failed(why),

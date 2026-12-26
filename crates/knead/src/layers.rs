@@ -4,7 +4,7 @@
 //! app draws only the contents. Knead draws the shape around them and moves
 //! it, so an animation costs the app nothing.
 
-use knead_core::{Motion, Placed, Rect, spring::Spring};
+use knead_core::{Motion, Placed, Rect, spring::Spring, tree::Side};
 use knead_render::{Border, Item, Join, Panel, Window};
 use serde_json::{Value, json};
 use smithay::{
@@ -89,7 +89,7 @@ impl Layers {
                 || if e.low {
                     e.motion.moving()
                 } else if e.panel {
-                    e.motion.now().h > 1.0
+                    e.motion.now().h.min(e.motion.now().w) > 1.0
                 } else {
                     e.alpha.value > 0.004
                 }
@@ -108,9 +108,39 @@ fn part_of(name: &str) -> &'static str {
     }
 }
 
-/// Whether a layer belongs to the bottom of the screen.
-fn upwards(anchor: Anchor) -> bool {
-    anchor.contains(Anchor::BOTTOM) && !anchor.contains(Anchor::TOP)
+/// The edge of the screen that a layer hangs from. `bar` is where ours is, and
+/// all that comes out of it.
+fn hangs_from(anchor: Anchor, panel: bool, bar: Side) -> Side {
+    let without = |side| anchor == Anchor::all().difference(side);
+    if without(Anchor::RIGHT) {
+        Side::Left
+    } else if without(Anchor::LEFT) {
+        Side::Right
+    } else if panel && !without(Anchor::TOP) && !without(Anchor::BOTTOM) {
+        bar
+    } else if anchor.contains(Anchor::BOTTOM) && !anchor.contains(Anchor::TOP) {
+        Side::Bottom
+    } else {
+        Side::Top
+    }
+}
+
+/// A panel that is still, or again, in the edge it hangs from.
+fn folded(r: Rect, side: Side, depth: f64) -> Rect {
+    match side {
+        Side::Top => Rect { h: depth, ..r },
+        Side::Bottom => Rect::new(r.x, r.y + r.h, r.w, depth),
+        Side::Left => Rect { w: depth, ..r },
+        Side::Right => Rect::new(r.x + r.w, r.y, depth, r.h),
+    }
+}
+
+/// Along the whole edge, as a bar is.
+fn spans(r: Rect, side: Side, screen: Rect) -> bool {
+    match side {
+        Side::Top | Side::Bottom => r.w >= screen.w,
+        Side::Left | Side::Right => r.h >= screen.h,
+    }
 }
 
 fn has_content(surface: &WlSurface) -> bool {
@@ -243,8 +273,9 @@ impl Knead {
         let panel = layer.namespace().starts_with(PANEL);
         let screen = self.screen_size();
         // With the bar down there it rises out of that, like any other panel.
-        let low = panel && state.anchor == Anchor::BOTTOM && !self.world.look.bar_low;
-        let up = upwards(state.anchor);
+        let low =
+            panel && state.anchor == Anchor::BOTTOM && self.world.look.bar_side != Side::Bottom;
+        let side = hangs_from(state.anchor, panel, self.world.look.bar_side);
         let mut motion = Motion::at(rect);
         if low {
             motion = Motion::at(Rect {
@@ -254,13 +285,20 @@ impl Knead {
             motion.aim(rect);
         } else if panel {
             // Comes out of the bar, or of the screen's edge if it is the bar.
-            let w = if rect.w >= screen.w {
-                rect.w
-            } else {
-                rect.w * 0.7
-            };
-            let y = if up { rect.y + rect.h } else { rect.y };
-            motion = Motion::at(Rect::new(rect.x + (rect.w - w) / 2.0, y, w, 1.0));
+            let mut from = folded(rect, side, 1.0);
+            if !spans(rect, side, Rect::new(0.0, 0.0, screen.w, screen.h)) {
+                match side {
+                    Side::Top | Side::Bottom => {
+                        from.w *= 0.7;
+                        from.x += rect.w * 0.15;
+                    }
+                    Side::Left | Side::Right => {
+                        from.h *= 0.7;
+                        from.y += rect.h * 0.15;
+                    }
+                }
+            }
+            motion = Motion::at(from);
             motion.aim(rect);
         }
         self.layers.next += 1;
@@ -283,6 +321,7 @@ impl Knead {
 
     fn hide_layer(&mut self, layer: &LayerSurface) {
         let bottom = self.screen_size().h;
+        let bar = self.world.look.bar_side;
         if self.layers.clicked.as_ref() == Some(layer) {
             self.layers.clicked = None;
         }
@@ -301,8 +340,8 @@ impl Knead {
                 e.motion.aim(Rect { y: bottom, ..r });
             } else if e.panel {
                 let r = e.motion.target();
-                let y = if upwards(e.anchor) { r.y + r.h } else { r.y };
-                e.motion.aim(Rect { y, h: 0.0, ..r });
+                e.motion
+                    .aim(folded(r, hangs_from(e.anchor, true, bar), 0.0));
             } else {
                 e.alpha.target = 0.0;
             }
@@ -321,7 +360,12 @@ impl Knead {
         ];
         // A bar that comes and goes passes over the windows.
         if self.world.look.bar_autohide {
-            reserved[if self.world.look.bar_low { 2 } else { 0 }] = 0.0;
+            reserved[match self.world.look.bar_side {
+                Side::Top => 0,
+                Side::Right => 1,
+                Side::Bottom => 2,
+                Side::Left => 3,
+            }] = 0.0;
         }
         self.world.set_reserved(reserved);
         self.changed();
@@ -345,8 +389,13 @@ impl Knead {
 
     /// Bars leave when a window fills the screen, unless a panel is open.
     pub fn aim_bars(&mut self) {
+        let screen = self.screen_size();
+        let screen = Rect::new(0.0, 0.0, screen.w, screen.h);
+        let bar = self.world.look.bar_side;
         let open = self.layers.entries.iter().any(|e| {
-            e.panel && !e.toast && !e.low && e.mapped && e.motion.target().w < self.screen_size().w
+            let side = hangs_from(e.anchor, true, bar);
+            let is_bar = spans(e.motion.target(), side, screen);
+            e.panel && !e.toast && !e.low && e.mapped && !is_bar
         });
         let full = self.world.is_covered();
         // Something in the hand may be meant for the bar.
@@ -404,11 +453,13 @@ impl Knead {
                 }
                 let mut r = e.motion.target();
                 if away {
-                    r.y = if upwards(e.anchor) {
-                        self.screen_size().h - r.h
-                    } else {
-                        0.0
-                    };
+                    let screen = self.screen_size();
+                    match hangs_from(e.anchor, e.panel, self.world.look.bar_side) {
+                        Side::Top => r.y = 0.0,
+                        Side::Bottom => r.y = screen.h - r.h,
+                        Side::Left => r.x = 0.0,
+                        Side::Right => r.x = screen.w - r.w,
+                    }
                 }
                 let origin = Point::from((r.x, r.y));
                 if let Some((surface, offset)) =
@@ -435,10 +486,11 @@ impl Knead {
             .unwrap_or_default()
     }
 
-    /// `panel` is where the panel is now, on its way to being `full` tall.
-    fn draw_preview(&self, panel: Rect, full: f64, items: &mut Vec<Item>) {
+    /// `panel` is where the panel is now, on its way to `full`.
+    fn draw_preview(&self, panel: Rect, full: Rect, items: &mut Vec<Item>) {
         // Only once there is room, since these are not cut off by the panel.
-        let alpha = ((panel.h / full.max(1.0) - 0.9) * 10.0).clamp(0.0, 1.0);
+        let part = (panel.h / full.h.max(1.0)).min(panel.w / full.w.max(1.0));
+        let alpha = ((part - 0.9) * 10.0).clamp(0.0, 1.0);
         if alpha == 0.0 {
             return;
         }
@@ -484,23 +536,30 @@ impl Knead {
                 .filter(|e| e.layer == *level)
             {
                 let mut r = e.motion.now();
-                let up = upwards(e.anchor);
+                let side = hangs_from(e.anchor, e.panel, self.world.look.bar_side);
                 if *level == Layer::Top {
                     let away = self.layers.away();
                     if e.low {
                         // Above everything, wherever the bar is.
                     } else if e.toast {
-                        let edge = if up { screen.h - r.h } else { 0.0 };
-                        r.y += (edge - r.y) * away;
-                    } else if up {
-                        r.y += (screen.h + 20.0 - r.y) * away;
+                        match side {
+                            Side::Top => r.y -= r.y * away,
+                            Side::Bottom => r.y += (screen.h - r.h - r.y) * away,
+                            Side::Left => r.x -= r.x * away,
+                            Side::Right => r.x += (screen.w - r.w - r.x) * away,
+                        }
                     } else {
-                        // Far enough to take the curves below a bar with it.
-                        r.y -= (r.y + r.h + 20.0) * away;
+                        // Far enough to take the curves beside a bar with it.
+                        match side {
+                            Side::Top => r.y -= (r.y + r.h + 20.0) * away,
+                            Side::Bottom => r.y += (screen.h + 20.0 - r.y) * away,
+                            Side::Left => r.x -= (r.x + r.w + 20.0) * away,
+                            Side::Right => r.x += (screen.w + 20.0 - r.x) * away,
+                        }
                     }
                 }
                 if e.surface.namespace() == PREVIEWER && e.mapped {
-                    self.draw_preview(r, e.motion.target().h, items);
+                    self.draw_preview(r, e.motion.target(), items);
                 }
                 items.push(Item::Window(Window {
                     key: e.key,
@@ -531,10 +590,18 @@ impl Knead {
                         colour: look.panel,
                         alpha: 1.0,
                         border: None,
-                        join: (!e.low).then_some(Join {
-                            left: r.x < 1.0,
-                            right: r.x + r.w > screen.w - 1.0,
-                            up,
+                        join: (!e.low).then(|| {
+                            let upright = matches!(side, Side::Left | Side::Right);
+                            let (from, to, end) = match upright {
+                                true => (r.y, r.y + r.h, screen.h),
+                                false => (r.x, r.x + r.w, screen.w),
+                            };
+                            Join {
+                                start: from < 1.0,
+                                end: to > end - 1.0,
+                                back: matches!(side, Side::Bottom | Side::Right),
+                                upright,
+                            }
                         }),
                     }));
                 }

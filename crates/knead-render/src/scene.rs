@@ -80,13 +80,17 @@ pub struct Panel {
     pub join: Option<Join>,
 }
 
-/// Which screen edges a joined shape touches. It flows into those as well.
+/// How a shape hangs from what is above it, or stands on or beside it. It
+/// flows into the edges of the screen that it touches as well.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Join {
-    pub left: bool,
-    pub right: bool,
-    /// It stands on what is below it, instead of hanging from what is above.
-    pub up: bool,
+    /// It touches the left edge, or the top one if it is upright.
+    pub start: bool,
+    pub end: bool,
+    /// What it hangs from is below it, or on its right.
+    pub back: bool,
+    /// What it hangs from is on its left or right.
+    pub upright: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -633,19 +637,33 @@ impl SceneBuilder {
         let mut uniforms = shape.uniforms();
         uniforms.push(Uniform::new("colour", panel.colour));
         if let Some(join) = panel.join {
-            let curve = ((self.effects.curve * scale).round() as i32).min(area.size.h);
+            let curve = (self.effects.curve * scale).round() as i32;
+            let curve = curve.min(if join.upright {
+                area.size.w
+            } else {
+                area.size.h
+            });
             uniforms.push(Uniform::new("curve", curve as f32));
-            uniforms.push(Uniform::new("left", f32::from(u8::from(join.left))));
-            uniforms.push(Uniform::new("right", f32::from(u8::from(join.right))));
-            uniforms.push(Uniform::new("up", f32::from(u8::from(join.up))));
-            let above = if join.up { curve } else { 0 };
+            for (name, on) in [
+                ("start", join.start),
+                ("end", join.end),
+                ("back", join.back),
+                ("upright", join.upright),
+            ] {
+                uniforms.push(Uniform::new(name, f32::from(u8::from(on))));
+            }
+            let before = if join.back { curve } else { 0 };
+            let (dx, dy, dw, dh) = match join.upright {
+                true => (before, curve, curve, 2 * curve),
+                false => (curve, before, 2 * curve, curve),
+            };
             out.push(Drawable::Ring(Ring {
                 program: self.shaders.joined.clone(),
                 id: fill.clone(),
                 commit: state.commit,
                 area: Rectangle::new(
-                    (area.loc.x - curve, area.loc.y - above).into(),
-                    (area.size.w + 2 * curve, area.size.h + curve).into(),
+                    (area.loc.x - dx, area.loc.y - dy).into(),
+                    (area.size.w + dw, area.size.h + dh).into(),
                 ),
                 alpha: panel.alpha,
                 uniforms,

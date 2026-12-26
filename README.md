@@ -199,12 +199,20 @@ A theme's own colours win over the wallpaper's. One without colours follows the
 wallpaper. To try a theme until the config is next loaded, use
 `knead msg '{"request":"set","values":{"theme":"<name>"}}'`, or `""` for none.
 
+For a program that shows themes, `{"request":"themes"}` lists them, with what is
+wrong with any that cannot be used, and `{"request":"theme_values","theme":
+"<name>","tone":"light"}` tells every value as it would be with that theme.
+Neither changes the desktop. Subscribers get a `themes` event when a theme file
+is written.
+
 ### The bar, single parts and motion
 
 These work in a theme, in `look.json`, over the socket and from Lua. What is in
 `look.json` wins over the theme:
 
-- `bar_position` is `"top"` or `"bottom"`. Panels and notifications follow it.
+- `bar_position` is `"top"`, `"bottom"`, `"left"` or `"right"`. Panels and
+  notifications follow it. At the sides `bar_left` is at the top, and
+  `bar_width` says how wide the bar is.
 - `bar_left`, `bar_middle` and `bar_right` list what is in the bar, in order.
   `bar_hidden` lists what to leave out, whatever the theme's order is, such as
   `["system", "automations"]`. The names are `workspaces`, `search`, `media`,

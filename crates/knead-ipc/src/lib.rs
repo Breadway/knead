@@ -30,6 +30,14 @@ pub enum Request {
     Subscribe,
     /// Every look and spring setting.
     Settings,
+    /// The themes there are, and what is wrong with any of them.
+    Themes,
+    /// Every value as it would be with another theme, or another side of it,
+    /// `light` or `dark`. The desktop stays as it is.
+    ThemeValues {
+        theme: Option<String>,
+        tone: Option<String>,
+    },
     /// Change settings until the config is next loaded. All or nothing.
     Set {
         values: serde_json::Map<String, Value>,

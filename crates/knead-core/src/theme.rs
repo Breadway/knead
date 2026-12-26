@@ -301,6 +301,7 @@ theme! {
         opacity_line_hover: 0.55, 0.0, 1.0;
         opacity_ring: 0.5, 0.0, 1.0;
         bar_height: 40.0, 30.0, 300.0;
+        bar_width: 56.0, 30.0, 300.0;
         tab_height: 32.0, 0.0, 300.0;
         tab_room: 36.0, 0.0, 300.0;
         tab_pad: 12.0, 0.0, 500.0;

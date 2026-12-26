@@ -4,7 +4,10 @@
 
 use std::time::{Duration, Instant};
 
-use knead_core::spring::{Spring, SpringConfig};
+use knead_core::{
+    spring::{Spring, SpringConfig},
+    tree::Side,
+};
 use knead_render::{Align, Item, Label, Panel, Window};
 use smithay::{
     output::Output,
@@ -223,15 +226,16 @@ impl Knead {
         let along = |from: f64, to: f64| from + (to - from) * covered;
         let theme = &look.theme;
         let (clock_at, clock_size) = (theme.lock_clock_at, theme.lock_clock_size);
+        let mut from = self.world.bar_middle();
+        if matches!(look.bar_side, Side::Top | Side::Bottom) {
+            from.x += BAR_CLOCK;
+        }
         items.push(Item::Label(Label {
             key: ("lock clock", 0),
             text: self.lock.clock.clone(),
             at: (
-                size.w / 2.0 + along(BAR_CLOCK, 0.0),
-                along(
-                    self.world.from_bar_edge(theme.bar_height / 2.0),
-                    size.h * clock_at,
-                ),
+                along(from.x, size.w / 2.0),
+                along(from.y, size.h * clock_at),
             )
                 .into(),
             align: Align::Centre,

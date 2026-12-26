@@ -80,9 +80,10 @@ const JOINED: &str = "
 uniform float alpha;
 uniform vec4 colour;
 uniform float curve;
-uniform float left;
-uniform float right;
-uniform float up;
+uniform float start;
+uniform float end;
+uniform float back;
+uniform float upright;
 
 float hollow(vec2 p, vec2 corner, vec2 centre) {
     vec2 inside = step(corner, p) * step(p, corner + curve);
@@ -93,15 +94,22 @@ void main() {
     vec2 p = vec2(gl_FragCoord.x, fb.x * gl_FragCoord.y + fb.y);
     vec2 a = rect.xy;
     vec2 b = rect.xy + rect.zw;
-    p.y = mix(p.y, a.y + b.y - p.y, up);
-    float flat_side = p.x < (a.x + b.x) * 0.5 ? left : right;
-    // Not turned over like the rest, since distance_to() looks for itself.
-    vec4 tall = vec4(a.x, a.y - 100.0 * (1.0 - up), rect.z, rect.w + 100.0);
-    float shape = coverage(distance_to(tall, radius * (1.0 - flat_side)));
-    shape = max(shape, left > 0.5
+    // Turned so that it always hangs from something above it.
+    p = mix(p, p.yx, upright);
+    a = mix(a, a.yx, upright);
+    b = mix(b, b.yx, upright);
+    p.y = mix(p.y, a.y + b.y - p.y, back);
+    float flat_side = p.x < (a.x + b.x) * 0.5 ? start : end;
+    float rounding = radius * (1.0 - flat_side);
+    vec2 half_size = vec2(b.x - a.x, b.y - a.y + 100.0) * 0.5;
+    vec2 q = abs(p - vec2(a.x, a.y - 100.0) - half_size) - half_size + rounding;
+    float shape = coverage(min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - rounding);
+    // Only from its edge on, not into what it hangs from.
+    shape *= clamp(p.y - a.y + 0.5, 0.0, 1.0);
+    shape = max(shape, start > 0.5
         ? hollow(p, vec2(a.x, b.y), vec2(a.x + curve, b.y + curve))
         : hollow(p, vec2(a.x - curve, a.y), vec2(a.x - curve, a.y + curve)));
-    shape = max(shape, right > 0.5
+    shape = max(shape, end > 0.5
         ? hollow(p, vec2(b.x - curve, b.y), vec2(b.x - curve, b.y + curve))
         : hollow(p, vec2(b.x, a.y), vec2(b.x + curve, a.y + curve)));
     gl_FragColor = colour * alpha * shape;
@@ -160,7 +168,7 @@ impl Shaders {
                 .compile_custom_pixel_shader(pixel(BORDER), &with(&["colour", "width"]))?,
             joined: renderer.compile_custom_pixel_shader(
                 pixel(JOINED),
-                &with(&["colour", "curve", "left", "right", "up"]),
+                &with(&["colour", "curve", "start", "end", "back", "upright"]),
             )?,
             fill: renderer.compile_custom_pixel_shader(pixel(FILL), &with(&["colour"]))?,
             shadow: renderer

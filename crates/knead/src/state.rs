@@ -776,7 +776,7 @@ impl Knead {
             return;
         };
         let mut command = Command::new(&program);
-        command
+        crate::keeper::without_ours(&mut command)
             .env("WAYLAND_DISPLAY", &self.socket)
             .env("KNEAD_SOCKET", self.ipc.path())
             .env("XDG_CURRENT_DESKTOP", "Knead")
@@ -845,7 +845,7 @@ impl Knead {
 
     pub fn spawn(&self, command: &[String]) {
         // The outer shell exits at once, so nothing is left for us to reap.
-        let result = Command::new("sh")
+        let result = crate::keeper::without_ours(&mut Command::new("sh"))
             .args(["-c", "\"$@\" &", "sh"])
             .args(command)
             .envs(self.pointer_for_apps())
