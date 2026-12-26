@@ -614,7 +614,9 @@ def arranged(keys):
     shot("rearranged")
     put(bar_position="top", bar_right=["control", "battery"], bar_hidden=["control", "clock"])
     shot("hidden-items")
-    ink = lambda x, w: sum(p != at(500, 20) for row in pixels(x, 8, w, 24) for p in row)
+    def ink(x, w):
+        plain = at(500, 20)
+        return sum(p != plain for row in pixels(x, 8, w, 24) for p in row)
     left_out = lambda: ink(10, 180) == 0 and ink(1800, 110) > 0
     until("items can be left out of any order", left_out, 5)
     check("and stay out", left_out(), (ink(10, 180), ink(1800, 110)))
