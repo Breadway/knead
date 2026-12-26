@@ -2,7 +2,7 @@
 
 use smithay::{
     output::{Output, WeakOutput},
-    reexports::wayland_server::protocol::wl_shm,
+    reexports::wayland_server::protocol::{wl_buffer::WlBuffer, wl_shm},
     utils::Transform,
     wayland::{
         image_capture_source::{
@@ -29,6 +29,36 @@ pub struct Capture {
 
 fn output_of(source: &ImageCaptureSource) -> Option<Output> {
     source.user_data().get::<WeakOutput>()?.upgrade()
+}
+
+/// Put a picture in an app's memory. Says whether it fits.
+pub fn fill(buffer: &WlBuffer, picture: &[u8], (w, h): (i32, i32)) -> bool {
+    let copied = with_buffer_contents_mut(buffer, |bytes, length, data| {
+        let row = (w * 4) as usize;
+        let (offset, stride) = (data.offset as usize, data.stride as usize);
+        let rows = h as usize;
+        let fits = rows > 0
+            && data.width >= w
+            && data.height >= h
+            && stride >= row
+            && offset + stride * (rows - 1) + row <= length
+            && picture.len() >= row * rows;
+        if fits {
+            for (y, line) in picture.chunks_exact(row).take(rows).enumerate() {
+                // SAFETY: the bounds were checked just above, and the app's
+                // memory cannot overlap ours.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        line.as_ptr(),
+                        bytes.add(offset + y * stride),
+                        row,
+                    );
+                }
+            }
+        }
+        fits
+    });
+    copied.unwrap_or(false)
 }
 
 impl ImageCaptureSourceHandler for Knead {}
@@ -91,31 +121,7 @@ impl Knead {
                 frame.fail(CaptureFailureReason::Unknown);
                 continue;
             };
-            let copied = with_buffer_contents_mut(&frame.buffer(), |bytes, length, data| {
-                let row = (size.w * 4) as usize;
-                let (offset, stride) = (data.offset as usize, data.stride as usize);
-                let rows = size.h as usize;
-                let fits = data.width >= size.w
-                    && data.height >= size.h
-                    && stride >= row
-                    && offset + stride * (rows - 1) + row <= length
-                    && picture.len() >= row * rows;
-                if fits {
-                    for (y, line) in picture.chunks_exact(row).take(rows).enumerate() {
-                        // SAFETY: the bounds were checked just above, and the
-                        // app's memory cannot overlap ours.
-                        unsafe {
-                            std::ptr::copy_nonoverlapping(
-                                line.as_ptr(),
-                                bytes.add(offset + y * stride),
-                                row,
-                            );
-                        }
-                    }
-                }
-                fits
-            });
-            if copied.unwrap_or(false) {
+            if fill(&frame.buffer(), picture, (size.w, size.h)) {
                 frame.success(Transform::Normal, None, self.uptime());
             } else {
                 frame.fail(CaptureFailureReason::BufferConstraints);

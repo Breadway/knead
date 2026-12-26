@@ -2215,6 +2215,7 @@ name = "knead"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bitflags 2.13.2",
  "image",
  "knead-core",
  "knead-ipc",
@@ -2227,6 +2228,9 @@ dependencies = [
  "smithay",
  "tracing",
  "tracing-subscriber",
+ "wayland-backend",
+ "wayland-scanner",
+ "wayland-server",
  "zbus",
 ]
 

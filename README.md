@@ -176,6 +176,17 @@ removed on a normal exit.
 Before the computer sleeps, Knead locks the screen and asks logind to wait until
 the lock is showing, for 4 seconds at most.
 
+## Sharing the screen
+
+Apps such as Discord and browsers share a screen or a window through
+`xdg-desktop-portal-hyprland`, which Knead speaks the protocols of. Copy
+`data/knead-portals.conf` to `~/.config/xdg-desktop-portal/` so that it is used.
+
+The bar says "Sharing" while an app is watching. A shared window keeps updating
+on another workspace, and nothing is sent while the screen is locked. If another
+desktop is running on another console, the portal belongs to that one, so log out
+of it first.
+
 ## Lock screen
 
 `lock`, or `loginctl lock-session` in a bind, starts breadlock, or the command
@@ -299,6 +310,7 @@ cargo build --release -p bread-shell --example locker
 scripts/hidden.sh scripts/smoke.py
 scripts/panel.sh
 KNEAD_KEEP=1 scripts/hidden.sh scripts/crash.py
+scripts/hidden.sh scripts/share.py
 ```
 
 `smoke.py` drives a real build with keyboard and mouse events inside a hidden

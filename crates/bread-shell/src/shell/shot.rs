@@ -414,7 +414,7 @@ impl Shell {
             Self::paint(&ui.global::<Theme>(), &self.look);
             ui.set_mode(mode.into());
             ui.set_picture(shown(&self.shots.picture));
-            let size = (host.width.max(1) as u32, host.height().max(1) as u32);
+            let size = (host.width.max(1) as u32, host.height.max(1) as u32);
             window.set_size(PhysicalSize::new(size.0, size.1));
             ui.show()?;
             host.open(EDITOR, &window, Place::Whole, size, true)?;
@@ -617,7 +617,7 @@ impl Shell {
     fn scale(&self, host: &HostOf) -> f32 {
         let (w, h) = self.shots.picture.dimensions();
         let across = (host.width as f32 - 80.0) / w.max(1) as f32;
-        let down = (host.height() as f32 - 78.0 - 60.0) / h.max(1) as f32;
+        let down = (host.height as f32 - 78.0 - 60.0) / h.max(1) as f32;
         across.min(down).clamp(0.05, 1.8)
     }
 
@@ -852,7 +852,7 @@ impl Shell {
         let step = 26.0 * (self.shots.pins.len() % 8) as f32;
         let at = (
             host.width as f32 - size.0 * k - 40.0 - step,
-            (host.height() as f32 - size.1 * k - 40.0 - step).max(60.0),
+            (host.height as f32 - size.1 * k - 40.0 - step).max(60.0),
         );
         self.shots.next += 1;
         let id = self.shots.next;
@@ -905,7 +905,7 @@ impl Shell {
                 pin.at = (from.0 + x - grip.0, from.1 + y - grip.1);
                 let (w, h) = (pin.size.0 * pin.k, pin.size.1 * pin.k);
                 pin.at.0 = pin.at.0.clamp(40.0 - w, host.width as f32 - 40.0);
-                pin.at.1 = pin.at.1.clamp(40.0 - h, host.height() as f32 - 40.0);
+                pin.at.1 = pin.at.1.clamp(40.0 - h, host.height as f32 - 40.0);
             }
             "pin-zoom" if y != 0.0 => {
                 let k = (pin.k * if y > 0.0 { 1.08 } else { 0.926 }).clamp(0.12, 2.0);

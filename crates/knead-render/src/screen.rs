@@ -75,6 +75,8 @@ pub struct Wanted {
     pub size: PixelSize,
     /// In Hz. Without one, the best there is at this size.
     pub rate: Option<f64>,
+    /// How the screen is turned. `size` is what it has when it is not.
+    pub turn: Transform,
 }
 
 /// One screen, and the frames on their way to it.
@@ -87,13 +89,15 @@ struct Head {
     pending: bool,
     /// It missed the last picture, so it needs another.
     stale: bool,
-    /// Set when the picture does not fill it, and has to be placed on it.
+    /// Set when the picture does not fill it or it is turned, so that the
+    /// picture is drawn to one side first.
     placed: Option<Placed>,
 }
 
 struct Placed {
     texture: GlesTexture,
     damage: OutputDamageTracker,
+    turn: Transform,
     id: Id,
     commit: CommitCounter,
 }
@@ -336,10 +340,10 @@ impl Screen {
             scale: Scale::from(plan.scale),
             transform: Transform::Normal,
         };
-        let placed = if mode.size() == plan.picture {
+        let placed = if mode.size() == plan.picture && wanted.turn == Transform::Normal {
             None
         } else {
-            Some(self.place(plan)?)
+            Some(self.place(plan, wanted.turn)?)
         };
         if let Some(head) = self.heads.iter_mut().find(|h| h.name == wanted.name) {
             if head.mode != mode {
@@ -370,7 +374,7 @@ impl Screen {
         Ok(())
     }
 
-    fn place(&mut self, plan: &Plan) -> Result<Placed> {
+    fn place(&mut self, plan: &Plan, turn: Transform) -> Result<Placed> {
         let (w, h) = plan.picture;
         let (w, h) = (i32::from(w), i32::from(h));
         Ok(Placed {
@@ -378,6 +382,7 @@ impl Screen {
                 .renderer
                 .create_buffer(Fourcc::Abgr8888, (w, h).into())?,
             damage: OutputDamageTracker::new((w, h), plan.scale, Transform::Normal),
+            turn,
             id: Id::new(),
             commit: CommitCounter::default(),
         })
@@ -531,6 +536,14 @@ impl Screen {
     pub(crate) fn scenes(&mut self) -> impl Iterator<Item = (&str, &mut SceneBuilder)> {
         let shown = self.shown.iter_mut();
         shown.map(|s| (s.plan.main.as_str(), &mut s.scene))
+    }
+
+    pub(crate) fn workshop(
+        &mut self,
+        main: &str,
+    ) -> Option<(&mut GlesRenderer, &mut SceneBuilder)> {
+        let shown = self.shown.iter_mut().find(|s| s.plan.main == main)?;
+        Some((&mut self.renderer, &mut shown.scene))
     }
 
     pub fn take_gpu_times(&mut self) -> Option<(f64, f64)> {
@@ -710,16 +723,16 @@ impl Placed {
             self.commit.increment();
         }
         let size = self.texture.size();
+        let shown = self.turn.transform_size(Size::from((size.w, size.h)));
         Ok(Drawable::Picture(Picture {
             id: self.id.clone(),
             commit: self.commit,
             src: Rectangle::from_size(size.to_f64()),
             texture: self.texture.clone(),
-            area: Rectangle::new(
-                ((w - size.w) / 2, (h - size.h) / 2).into(),
-                (size.w, size.h).into(),
-            ),
-            transform: Transform::Normal,
+            area: Rectangle::new(((w - shown.w) / 2, (h - shown.h) / 2).into(), shown),
+            // The setting says how the screen is turned, so the picture goes
+            // the other way.
+            transform: self.turn.invert(),
             alpha: 1.0,
             rounded: None,
         }))

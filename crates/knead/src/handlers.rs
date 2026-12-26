@@ -119,6 +119,7 @@ impl Knead {
             let window = self.windows[&id].clone();
             window.on_commit();
             if has_content(root) {
+                self.window_drew(id);
                 let shown = |p: &knead_core::Placed| p.id == id;
                 if self.world.visible().iter().any(shown) || self.previewed().iter().any(shown) {
                     self.queue_redraw();
@@ -258,6 +259,10 @@ impl XdgShellHandler for Knead {
         if let Some(id) = self.id_of(surface.wl_surface()) {
             self.retitled(id);
         }
+    }
+
+    fn app_id_changed(&mut self, _: ToplevelSurface) {
+        self.scripts.dirty = true;
     }
 
     fn move_request(&mut self, surface: ToplevelSurface, _: WlSeat, serial: Serial) {

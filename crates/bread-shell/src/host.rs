@@ -136,7 +136,9 @@ pub struct Host<A: App> {
     scaling: Option<sharp::Scaling>,
     /// The last one heard of, for surfaces to start with.
     scale: f64,
+    /// The size of the screen being used, which panels open on.
     pub width: i32,
+    pub height: i32,
 }
 
 pub fn run<A: App>(
@@ -149,9 +151,6 @@ pub fn run<A: App>(
     let (globals, queue) = registry_queue_init::<Host<A>>(&connection)?;
     let qh = queue.handle();
     let mut events: EventLoop<Host<A>> = EventLoop::try_new()?;
-    WaylandSource::new(connection, queue)
-        .insert(events.handle())
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
     let mut host = Host {
         app: None,
         handle: events.handle(),
@@ -172,7 +171,15 @@ pub fn run<A: App>(
         typing_in: None,
         held: Modifiers::default(),
         width: 1920,
+        height: 1080,
     };
+    // The screens have to be known before the first bar is made.
+    let mut queue = queue;
+    queue.roundtrip(&mut host)?;
+    queue.roundtrip(&mut host)?;
+    WaylandSource::new(connection, queue)
+        .insert(events.handle())
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
     let app = start(&mut host)?;
     host.app = Some(app);
     events
@@ -188,7 +195,7 @@ pub fn run<A: App>(
         host.draw();
         let wait = slint::platform::duration_until_next_timer_update();
         events.dispatch(wait, &mut host)?;
-        if host.surfaces.iter().all(|s| s.name != "bread-shell") {
+        if !host.surfaces.iter().any(|s| s.place == Place::Bar) {
             return Ok(());
         }
     }
@@ -206,14 +213,12 @@ impl<A: App> Host<A> {
         self.scale
     }
 
-    /// The height of the screen.
-    pub fn height(&self) -> i32 {
+    /// The names of the screens there are.
+    pub fn screens(&self) -> Vec<String> {
         let outputs = self.outputs.outputs();
         outputs
-            .filter_map(|o| self.outputs.info(&o)?.logical_size)
-            .map(|(_, h)| h)
-            .next()
-            .unwrap_or(1080)
+            .filter_map(|o| self.outputs.info(&o)?.name)
+            .collect()
     }
 
     /// Deliver a message after a while.
@@ -252,11 +257,23 @@ impl<A: App> Host<A> {
             Place::Whole | Place::At(..) => Layer::Overlay,
             _ => Layer::Top,
         };
+        // A bar is named after its screen. The rest opens on the one in use.
+        let screen = (place == Place::Bar).then(|| {
+            let mut outputs = self.outputs.outputs();
+            outputs.find(|o| {
+                let info = self.outputs.info(o).and_then(|i| i.name);
+                info.is_some_and(|n| name.strip_suffix(&n).is_some_and(|s| s.ends_with(' ')))
+            })
+        });
         let surface = self.compositor.create_surface(&self.qh);
         let sharp = self.scaling.as_ref().map(|s| s.watch(&surface, &self.qh));
-        let layer =
-            self.layer_shell
-                .create_layer_surface(&self.qh, surface, level, Some(&name), None);
+        let layer = self.layer_shell.create_layer_surface(
+            &self.qh,
+            surface,
+            level,
+            Some(&name),
+            screen.flatten().as_ref(),
+        );
         if keyboard {
             layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         }
@@ -492,9 +509,13 @@ impl<A: App> OutputHandler for Host<A> {
     fn output_state(&mut self) -> &mut OutputState {
         &mut self.outputs
     }
-    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
+        let _ = self.sender.send(crate::Message::Screens);
+    }
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
+        let _ = self.sender.send(crate::Message::Screens);
+    }
 }
 
 impl<A: App> LayerShellHandler for Host<A> {
@@ -515,7 +536,6 @@ impl<A: App> LayerShellHandler for Host<A> {
         };
         let (w, h) = configure.new_size;
         if s.place == Place::Bar && w > 0 {
-            self.width = w as i32;
             s.size = (w, if h > 0 { h } else { s.size.1 });
         }
         if s.place == Place::Whole && w > 0 && h > 0 {

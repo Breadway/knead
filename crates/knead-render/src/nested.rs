@@ -79,6 +79,10 @@ impl Nested {
         std::iter::once(("", &mut self.scene))
     }
 
+    pub(crate) fn workshop(&mut self) -> (&mut GlesRenderer, &mut SceneBuilder) {
+        (self.backend.renderer(), &mut self.scene)
+    }
+
     /// Average and worst GPU milliseconds per frame since the last call.
     pub fn take_gpu_times(&mut self) -> Option<(f64, f64)> {
         let timer = self.timer.as_mut()?;

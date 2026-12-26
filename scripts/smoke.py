@@ -654,7 +654,7 @@ def main():
 
     home = os.environ["HOME"]
     started = open(f"{home}/started").read().split()
-    check("autostart runs once, inside Knead", started == [os.environ["KNEAD_SOCKET"]], started)
+    check("autostart runs once, inside Knead", started == [os.environ["KNEAD_SOCKET"], "wayland"], started)
     others = [n for n in ("disabled", "left-out") if os.path.exists(f"{home}/{n}")]
     check("autostart skips what is off or not for Knead", not others, others)
 

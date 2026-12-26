@@ -61,7 +61,7 @@ mkdir "$run/config" "$run/lua"
 cp "${KNEAD_CONFIG_DIR:-$HOME/.config/hypr}"/{binds,settings}.json "$run/config/"
 cat > "$run/config/autostart.json" <<'JSON'
 {"extra": [
-  {"command": "echo \"$KNEAD_SOCKET\" >> \"$HOME/started\"", "enabled": true},
+  {"command": "echo \"$KNEAD_SOCKET $XDG_SESSION_TYPE\" >> \"$HOME/started\"", "enabled": true},
   {"command": "touch \"$HOME/disabled\"", "enabled": false},
   {"command": "touch \"$HOME/left-out\"; breadbar", "enabled": true}
 ]}

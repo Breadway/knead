@@ -79,6 +79,7 @@ use crate::{
     monitors,
     scenes::Restoring,
     scripts::Scripts,
+    share::Sharing,
     tty::Tty,
     wallpaper::Wall,
     x11::X11,
@@ -134,6 +135,7 @@ pub struct Knead {
     pub restoring: Vec<Restoring>,
     pub memory: crate::session::Memory,
     pub capture: Capture,
+    pub sharing: Sharing,
     pub away: Away,
     pub aim: Aim,
     pub subscribers: Vec<std::os::unix::net::UnixStream>,
@@ -310,6 +312,7 @@ impl Knead {
             carrying: None,
             restoring: Vec::new(),
             memory: crate::session::Memory::default(),
+            sharing: Sharing::new(&dh),
             capture: Capture {
                 outputs: OutputCaptureSourceState::new::<Self>(&dh),
                 copies: ImageCopyCaptureState::new::<Self>(&dh),
@@ -435,6 +438,7 @@ impl Knead {
         self.stats.wakeups += 1;
         self.check_locker();
         self.remember_soon();
+        self.share_windows();
         self.tell_scripts();
         if let Err(error) = self.display.flush_clients() {
             warn!("could not reach an app: {error}");
@@ -739,6 +743,7 @@ impl Knead {
             .env("WAYLAND_DISPLAY", &self.socket)
             .env("KNEAD_SOCKET", self.ipc.path())
             .env("XDG_CURRENT_DESKTOP", "Knead")
+            .env("XDG_SESSION_TYPE", "wayland")
             .env("DISPLAY", self.x11_display())
             .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
             .stdin(Stdio::null());
@@ -799,6 +804,7 @@ impl Knead {
             .env("WAYLAND_DISPLAY", &self.socket)
             .env("KNEAD_SOCKET", self.ipc.path())
             .env("XDG_CURRENT_DESKTOP", "Knead")
+            .env("XDG_SESSION_TYPE", "wayland")
             .env("DISPLAY", self.x11_display())
             .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
             .stdin(Stdio::null())
@@ -961,6 +967,9 @@ impl Knead {
             };
         if wanted {
             self.deliver_captures(picture.as_deref());
+        }
+        if draw_worked {
+            self.share_screen(&items, drawn);
         }
         // Not while a screen may still be showing the desktop.
         let behind = self.gfx.screen().is_some_and(|s| s.behind(&main));

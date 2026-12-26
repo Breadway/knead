@@ -60,6 +60,8 @@ pub enum Message {
     Coloured(Option<String>),
     /// The text found in a capture.
     Lines(std::path::PathBuf, Result<Vec<shell::Line>, String>),
+    /// A screen has come or gone.
+    Screens,
     /// The bar was clicked, with the middle of what was clicked.
     Bar(String, f32),
     Changed(system::Topic),
