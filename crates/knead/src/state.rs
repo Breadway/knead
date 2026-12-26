@@ -67,18 +67,8 @@ use smithay::{
 use tracing::{info, warn};
 
 use crate::{
-    capture::Capture,
-    focus::Focus,
-    input::Held,
-    ipc::IpcServer,
-    layers::Layers,
-    lock::Lock,
-    scenes::Restoring,
-    scripts::Scripts,
-    scripts::json_dir,
-    tty::{self, Tty},
-    wallpaper::Wall,
-    x11::X11,
+    capture::Capture, focus::Focus, input::Held, ipc::IpcServer, layers::Layers, lock::Lock,
+    monitors, scenes::Restoring, scripts::Scripts, tty::Tty, wallpaper::Wall, x11::X11,
 };
 
 /// How long to wait before telling apps to carry on when there was nothing
@@ -140,6 +130,7 @@ pub struct Knead {
     pub cursor: CursorImageStatus,
     pub output: Output,
     pub redraw_queued: bool,
+    pub lid_closed: bool,
     frame_timer: bool,
     layout_dirty: bool,
     last_frame: Option<Instant>,
@@ -216,10 +207,9 @@ impl Knead {
         let handle = events.handle();
 
         let (tty, mut gfx, output) = if on_console {
-            let monitors = json_dir().map(|d| d.join("monitors.json"));
-            let (tty, gfx, output) = Tty::open(&handle, |name| {
-                tty::monitor(monitors.as_deref(), name).unwrap_or((None, 1.0))
-            })?;
+            let settings = monitors::settings().unwrap_or_default();
+            let (tty, gfx, output) =
+                Tty::open(&handle, |found| monitors::plan(&settings, found, false))?;
             (Some(tty), gfx, output)
         } else {
             let (gfx, output) = Self::open_window(&handle)?;
@@ -302,6 +292,7 @@ impl Knead {
             cursor: CursorImageStatus::default_named(),
             output,
             redraw_queued: false,
+            lid_closed: false,
             frame_timer: false,
             layout_dirty: true,
             last_frame: None,
@@ -435,7 +426,7 @@ impl Knead {
         self.output.current_scale().fractional_scale()
     }
 
-    fn resized(&mut self) {
+    pub fn resized(&mut self) {
         let mode = self.gfx.mode();
         self.output.change_current_state(
             Some(mode),
@@ -451,21 +442,6 @@ impl Knead {
         self.arrange_layers();
         self.resize_lock();
         self.refit_wallpaper();
-    }
-
-    /// Use the scale in `monitors.json`, if it has changed.
-    pub fn use_monitors(&mut self) {
-        let file = json_dir().map(|d| d.join("monitors.json"));
-        let Some((_, scale)) = tty::monitor(file.as_deref(), &self.output.name()) else {
-            return;
-        };
-        if let Some(screen) = self.gfx.screen()
-            && screen.scale != scale
-        {
-            screen.scale = scale;
-            self.resized();
-            self.changed();
-        }
     }
 
     /// Tell a surface how many pixels to draw, so that none are stretched.
@@ -879,7 +855,9 @@ impl Knead {
         if wanted {
             self.deliver_captures(picture.as_deref());
         }
-        if self.locked() && !covering && draw_worked {
+        // Not while a screen may still be showing the desktop.
+        let behind = self.gfx.screen().is_some_and(|s| s.behind());
+        if self.locked() && !covering && draw_worked && !behind {
             self.lock_shown();
         }
         self.popups.cleanup();

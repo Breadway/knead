@@ -7,6 +7,7 @@ mod input;
 mod ipc;
 mod layers;
 mod lock;
+mod monitors;
 mod scene;
 mod scenes;
 mod scripts;

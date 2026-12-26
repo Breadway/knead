@@ -1,4 +1,4 @@
-//! Runs Knead on a real screen, through the kernel's display interface.
+//! Runs Knead on real screens, through the kernel's display interface.
 
 use std::os::fd::OwnedFd;
 
@@ -12,29 +12,31 @@ use smithay::{
             gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
         },
         drm::{
-            DrmDevice, DrmDeviceFd, DrmDeviceNotifier,
+            DrmDevice, DrmDeviceFd, DrmDeviceNotifier, DrmNode,
             compositor::{DrmCompositor, FrameFlags, PrimaryPlaneElement},
             exporter::gbm::GbmFramebufferExporter,
         },
         egl::{EGLContext, EGLDevice, EGLDisplay},
         renderer::{
-            Bind, ExportMem, ImportDma, ImportMem, ImportMemWl, Offscreen,
+            Bind, Color32F, ExportMem, ImportDma, ImportMem, ImportMemWl, Offscreen, Texture,
             damage::OutputDamageTracker,
+            element::Id,
             gles::{GlesRenderer, GlesTexture},
+            utils::CommitCounter,
         },
     },
-    output::{Mode, Output, PhysicalProperties, Subpixel},
+    output::{Mode, Output, OutputModeSource, PhysicalProperties, Subpixel},
     reexports::{
-        drm::control::{Device as _, ModeTypeFlags, connector, crtc},
+        drm::control::{Device as _, Mode as DrmMode, ModeFlags, ModeTypeFlags, connector, crtc},
         wayland_server::protocol::wl_shm,
     },
-    utils::{DeviceFd, Physical, Rectangle, Size, Transform},
+    utils::{DeviceFd, Physical, Rectangle, Scale, Size, Transform},
 };
 use tracing::{info, warn};
 
 use crate::{
     CLEAR,
-    scene::{Effects, Item, SceneBuilder},
+    scene::{Drawable, Effects, Item, Picture, SceneBuilder},
     shaders::Rows,
     timer::GpuTimer,
 };
@@ -42,25 +44,66 @@ use crate::{
 type Compositor =
     DrmCompositor<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, (), DrmDeviceFd>;
 
-/// A size, and a refresh rate in Hz.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct WantedMode {
-    pub width: u16,
-    pub height: u16,
-    pub rate: f64,
+/// Width and height, in the screen's own pixels.
+pub type PixelSize = (u16, u16);
+
+/// A screen that is plugged in, and what it can show.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Found {
+    pub name: String,
+    pub built_in: bool,
+    /// The mode it is made for.
+    pub best: PixelSize,
+    pub sizes: Vec<PixelSize>,
+}
+
+/// What to show, and where. Every screen shows the same picture.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Plan {
+    /// The screen the picture belongs to.
+    pub main: String,
+    pub picture: PixelSize,
+    pub scale: f64,
+    pub screens: Vec<Wanted>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Wanted {
+    pub name: String,
+    pub size: PixelSize,
+    /// In Hz. Without one, the best there is at this size.
+    pub rate: Option<f64>,
+}
+
+/// One screen, and the frames on their way to it.
+struct Head {
+    name: String,
+    mode: DrmMode,
+    compositor: Compositor,
+    pending: bool,
+    /// It missed the last picture, so it needs another.
+    stale: bool,
+    /// Set when the picture does not fill it, and has to be placed on it.
+    placed: Option<Placed>,
+}
+
+struct Placed {
+    texture: GlesTexture,
+    damage: OutputDamageTracker,
+    id: Id,
+    commit: CommitCounter,
 }
 
 pub struct Screen {
     device: DrmDevice,
-    compositor: Compositor,
+    gbm: GbmDevice<DrmDeviceFd>,
+    /// Before the renderer, which their buffers belong to.
+    heads: Vec<Head>,
+    plan: Plan,
     renderer: GlesRenderer,
     scene: SceneBuilder,
     timer: Option<GpuTimer>,
-    node: Option<u64>,
-    mode: Mode,
-    pub scale: f64,
-    /// A frame is on its way to the screen.
-    pending: bool,
+    node: Option<DrmNode>,
     active: bool,
 }
 
@@ -71,48 +114,66 @@ fn name_of(info: &connector::Info) -> String {
     format!("{}-{}", info.interface().as_str(), info.interface_id())
 }
 
-/// The built-in screen if there is one, or else the first that is plugged in.
-fn pick(device: &DrmDevice) -> Result<(connector::Info, crtc::Handle)> {
-    let all = device.resource_handles()?;
-    let mut found: Vec<connector::Info> = all
-        .connectors()
-        .iter()
-        .filter_map(|c| device.get_connector(*c, true).ok())
-        .filter(|c| c.state() == connector::State::Connected && !c.modes().is_empty())
-        .collect();
-    let built_in = |c: &connector::Info| {
-        use connector::Interface;
-        matches!(
-            c.interface(),
-            Interface::EmbeddedDisplayPort | Interface::LVDS | Interface::DSI
-        )
+fn usable(info: &connector::Info) -> impl Iterator<Item = &DrmMode> {
+    let whole = |m: &&DrmMode| !m.flags().contains(ModeFlags::INTERLACE);
+    info.modes().iter().filter(whole)
+}
+
+fn rate_of(mode: &DrmMode) -> f64 {
+    f64::from(Mode::from(*mode).refresh) / 1000.0
+}
+
+/// The mode of this size that is closest to what was asked for.
+fn mode_for(info: &connector::Info, wanted: &Wanted) -> Option<DrmMode> {
+    let fits: Vec<&DrmMode> = usable(info).filter(|m| m.size() == wanted.size).collect();
+    let asked = wanted.rate.and_then(|rate| {
+        let close = |m: &&&DrmMode| (rate_of(m) - rate).abs() < 1.0;
+        fits.iter().find(close)
+    });
+    let preferred = || {
+        let is = |m: &&&DrmMode| m.mode_type().contains(ModeTypeFlags::PREFERRED);
+        fits.iter().find(is)
     };
-    found.sort_by_key(|c| !built_in(c));
-    for info in found {
-        let now = info
-            .current_encoder()
-            .and_then(|e| device.get_encoder(e).ok()?.crtc());
-        let possible = info
-            .encoders()
-            .iter()
-            .filter_map(|e| device.get_encoder(*e).ok())
-            .flat_map(|e| all.filter_crtcs(e.possible_crtcs()));
-        if let Some(crtc) = now.into_iter().chain(possible).next() {
-            return Ok((info, crtc));
-        }
+    let fastest = || fits.iter().max_by(|a, b| rate_of(a).total_cmp(&rate_of(b)));
+    asked.or_else(preferred).or_else(fastest).map(|m| **m)
+}
+
+fn plugged_in(device: &DrmDevice) -> Result<Vec<connector::Info>> {
+    let all = device.resource_handles()?;
+    let read = |c: &connector::Handle| device.get_connector(*c, true).ok();
+    let found = all.connectors().iter().filter_map(read);
+    Ok(found
+        .filter(|c| c.state() == connector::State::Connected && usable(c).next().is_some())
+        .collect())
+}
+
+fn describe(info: &connector::Info) -> Found {
+    use connector::Interface;
+    let mut sizes: Vec<PixelSize> = usable(info).map(DrmMode::size).collect();
+    let preferred = usable(info).find(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED));
+    let best = preferred.map_or(sizes[0], DrmMode::size);
+    sizes.sort_unstable();
+    sizes.dedup();
+    Found {
+        name: name_of(info),
+        built_in: matches!(
+            info.interface(),
+            Interface::EmbeddedDisplayPort | Interface::LVDS | Interface::DSI
+        ),
+        best,
+        sizes,
     }
-    bail!("no screen is plugged in")
 }
 
 impl Screen {
-    /// `fd` is the graphics card, opened through the login session. `wanted`
-    /// is asked for the screen's settings by its name.
+    /// `fd` is the graphics card, opened through the login session. `plan` is
+    /// asked what to do with the screens that are plugged in.
     pub fn open(
         fd: OwnedFd,
-        wanted: impl FnOnce(&str) -> (Option<WantedMode>, f64),
+        plan: impl FnOnce(&[Found]) -> Option<Plan>,
     ) -> Result<(Self, Output, DrmDeviceNotifier)> {
         let fd = DrmDeviceFd::new(DeviceFd::from(fd));
-        let (mut device, notifier) =
+        let (device, notifier) =
             DrmDevice::new(fd.clone(), true).context("could not use the graphics card")?;
         let gbm = GbmDevice::new(fd)?;
         // SAFETY: the card stays open for as long as `gbm` and its copies.
@@ -126,31 +187,16 @@ impl Screen {
         // SAFETY: the context is new, and only used on this thread.
         let mut renderer = unsafe { GlesRenderer::new(context) }?;
 
-        let (info, crtc) = pick(&device)?;
-        let name = name_of(&info);
-        let (wish, scale) = wanted(&name);
-        let preferred = info
-            .modes()
+        let infos = plugged_in(&device)?;
+        let found: Vec<Found> = infos.iter().map(describe).collect();
+        let plan = plan(&found).context("no screen is plugged in")?;
+        let (w, h) = infos
             .iter()
-            .find(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED))
-            .or(info.modes().first())
-            .context("the screen has no modes")?;
-        let close = |m: &&smithay::reexports::drm::control::Mode| {
-            let rate = f64::from(Mode::from(**m).refresh) / 1000.0;
-            wish.is_some_and(|w| m.size() == (w.width, w.height) && (rate - w.rate).abs() < 1.0)
-        };
-        let chosen = *info.modes().iter().find(close).unwrap_or(preferred);
-        let mode = Mode::from(chosen);
-        info!(
-            "using {name} at {}x{}, {:.2} Hz",
-            mode.size.w,
-            mode.size.h,
-            f64::from(mode.refresh) / 1000.0
-        );
-
-        let (w, h) = info.size().unwrap_or((0, 0));
+            .find(|i| name_of(i) == plan.main)
+            .and_then(connector::Info::size)
+            .unwrap_or((0, 0));
         let output = Output::new(
-            name,
+            plan.main.clone(),
             PhysicalProperties {
                 size: (w as i32, h as i32).into(),
                 subpixel: Subpixel::Unknown,
@@ -159,25 +205,162 @@ impl Screen {
                 serial_number: "Unknown".into(),
             },
         );
+        let scene = SceneBuilder::new(&mut renderer).context("a shader did not compile")?;
+        let timer = GpuTimer::new(&mut renderer);
+        let mut screen = Self {
+            device,
+            gbm,
+            heads: Vec::new(),
+            plan,
+            renderer,
+            scene,
+            timer,
+            node,
+            active: true,
+        };
+        screen.arrange(&infos);
+        if screen.heads.is_empty() {
+            bail!("no screen could be set up");
+        }
         output.change_current_state(
-            Some(mode),
+            Some(screen.mode()),
             Some(Transform::Normal),
-            Some(smithay::output::Scale::Fractional(scale)),
+            Some(smithay::output::Scale::Fractional(screen.scale())),
             Some((0, 0).into()),
         );
+        Ok((screen, output, notifier))
+    }
 
-        let surface = device.create_surface(crtc, chosen, &[info.handle()])?;
+    /// The screens that are plugged in now.
+    pub fn found(&self) -> Result<Vec<Found>> {
+        Ok(plugged_in(&self.device)?.iter().map(describe).collect())
+    }
+
+    /// Change what is shown where. Returns false if that is how it already is.
+    pub fn use_plan(&mut self, plan: Plan) -> Result<bool> {
+        let shown = |w: &Wanted| self.heads.iter().any(|h| h.name == w.name);
+        if !self.active || (self.plan == plan && plan.screens.iter().all(shown)) {
+            return Ok(false);
+        }
+        self.plan = plan;
+        let infos = plugged_in(&self.device)?;
+        self.arrange(&infos);
+        Ok(true)
+    }
+
+    /// No screen is plugged in any more.
+    pub fn unplug_all(&mut self) {
+        self.heads.clear();
+    }
+
+    /// Make the heads match the plan. One screen failing leaves the others.
+    fn arrange(&mut self, infos: &[connector::Info]) {
+        let plan = self.plan.clone();
+        self.heads
+            .retain(|h| plan.screens.iter().any(|w| w.name == h.name));
+        for wanted in &plan.screens {
+            let Some(info) = infos.iter().find(|i| name_of(i) == wanted.name) else {
+                self.heads.retain(|h| h.name != wanted.name);
+                continue;
+            };
+            if let Err(error) = self.set_up(info, wanted) {
+                warn!("{} cannot be used: {error:#}", wanted.name);
+                self.heads.retain(|h| h.name != wanted.name);
+            }
+        }
+        // The one the picture belongs to is drawn, and timed, first.
+        self.heads.sort_by_key(|h| h.name != plan.main);
+    }
+
+    fn set_up(&mut self, info: &connector::Info, wanted: &Wanted) -> Result<()> {
+        let mode = mode_for(info, wanted).context("it does not support the size")?;
+        let (w, h) = mode.size();
+        let source = OutputModeSource::Static {
+            size: (i32::from(w), i32::from(h)).into(),
+            scale: Scale::from(self.plan.scale),
+            transform: Transform::Normal,
+        };
+        let placed = if mode.size() == self.plan.picture {
+            None
+        } else {
+            Some(self.place()?)
+        };
+        if let Some(head) = self.heads.iter_mut().find(|h| h.name == wanted.name) {
+            if head.mode != mode {
+                head.compositor
+                    .use_mode(mode)
+                    .map_err(|e| anyhow!("could not change its mode: {e}"))?;
+                head.mode = mode;
+            }
+            head.compositor.set_output_mode_source(source);
+            head.compositor.reset_buffers();
+            head.placed = placed;
+            head.stale = true;
+        } else {
+            let crtc = self.free_crtc(info)?;
+            let compositor = self.compositor(info, crtc, mode, source)?;
+            self.heads.push(Head {
+                name: wanted.name.clone(),
+                mode,
+                compositor,
+                pending: false,
+                stale: true,
+                placed,
+            });
+        }
+        info!("using {} at {w}x{h}, {:.2} Hz", wanted.name, rate_of(&mode));
+        Ok(())
+    }
+
+    fn place(&mut self) -> Result<Placed> {
+        let (w, h) = self.plan.picture;
+        let (w, h) = (i32::from(w), i32::from(h));
+        Ok(Placed {
+            texture: self
+                .renderer
+                .create_buffer(Fourcc::Abgr8888, (w, h).into())?,
+            damage: OutputDamageTracker::new((w, h), self.plan.scale, Transform::Normal),
+            id: Id::new(),
+            commit: CommitCounter::default(),
+        })
+    }
+
+    /// Something to drive a screen with that no other screen is using.
+    fn free_crtc(&self, info: &connector::Info) -> Result<crtc::Handle> {
+        let all = self.device.resource_handles()?;
+        let encoder = |e| self.device.get_encoder(e).ok();
+        let now = info.current_encoder().and_then(|e| encoder(e)?.crtc());
+        let possible = info
+            .encoders()
+            .iter()
+            .filter_map(|e| encoder(*e))
+            .flat_map(|e| all.filter_crtcs(e.possible_crtcs()));
+        let used = |c: &crtc::Handle| self.heads.iter().any(|h| h.compositor.crtc() == *c);
+        now.into_iter()
+            .chain(possible)
+            .find(|c| !used(c))
+            .context("the graphics card cannot drive any more screens")
+    }
+
+    fn compositor(
+        &mut self,
+        info: &connector::Info,
+        crtc: crtc::Handle,
+        mode: DrmMode,
+        source: OutputModeSource,
+    ) -> Result<Compositor> {
+        let surface = self.device.create_surface(crtc, mode, &[info.handle()])?;
         // Overlay planes save little here, and some drivers get them wrong.
-        let mut planes = device.planes(&crtc)?;
+        let mut planes = self.device.planes(&crtc)?;
         planes.overlay.clear();
-        let formats = renderer.egl_context().dmabuf_render_formats().clone();
+        let formats = self.renderer.egl_context().dmabuf_render_formats().clone();
         let flags = GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT;
-        let compositor = Compositor::new(
-            &output,
+        Compositor::new(
+            source,
             surface,
             Some(planes),
-            GbmAllocator::new(gbm.clone(), flags),
-            GbmFramebufferExporter::new(gbm.clone(), node.into()),
+            GbmAllocator::new(self.gbm.clone(), flags),
+            GbmFramebufferExporter::new(self.gbm.clone(), self.node.into()),
             [
                 Fourcc::Xrgb8888,
                 Fourcc::Xbgr8888,
@@ -185,47 +368,49 @@ impl Screen {
                 Fourcc::Abgr8888,
             ],
             formats,
-            device.cursor_size(),
-            Some(gbm),
+            self.device.cursor_size(),
+            Some(self.gbm.clone()),
         )
-        .map_err(|e| anyhow!("could not set up the screen: {e}"))?;
-        let scene = SceneBuilder::new(&mut renderer).context("a shader did not compile")?;
-        let timer = GpuTimer::new(&mut renderer);
-        let screen = Self {
-            device,
-            compositor,
-            renderer,
-            scene,
-            timer,
-            node: node.map(|n| n.dev_id()),
-            mode,
-            scale,
-            pending: false,
-            active: true,
-        };
-        Ok((screen, output, notifier))
+        .map_err(|e| anyhow!("could not set up the screen: {e}"))
     }
 
+    /// The size of the picture, and how often the main screen shows a new one.
     pub fn mode(&self) -> Mode {
-        self.mode
+        let (w, h) = self.plan.picture;
+        Mode {
+            size: (i32::from(w), i32::from(h)).into(),
+            refresh: self
+                .heads
+                .first()
+                .map_or(60_000, |h| Mode::from(h.mode).refresh),
+        }
     }
 
-    /// Whether a frame can be drawn now. If not, [`Self::presented`] or
-    /// [`Self::resume`] will come first.
+    pub fn scale(&self) -> f64 {
+        self.plan.scale
+    }
+
+    /// Whether a frame can be drawn now, on any screen. If not,
+    /// [`Self::presented`] or [`Self::resume`] will come first.
     pub fn ready(&self) -> bool {
-        self.active && !self.pending
+        self.active && self.heads.iter().any(|h| !h.pending)
     }
 
     /// A frame is on its way, so another will be asked for.
     pub fn busy(&self) -> bool {
-        self.active && self.pending
+        self.active && self.heads.iter().any(|h| h.pending)
+    }
+
+    /// A screen still shows an older picture than the others.
+    pub fn behind(&self) -> bool {
+        self.active && self.heads.iter().any(|h| h.stale)
     }
 
     /// The last frame is on the screen.
-    pub fn presented(&mut self) {
-        self.pending = false;
-        if let Err(error) = self.compositor.frame_submitted() {
-            warn!("a frame was lost: {error}");
+    pub fn presented(&mut self, crtc: crtc::Handle) {
+        let mut heads = self.heads.iter_mut();
+        if let Some(head) = heads.find(|h| h.compositor.crtc() == crtc) {
+            head.presented();
         }
     }
 
@@ -237,11 +422,14 @@ impl Screen {
 
     pub fn resume(&mut self) -> Result<()> {
         self.device.activate(false)?;
-        if self.pending {
-            // Its answer went missing with the screen.
-            self.presented();
+        for head in &mut self.heads {
+            if head.pending {
+                // Its answer went missing with the screen.
+                head.presented();
+            }
+            head.compositor.reset_state()?;
+            head.stale = true;
         }
-        self.compositor.reset_state()?;
         self.active = true;
         Ok(())
     }
@@ -249,7 +437,9 @@ impl Screen {
     pub fn set_effects(&mut self, effects: Effects) {
         if self.scene.effects != effects {
             self.scene.effects = effects;
-            self.compositor.reset_buffers();
+            for head in &mut self.heads {
+                head.compositor.reset_buffers();
+            }
         }
     }
 
@@ -267,7 +457,10 @@ impl Screen {
     }
 
     pub fn dmabuf_formats(&self) -> (FormatSet, Option<u64>) {
-        (self.renderer.dmabuf_formats(), self.node)
+        (
+            self.renderer.dmabuf_formats(),
+            self.node.map(|n| n.dev_id()),
+        )
     }
 
     pub fn import_dmabuf(&mut self, buffer: &Dmabuf) -> bool {
@@ -290,41 +483,26 @@ impl Screen {
         if !self.ready() {
             return Ok(false);
         }
-        let size = self.mode.size;
+        let size = self.mode().size;
         if let Some(picture) = picture {
             *picture = Some(self.photograph(items, scale, size)?);
         }
         let elements = self
             .scene
             .build(&mut self.renderer, items, scale, size, ROWS);
-        if let Some(timer) = &mut self.timer {
-            self.renderer.with_context(|_| timer.begin())?;
-        }
-        // An app that fills the screen can be shown without drawing it again.
-        let flags =
-            FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT;
-        let changed = {
-            let frame = self
-                .compositor
-                .render_frame(&mut self.renderer, &elements, CLEAR, flags)
-                .map_err(|e| anyhow!("drawing failed: {e}"))?;
-            if frame.needs_sync()
-                && let PrimaryPlaneElement::Swapchain(element) = &frame.primary_element
-            {
-                let _ = element.sync.wait();
+        let (mut any, mut failed) = (false, None);
+        for (index, head) in self.heads.iter_mut().enumerate() {
+            if head.pending {
+                head.stale = true;
+                continue;
             }
-            !frame.is_empty
-        };
-        if let Some(timer) = &mut self.timer {
-            self.renderer.with_context(|_| timer.end(changed))?;
+            let timer = self.timer.as_mut().filter(|_| index == 0);
+            match head.draw(&mut self.renderer, &elements, timer) {
+                Ok(changed) => any |= changed,
+                Err(error) => failed = Some(error.context(head.name.clone())),
+            }
         }
-        if changed {
-            self.compositor
-                .queue_frame(())
-                .map_err(|e| anyhow!("could not show the frame: {e}"))?;
-            self.pending = true;
-        }
-        Ok(changed)
+        failed.map_or(Ok(any), Err)
     }
 
     /// Draw everything but the pointer to one side, and read it back: rows
@@ -351,5 +529,100 @@ impl Screen {
         let region = Rectangle::from_size(area);
         let copy = renderer.copy_framebuffer(&target, region, Fourcc::Argb8888)?;
         Ok(renderer.map_texture(&copy)?.to_vec())
+    }
+}
+
+impl Head {
+    fn presented(&mut self) {
+        self.pending = false;
+        if let Err(error) = self.compositor.frame_submitted() {
+            warn!("a frame was lost: {error}");
+        }
+    }
+
+    fn draw(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        elements: &[Drawable],
+        mut timer: Option<&mut GpuTimer>,
+    ) -> Result<bool> {
+        let (w, h) = self.mode.size();
+        let middle = match &mut self.placed {
+            Some(placed) => {
+                vec![placed.draw(renderer, elements, (i32::from(w), i32::from(h)))?]
+            }
+            None => Vec::new(),
+        };
+        let (elements, clear) = if self.placed.is_some() {
+            (&middle[..], Color32F::BLACK)
+        } else {
+            (elements, CLEAR.into())
+        };
+        if let Some(timer) = &mut timer {
+            renderer.with_context(|_| timer.begin())?;
+        }
+        // An app that fills the screen can be shown without drawing it again.
+        let flags =
+            FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT;
+        let changed = {
+            let frame = self
+                .compositor
+                .render_frame(renderer, elements, clear, flags)
+                .map_err(|e| anyhow!("drawing failed: {e}"))?;
+            if frame.needs_sync()
+                && let PrimaryPlaneElement::Swapchain(element) = &frame.primary_element
+            {
+                let _ = element.sync.wait();
+            }
+            !frame.is_empty
+        };
+        if let Some(timer) = &mut timer {
+            renderer.with_context(|_| timer.end(changed))?;
+        }
+        if changed {
+            self.compositor
+                .queue_frame(())
+                .map_err(|e| anyhow!("could not show the frame: {e}"))?;
+            self.pending = true;
+        }
+        self.stale = false;
+        Ok(changed)
+    }
+}
+
+impl Placed {
+    /// Draw the picture to one side, to go in the middle of a larger screen.
+    fn draw(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        elements: &[Drawable],
+        (w, h): (i32, i32),
+    ) -> Result<Drawable> {
+        let changed = {
+            let mut target = renderer.bind(&mut self.texture)?;
+            let age = usize::from(self.commit != CommitCounter::default());
+            self.damage
+                .render_output(renderer, &mut target, age, elements, CLEAR)
+                .map_err(|e| anyhow!("drawing failed: {e}"))?
+                .damage
+                .is_some()
+        };
+        if changed {
+            self.commit.increment();
+        }
+        let size = self.texture.size();
+        Ok(Drawable::Picture(Picture {
+            id: self.id.clone(),
+            commit: self.commit,
+            src: Rectangle::from_size(size.to_f64()),
+            texture: self.texture.clone(),
+            area: Rectangle::new(
+                ((w - size.w) / 2, (h - size.h) / 2).into(),
+                (size.w, size.h).into(),
+            ),
+            transform: Transform::Normal,
+            alpha: 1.0,
+            rounded: None,
+        }))
     }
 }

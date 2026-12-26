@@ -19,7 +19,7 @@ pub use nested::Nested;
 pub use scene::{
     Align, Border, Effects, Item, Join, Label, Panel, Pointer, Shadow, Wallpaper, Window,
 };
-pub use screen::{Screen, WantedMode};
+pub use screen::{Found, PixelSize, Plan, Screen, Wanted};
 
 /// What is behind everything.
 const CLEAR: [f32; 4] = [0.043, 0.063, 0.075, 1.0];

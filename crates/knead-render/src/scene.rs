@@ -825,14 +825,14 @@ impl Snapshot {
 /// A texture of our own: text, or the last picture of a closed window.
 #[derive(Debug)]
 pub(crate) struct Picture {
-    id: Id,
-    commit: CommitCounter,
-    texture: GlesTexture,
-    src: Rectangle<f64, Buffer>,
-    area: Rectangle<i32, Physical>,
-    transform: Transform,
-    alpha: f32,
-    rounded: Option<(GlesTexProgram, Shape)>,
+    pub id: Id,
+    pub commit: CommitCounter,
+    pub texture: GlesTexture,
+    pub src: Rectangle<f64, Buffer>,
+    pub area: Rectangle<i32, Physical>,
+    pub transform: Transform,
+    pub alpha: f32,
+    pub rounded: Option<(GlesTexProgram, Shape)>,
 }
 
 impl Element for Picture {

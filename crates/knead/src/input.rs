@@ -8,7 +8,8 @@ use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, GestureBeginEvent,
         GesturePinchUpdateEvent, GestureSwipeUpdateEvent, InputBackend, InputEvent, KeyState,
-        KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
+        KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent, Switch,
+        SwitchState, SwitchToggleEvent,
     },
     input::{
         keyboard::{FilterResult, Keycode, ModifiersState, xkb},
@@ -183,6 +184,10 @@ impl Knead {
                 self.world.pinch_end();
                 self.changed();
                 self.repoint();
+            }
+            InputEvent::SwitchToggle { event } if event.switch() == Some(Switch::Lid) => {
+                self.lid_closed = event.state() == SwitchState::On;
+                self.use_monitors();
             }
             _ => {}
         }
