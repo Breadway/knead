@@ -103,6 +103,9 @@ def main():
     names = [w.get("name") for w in answers()["data"]["workspaces"]]
     check("under the names they had", names[0] == "Work" and names.count("Empty one") == 1, names)
     check("in apps that were opened again", len(terminals()) == 4 and not old & terminals(), (old, terminals()))
+    given = [open(f"/proc/{p}/environ").read().split("\0") for p in terminals()]
+    ours = [e for app in given for e in app if e.startswith(("KNEAD_KEPT=", "KNEAD_RECOVER="))]
+    check("which are not told what is only for Knead", len(given) == 4 and not ours, ours)
     time.sleep(1.5)
     check(
         "and are saved again",

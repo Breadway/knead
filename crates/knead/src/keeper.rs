@@ -23,6 +23,10 @@ const SOON: Duration = Duration::from_secs(30);
 /// Set once in the keeper itself.
 static KEEPER: OnceLock<u32> = OnceLock::new();
 
+/// What is meant for this Knead alone. An app that got these could start
+/// another one, which would take itself for one that is looked after.
+const OURS: [&str; 2] = [KEPT, RECOVER];
+
 /// The keeper's process, if there is one.
 pub fn pid() -> Option<u32> {
     let kept = || std::env::var(KEPT).ok()?.parse().ok();
@@ -108,6 +112,14 @@ pub fn keep(args: &[String], without: &[String]) -> Result<ExitCode> {
         std::thread::sleep(Duration::from_millis(200 << quick.min(5)));
         again = true;
     }
+}
+
+/// Start a program without what is only for us.
+pub fn without_ours(command: &mut Command) -> &mut Command {
+    for name in OURS {
+        command.env_remove(name);
+    }
+    command
 }
 
 #[cfg(test)]

@@ -692,6 +692,36 @@ def dressed(keys):
     put(contrast=1)
     check("unless the theme says not to", settings()["text_colour"] == "rgba(b0b0b0ff)")
 
+    # Told about without being used
+    put(theme="", tone="dark")
+    listener = socket.socket(socket.AF_UNIX)
+    listener.connect(os.environ["KNEAD_SOCKET"])
+    listener.settimeout(4)
+    listener.sendall(b'{"request":"subscribe"}\n')
+    heard = listener.makefile()
+    heard.readline()
+    with open(f"{lua}/themes/broken.json", "w") as f:
+        f.write('{"no_such_thing": 1}')
+    event = {}
+    while event.get("event") != "themes":
+        event = json.loads(heard.readline())
+    listener.close()
+    listed = {t["name"]: t["wrong"] for t in event["data"]["themes"]}
+    check("a new theme file is told of", "broken" in listed, event)
+    check("with what is wrong with it", "no_such_thing" in (listed["broken"] or "") and listed["sides"] is None, listed)
+    check("and they can be asked for", ask({"request": "themes"})["data"] == event["data"])
+    before = settings()
+    told = {side: ask({"request": "theme_values", "theme": "sides", "tone": side})["data"] for side in ("light", "dark")}
+    check("asking for values changes nothing", settings() == before)
+    for side, values in told.items():
+        put(theme="sides", tone=side)
+        now = settings()
+        check(f"what is told of the {side} side is what it is", now == values, {k: (v, now.get(k)) for k, v in values.items() if now.get(k) != v})
+    refused = ask({"request": "theme_values", "theme": "broken"})
+    check("a broken theme has no values", not refused["ok"] and "no_such_thing" in refused["error"], refused)
+    os.remove(f"{lua}/themes/broken.json")
+    time.sleep(0.4)
+
     # Sizes
     put(theme="", tone="dark")
     keys.move(700, 600)
