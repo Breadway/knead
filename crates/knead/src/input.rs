@@ -7,9 +7,8 @@ use knead_core::{
 use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, GestureBeginEvent,
-        GesturePinchUpdateEvent, GestureSwipeUpdateEvent, InputBackend, InputEvent, KeyState,
-        KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent, Switch,
-        SwitchState, SwitchToggleEvent,
+        GestureSwipeUpdateEvent, InputBackend, InputEvent, KeyState, KeyboardKeyEvent,
+        PointerAxisEvent, PointerButtonEvent, Switch, SwitchState, SwitchToggleEvent,
     },
     input::{
         keyboard::{FilterResult, Keycode, ModifiersState, xkb},
@@ -49,8 +48,8 @@ pub struct Held {
     pub pressed_at: Option<Point<f64, Logical>>,
     /// Ends a swipe made by scrolling, which has no end of its own.
     swiping: Option<RegistrationToken>,
-    /// A swipe or pinch on the touchpad that is ours, and its last scale.
-    gesture: Option<f64>,
+    /// A swipe on the touchpad that is ours.
+    gesture: Option<Swipe>,
     /// Super is down and nothing else has been pressed since.
     alone: bool,
     hint_timer: Option<RegistrationToken>,
@@ -64,6 +63,42 @@ const HINT_AFTER: Duration = Duration::from_millis(550);
 const DRAG_AFTER: f64 = 6.0;
 /// How far fingers move to go from one workspace to the next.
 const SWIPE_LENGTH: f64 = 700.0;
+/// How far fingers move up to open the overview.
+const REVEAL_LENGTH: f64 = 320.0;
+/// How far fingers move before it is clear which way they are going.
+const DECIDE_AFTER: f64 = 12.0;
+
+/// Which way three fingers are going. It is settled once for each swipe.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Swipe {
+    Unsure(f64, f64),
+    Sideways,
+    /// Up to the overview, or down from it.
+    Upright,
+}
+
+impl Swipe {
+    /// Returns how far to go: sideways, and up.
+    fn moved(&mut self, dx: f64, dy: f64) -> (f64, f64) {
+        match self {
+            Self::Sideways => (dx, 0.0),
+            Self::Upright => (0.0, -dy),
+            Self::Unsure(x, y) => {
+                (*x, *y) = (*x + dx, *y + dy);
+                let (x, y) = (*x, *y);
+                if x.hypot(y) < DECIDE_AFTER {
+                    return (0.0, 0.0);
+                }
+                *self = if x.abs() >= y.abs() {
+                    Self::Sideways
+                } else {
+                    Self::Upright
+                };
+                self.moved(x, y)
+            }
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub enum Mouse {
@@ -105,7 +140,7 @@ fn to_core(p: Point<f64, Logical>) -> knead_core::Point {
 
 impl Knead {
     /// Apps and Smithay count from the corner of the desk.
-    fn target_of(&self, hit: Option<Hit>) -> Option<(Under, Point<f64, Logical>)> {
+    pub fn target_of(&self, hit: Option<Hit>) -> Option<(Under, Point<f64, Logical>)> {
         let (surface, at) = surface_of(hit)?;
         Some((self.target(surface), at + self.corner()))
     }
@@ -144,10 +179,7 @@ impl Knead {
     pub fn input<B: InputBackend>(&mut self, event: InputEvent<B>) {
         self.someone_is_here(&event);
         match event {
-            InputEvent::GestureSwipeBegin { .. }
-            | InputEvent::GestureSwipeUpdate { .. }
-            | InputEvent::GesturePinchBegin { .. }
-            | InputEvent::GesturePinchUpdate { .. }
+            InputEvent::GestureSwipeBegin { .. } | InputEvent::GestureSwipeUpdate { .. }
                 if self.locked() => {}
             InputEvent::Keyboard { event } => self.key(&event),
             InputEvent::PointerMotionAbsolute { event } => {
@@ -161,38 +193,27 @@ impl Knead {
                 let at = self.travel(at + Point::from((x, y)));
                 self.pointer(at, event.time());
             }
-            InputEvent::PointerMotion { event } => {
-                let at = self.travel(self.corner() + self.pointer_at + event.delta());
-                self.pointer(at, event.time());
-            }
+            InputEvent::PointerMotion { event } => self.mouse_moved(&event),
             InputEvent::PointerButton { event } => {
                 self.button(event.button_code(), event.state(), event.time());
             }
             InputEvent::PointerAxis { event } => self.wheel(&event),
             InputEvent::GestureSwipeBegin { event } => {
-                self.held.gesture = (event.fingers() >= 3).then_some(1.0);
+                self.held.gesture = (event.fingers() >= 3).then_some(Swipe::Unsure(0.0, 0.0));
             }
-            InputEvent::GestureSwipeUpdate { event } if self.held.gesture.is_some() => {
-                self.swipe(-event.delta_x());
-            }
-            InputEvent::GestureSwipeEnd { .. } => {
-                if self.held.gesture.take().is_some() {
-                    self.swipe_end();
-                }
-            }
-            InputEvent::GesturePinchBegin { .. } => self.held.gesture = Some(1.0),
-            InputEvent::GesturePinchUpdate { event } => {
-                if let Some(last) = self.held.gesture.replace(event.scale()) {
-                    self.world.pinch_by((last - event.scale()) * 1.6);
+            InputEvent::GestureSwipeUpdate { event } => {
+                let Some(swipe) = &mut self.held.gesture else {
+                    return;
+                };
+                let (dx, up) = swipe.moved(event.delta_x(), event.delta_y());
+                if dx != 0.0 {
+                    self.swipe(-dx);
+                } else if up != 0.0 {
+                    self.world.reveal_by(up / REVEAL_LENGTH);
                     self.changed();
                 }
             }
-            InputEvent::GesturePinchEnd { .. } => {
-                self.held.gesture = None;
-                self.world.pinch_end();
-                self.changed();
-                self.repoint();
-            }
+            InputEvent::GestureSwipeEnd { .. } => self.stop_swiping(),
             InputEvent::SwitchToggle { event } if event.switch() == Some(Switch::Lid) => {
                 self.lid_closed = event.state() == SwitchState::On;
                 self.use_monitors();
@@ -218,8 +239,16 @@ impl Knead {
     }
 
     pub fn stop_swiping(&mut self) {
-        if self.held.swiping.is_some() || self.held.gesture.take().is_some() {
-            self.swipe_end();
+        match self.held.gesture.take() {
+            Some(Swipe::Upright) => {
+                self.world.reveal_end();
+                self.changed();
+                self.refocus();
+                self.repoint();
+            }
+            Some(Swipe::Sideways) => self.swipe_end(),
+            _ if self.held.swiping.is_some() => self.swipe_end(),
+            _ => {}
         }
     }
 
@@ -367,7 +396,7 @@ impl Knead {
         }
     }
 
-    fn pointer<T>(&mut self, at: Point<f64, Logical>, time: T)
+    pub fn pointer<T>(&mut self, at: Point<f64, Logical>, time: T)
     where
         T: Into<smithay::backend::input::InputTime>,
     {
@@ -433,6 +462,7 @@ impl Knead {
             },
         );
         pointer.frame(self);
+        self.give_mouse();
     }
 
     /// Windows moved under a still pointer: tell the app now beneath it, and
@@ -460,6 +490,7 @@ impl Knead {
             },
         );
         pointer.frame(self);
+        self.give_mouse();
     }
 
     /// Start moving or resizing a window with the mouse.
@@ -664,5 +695,23 @@ impl Knead {
         }
         pointer.axis(self, frame);
         pointer.frame(self);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_swipe_keeps_the_way_it_began() {
+        let mut up = Swipe::Unsure(0.0, 0.0);
+        assert_eq!(up.moved(2.0, -8.0), (0.0, 0.0), "not sure yet");
+        assert_eq!(up.moved(1.0, -8.0), (0.0, 16.0), "nothing is lost");
+        assert_eq!(up.moved(40.0, -3.0), (0.0, 3.0));
+        assert_eq!(up.moved(0.0, 5.0), (0.0, -5.0), "down goes back");
+
+        let mut side = Swipe::Unsure(0.0, 0.0);
+        assert_eq!(side.moved(-20.0, 6.0), (-20.0, 0.0));
+        assert_eq!(side.moved(-5.0, 30.0), (-5.0, 0.0));
     }
 }

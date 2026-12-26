@@ -569,7 +569,10 @@ impl Shell {
         }
         // Away first, so that a text field on it starts empty and focused.
         self.panel.set_view("".into());
-        self.panel.set_most((host.height() - 60).max(200) as f32);
+        let room = (host.height() - 60).max(200) as f32;
+        // There can be very many pictures, and the desktop should stay in view.
+        let part = if view == "paper" { 0.72 } else { 1.0 };
+        self.panel.set_most(room * part);
         self.fill();
         if view == "peek" {
             let screen = (host.width as f32, host.height() as f32);
@@ -1071,7 +1074,16 @@ impl Shell {
         let binds = knead::ask(&json!({ "request": "binds" }));
         let binds = binds.ok().flatten().unwrap_or_default();
         let mut groups: Vec<(String, Vec<Item>)> = Vec::new();
-        for bind in binds.as_array().into_iter().flatten() {
+        // In a window, Alt takes the place of Super.
+        let has_super = |b: &Value| b["keys"][0] == "Super";
+        let all = || binds.as_array().into_iter().flatten();
+        let held = if all().any(has_super) { "Super" } else { "Alt" };
+        let mut seen = std::collections::HashSet::new();
+        for bind in all() {
+            // Only the first with the same keys is ever used.
+            if !seen.insert(bind["keys"].to_string()) {
+                continue;
+            }
             let text = |v: &Value| v.as_str().unwrap_or("").to_owned();
             let (mut label, category) = (text(&bind["label"]), text(&bind["category"]));
             let mut keys: Vec<String> = bind["keys"]
@@ -1092,7 +1104,7 @@ impl Shell {
                 continue;
             }
             // Super is already down, so it goes without saying.
-            if !keys.is_empty() {
+            if keys.first().is_some_and(|k| k == held) {
                 keys.remove(0);
             }
             keys.push(if digit {
@@ -1106,15 +1118,9 @@ impl Shell {
             } else {
                 scenes::key_name(&key)
             });
-            // The app's name in brackets, or a longer explanation.
-            let label = match label.strip_prefix("Screenshot: ") {
-                Some(rest) => rest.replace("->", "to"),
-                None => label.split([':', '(']).next().unwrap_or("").to_owned(),
-            };
-            let label = label.replace("the focused window", "window");
             let line = Item {
                 end: keys.join(" ").into(),
-                ..item("", "", label.replace("Exit Hyprland", "Log out").trim())
+                ..item("", "", &crate::hints::say(&label))
             };
             match groups.iter_mut().find(|(name, _)| *name == category) {
                 Some((_, items)) => items.push(line),

@@ -67,6 +67,7 @@ use smithay::{
 use tracing::{info, warn};
 
 use crate::{
+    aim::Aim,
     away::Away,
     capture::Capture,
     desk::{Frames, Monitor},
@@ -133,6 +134,7 @@ pub struct Knead {
     pub restoring: Option<Restoring>,
     pub capture: Capture,
     pub away: Away,
+    pub aim: Aim,
     pub subscribers: Vec<std::os::unix::net::UnixStream>,
     pub last_told: serde_json::Value,
 
@@ -330,6 +332,7 @@ impl Knead {
             },
             lid_closed: false,
             away: Away::new(&dh, &handle),
+            aim: Aim::new(&dh),
             seat,
             held: Held::default(),
             pointer_at: (0.0, 0.0).into(),
@@ -1119,6 +1122,17 @@ fn in_panel(command: &str) -> Option<&'static str> {
             _ => None,
         };
     }
+    // It asks Hyprland where windows are, so it cannot work here.
+    if command.split_whitespace().next() == Some("hyprshot") {
+        let has = |word: &str| command.split_whitespace().any(|w| w == word);
+        return Some(if has("output") {
+            "shot:screen"
+        } else if has("--clipboard-only") {
+            "shot:copy"
+        } else {
+            "shot:region"
+        });
+    }
     match command.trim().trim_start_matches("bash -c ") {
         "breadbox" => Some("find"),
         "breadclip" => Some("clip"),
@@ -1144,7 +1158,16 @@ fn session_wide(command: &str, on_console: bool) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
-    use super::session_wide;
+    use super::{in_panel, session_wide};
+
+    #[test]
+    fn hyprland_only_screenshots_use_our_own_tool() {
+        let shot = |c| in_panel(&format!("hyprshot {c} -o ~/Pictures"));
+        assert_eq!(shot("-m output"), Some("shot:screen"));
+        assert_eq!(shot("-m region"), Some("shot:region"));
+        let copy = shot("-m window -m region --clipboard-only");
+        assert_eq!(copy, Some("shot:copy"));
+    }
 
     #[test]
     fn nested_sessions_cannot_lock_the_real_one() {

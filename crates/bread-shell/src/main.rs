@@ -4,6 +4,7 @@ mod breadd;
 mod colours;
 mod find;
 mod habits;
+mod hints;
 mod host;
 mod keep;
 mod knead;

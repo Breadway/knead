@@ -37,7 +37,6 @@ use smithay::{
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
         fractional_scale::FractionalScaleHandler,
         output::OutputHandler,
-        pointer_constraints::PointerConstraintsHandler,
         seat::WaylandFocus,
         selection::{
             SelectionHandler, SelectionSource, SelectionTarget,
@@ -483,7 +482,6 @@ impl SeatHandler for Knead {
 impl TabletSeatHandler for Knead {
     type ToolFocus = WlSurface;
 }
-impl PointerConstraintsHandler for Knead {}
 
 impl SelectionHandler for Knead {
     type SelectionUserData = ();
