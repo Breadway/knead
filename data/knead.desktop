@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Knead
+Comment=Bread OS (Knead)
+Exec=/usr/local/bin/knead-session
+TryExec=/usr/local/bin/knead-session
+Type=Application
+DesktopNames=Knead
