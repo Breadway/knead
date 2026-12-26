@@ -210,7 +210,11 @@ impl Knead {
 
     fn use_look(&mut self, look: Look) {
         if self.world.look != look {
+            let bar = self.world.look.bar_autohide != look.bar_autohide;
             self.world.set_look(look);
+            if bar {
+                self.layers_changed();
+            }
             self.apply_effects();
             self.use_wallpaper();
             self.changed();

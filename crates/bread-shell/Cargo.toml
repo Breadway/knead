@@ -24,6 +24,7 @@ smithay-client-toolkit = "0.20"
 toml_edit = "0.25"
 tracing.workspace = true
 tracing-subscriber.workspace = true
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
 [build-dependencies]

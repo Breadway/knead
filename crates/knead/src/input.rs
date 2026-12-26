@@ -324,6 +324,14 @@ impl Knead {
         if self.carrying.is_some() {
             self.queue_redraw();
         }
+        // The very edge brings the bar, and it stays while the mouse is on it.
+        let at_top = at.y < if self.at_top { 56.0 } else { 2.0 };
+        if self.at_top != at_top {
+            self.at_top = at_top;
+            if self.world.look.bar_autohide {
+                self.queue_redraw();
+            }
+        }
         let moved = at - self.pointer_at;
         self.pointer_at = at;
         match self.held.mouse {

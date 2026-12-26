@@ -7,6 +7,7 @@ mod host;
 mod keep;
 mod knead;
 mod notices;
+mod record;
 mod scenes;
 mod shell;
 mod system;
@@ -35,6 +36,8 @@ pub enum Message {
         kept: Result<std::path::PathBuf, String>,
         copy_only: bool,
     },
+    /// Where a recording was saved, or nothing if it failed.
+    Recorded(Option<std::path::PathBuf>),
     /// Something was dropped on the bar: what kind, and the thing itself.
     Dropped(String, Vec<u8>),
     /// Something that could be dropped here is above the bar, or has left.
@@ -107,6 +110,12 @@ fn main() -> Result<()> {
         )
         .with_writer(std::io::stderr)
         .init();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [verb, file] = &args[..]
+        && verb == "record"
+    {
+        return record::run(file);
+    }
     let (sender, messages) = calloop::channel::channel();
     let sender = Sender(sender);
     knead::listen(sender.clone());

@@ -139,7 +139,8 @@ pub fn knead_binds() -> Vec<Bind> {
             {"action":"panel","open":"scenes","key":"D","label":"Scenes","category":"workspaces"},
             {"action":"panel","open":"paper","key":"W","mods":["SUPER","SHIFT"],"label":"Change the wallpaper","category":"apps"},
             {"action":"panel","open":"auto","key":"A","label":"Automations and history","category":"apps"},
-            {"action":"panel","open":"hold","key":"Y","label":"Drop shelf","category":"apps"}
+            {"action":"panel","open":"hold","key":"Y","label":"Drop shelf","category":"apps"},
+            {"action":"panel","open":"record","key":"R","mods":["SUPER","SHIFT"],"label":"Record the screen, or stop","category":"screenshots"}
         ]}"#,
     )
     .map(|(binds, _)| binds)
@@ -187,6 +188,8 @@ pub struct Look {
     pub spring: SpringConfig,
     /// The path of a picture, or nothing for plain colour.
     pub wallpaper: String,
+    /// Keep the bar away until the mouse reaches the top.
+    pub bar_autohide: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -225,6 +228,7 @@ impl Default for Look {
             },
             spring: SpringConfig::default(),
             wallpaper: String::new(),
+            bar_autohide: false,
         }
     }
 }
@@ -263,6 +267,7 @@ impl Look {
             "shadow_range" => self.shadow.range = number(0.0, 100.0)?,
             "shadow_render_power" => self.shadow.power = number(1.0, 4.0)?,
             "blur_enabled" => self.blur_enabled = on()?,
+            "bar_autohide" => self.bar_autohide = on()?,
             "blur_size" => self.blur.size = number(0.0, 20.0)?,
             "blur_passes" => self.blur.passes = number(0.0, 5.0)? as usize,
             "spring" => self.spring = parse_spring(self.spring, value)?,
@@ -296,6 +301,7 @@ impl Look {
             "blur_passes": self.blur.passes,
             "spring": self.spring,
             "wallpaper": self.wallpaper,
+            "bar_autohide": self.bar_autohide,
         })
     }
 
@@ -437,7 +443,7 @@ mod tests {
 
     #[test]
     fn built_in_binds_are_valid() {
-        assert_eq!(knead_binds().len(), 10);
+        assert_eq!(knead_binds().len(), 11);
     }
 
     #[test]

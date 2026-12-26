@@ -560,6 +560,31 @@ component Build inherits VerticalLayout {
     if root.trouble != "": Sub { min-height: 34px; text: root.trouble; color: Theme.amber; }
 }
 
+// What is on a workspace, while the mouse rests on its number.
+component Peek inherits VerticalLayout {
+    in property <SceneCard> card;
+    in property <string> note;
+    in property <float> shape: 0.6;
+    Title { text: card.name; note: root.note; }
+    Rectangle {
+        height: 248px * root.shape;
+        border-radius: 12px;
+        background: Theme.raise;
+        clip: true;
+        for tile in card.tiles: Rectangle {
+            x: 248px * tile.x + 1px;
+            y: 248px * root.shape * tile.y + 1px;
+            width: max(8px, 248px * tile.w - 2px);
+            height: max(8px, 248px * root.shape * tile.h - 2px);
+            border-radius: 6px;
+            background: Theme.raise2.mix(Theme.fg, 92%);
+            border-width: 1px;
+            border-color: Theme.raise;
+            Glyph { name: "panel"; picture: tile.icon; tint: Theme.accent; size: 22px; }
+        }
+    }
+}
+
 export struct Wall {
     path: string,
     name: string,
@@ -729,6 +754,9 @@ export component Panel inherits Window {
     in property <[Item]> tones;
     in property <string> wall-trouble;
     in property <[Item]> held;
+    in property <SceneCard> peek;
+    in property <string> peek-note;
+    in property <float> peek-shape;
     in property <[Item]> rules;
     in property <[Item]> past;
     in property <[Item]> events;
@@ -770,6 +798,7 @@ export component Panel inherits Window {
             if root.view == "pad": Pad { kinds: root.kinds; hint: root.pad-hint; }
             if root.view == "scenes": Scenes { scenes: root.scenes; can-save: root.scene-can-save; trouble: root.scene-trouble; }
             if root.view == "paper": Papers { walls: root.walls; tones: root.tones; trouble: root.wall-trouble; }
+            if root.view == "peek": Peek { card: root.peek; note: root.peek-note; shape: root.peek-shape; }
             if root.view == "hold": Hold { items: root.held; }
             if root.view == "auto": Automations { rules: root.rules; trouble: root.auto-trouble; }
             if root.view == "log": Past { past: root.past; trouble: root.auto-trouble; }

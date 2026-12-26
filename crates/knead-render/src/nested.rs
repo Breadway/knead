@@ -222,6 +222,9 @@ fn read_back(
     let bytes = renderer.map_texture(&copy)?;
     let row = (size.w * 4) as usize;
     // The framebuffer starts at the bottom.
-    let rows = bytes.chunks_exact(row).take(size.h as usize).rev();
-    Ok(rows.flatten().copied().collect())
+    let mut picture = Vec::with_capacity(row * size.h as usize);
+    for line in bytes.chunks_exact(row).take(size.h as usize).rev() {
+        picture.extend_from_slice(line);
+    }
+    Ok(picture)
 }

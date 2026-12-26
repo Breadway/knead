@@ -32,6 +32,7 @@ use crate::{
 
 mod auto;
 mod hold;
+mod live;
 mod paper;
 mod shot;
 
@@ -57,6 +58,7 @@ pub enum Tick {
     Level,
     Disarm,
     Files,
+    Peek,
 }
 
 type Window = Rc<MinimalSoftwareWindow>;
@@ -132,6 +134,10 @@ pub struct Shell {
     shots: shot::Shots,
     papers: paper::Papers,
     held: hold::Held,
+    /// Which of the things beside the clock is open.
+    live: String,
+    recording: Option<live::Recording>,
+    peek: live::Peek,
     auto: auto::Automations,
     look: Value,
 }
@@ -277,6 +283,9 @@ impl Shell {
             shots: shot::Shots::default(),
             papers: paper::Papers::default(),
             held: hold::Held::default(),
+            live: String::new(),
+            recording: None,
+            peek: live::Peek::default(),
             auto: auto::Automations::default(),
             look: Value::Null,
             view: String::new(),
@@ -482,6 +491,7 @@ impl Shell {
             "clock" => 660,
             "find" => 620,
             "live" => 320,
+            "peek" => 280,
             "scenes" => 760,
             "paper" => 720,
             "hold" => 380,
@@ -495,9 +505,13 @@ impl Shell {
         if self.view == view {
             return self.close(host);
         }
+        // That one never takes the keyboard, so another cannot take its place.
+        if self.view == "peek" {
+            self.close(host);
+        }
         let known = [
             "control", "wifi", "bt", "system", "media", "clock", "find", "clip", "pad", "live",
-            "scenes", "paper", "hold", "auto", "log", "build",
+            "scenes", "paper", "hold", "auto", "log", "build", "peek",
         ];
         if !known.contains(&view) {
             tracing::warn!("there is no panel called {view}");
@@ -553,8 +567,15 @@ impl Shell {
         self.panel.set_view("".into());
         self.panel.set_most((host.height() - 60).max(200) as f32);
         self.fill();
+        if view == "peek" {
+            let screen = (host.width as f32, host.height() as f32);
+            self.fill_peek(screen);
+        }
         self.panel.set_view(view.into());
-        let open = if view == "live" { "live:timer" } else { view };
+        let open = match view {
+            "live" => format!("live:{}", self.live),
+            _ => view.to_owned(),
+        };
         self.bar.set_open(open.into());
         self.fit(host);
         self.tick(host);
@@ -597,7 +618,13 @@ impl Shell {
         };
         if host.is_open(PANEL) {
             host.arrange(PANEL, place, (w, h));
-        } else if let Err(error) = host.open(PANEL, &self.panel_window, place, (w, h), true) {
+        } else if let Err(error) = host.open(
+            PANEL,
+            &self.panel_window,
+            place,
+            (w, h),
+            self.view != "peek",
+        ) {
             tracing::warn!("{error}");
         }
         self.place_toast(host);
@@ -605,6 +632,9 @@ impl Shell {
 
     fn refresh(&mut self, host: &mut HostOf) {
         self.fill();
+        if self.view == "peek" {
+            self.fill_peek((host.width as f32, host.height() as f32));
+        }
         self.fit(host);
     }
 
@@ -664,7 +694,13 @@ impl Shell {
                 self.quiet,
                 state(self.quiet),
             ),
-            tile("open:clip", "note", "Clipboard", false, "History".into()),
+            tile(
+                "autohide",
+                "screen",
+                "Hide the bar",
+                self.look["bar_autohide"] == true,
+                state(self.look["bar_autohide"] == true),
+            ),
         ]));
         self.panel.set_volume(self.sound.volume);
         self.panel.set_muted(self.sound.muted);
@@ -1114,6 +1150,9 @@ impl Shell {
     }
 
     fn fill_live(&mut self) {
+        if self.live == "rec" {
+            return self.fill_recording();
+        }
         let Some(t) = &self.timer else { return };
         let left = t.left();
         self.panel.set_live_what(
@@ -1148,7 +1187,7 @@ impl Shell {
     fn needs_ticks(&self) -> Option<Duration> {
         let running = self.timer.as_ref().is_some_and(|t| t.paused.is_none());
         let playing = self.view == "media" && self.media.as_ref().is_some_and(|m| m.playing);
-        if running || playing {
+        if running || playing || self.recording.is_some() {
             Some(Duration::from_secs(1))
         } else {
             (self.view == "system").then_some(Duration::from_secs(2))
@@ -1174,11 +1213,13 @@ impl Shell {
                 &left,
             )
         });
-        self.bar.set_live(list(live.into_iter().collect()));
+        let live = live.into_iter().chain(self.recording_item());
+        self.bar.set_live(list(live.collect()));
     }
 
     fn second(&mut self, host: &mut HostOf) {
         self.ticking = false;
+        self.check_recording(host);
         if self.view == "system" {
             self.sample();
             self.battery = system::battery();
@@ -1186,7 +1227,7 @@ impl Shell {
         }
         if self.timer.as_ref().is_some_and(|t| t.left().is_zero()) {
             self.timer = None;
-            if self.view == "live" {
+            if self.view == "live" && self.live == "timer" {
                 self.close(host);
             }
             self.say(
@@ -1415,6 +1456,7 @@ impl Shell {
         match verb {
             "space" => {
                 let n: u32 = rest.parse().unwrap_or(1);
+                self.point_at(host, None);
                 knead::act(json!({ "action": "focus", "workspace": n }));
             }
             "show" => {
@@ -1570,6 +1612,14 @@ impl Shell {
             }
             "power" => self.power(host, rest),
             "shot" => self.shoot(host, rest),
+            "record" => self.record(host),
+            "autohide" => {
+                self.hide_bar();
+                if from_find {
+                    self.close(host);
+                }
+            }
+            "peek" => self.point_at(host, rest.parse().ok()),
             "paper" => self.recolour(Some(rest.into())),
             verb if verb.starts_with("hold-") => self.hold_act(host, verb, rest),
             verb if verb.starts_with("auto-") => self.auto_act(host, verb, rest),
@@ -1708,12 +1758,15 @@ impl Shell {
             "state" => self.layout(host, event.data),
             "settings" => {
                 self.settings(&event.data);
-                if self.view == "paper" {
+                if ["paper", "control"].contains(&self.view.as_str()) {
                     self.refresh(host);
                 }
             }
             "panel" => {
                 let view = event.data["open"].as_str().unwrap_or("").to_owned();
+                if view == "record" {
+                    return self.record(host);
+                }
                 if let Some(what) = view.strip_prefix("shot:") {
                     return self.shoot(host, what);
                 }
@@ -1807,6 +1860,7 @@ impl App for Shell {
                 kept,
                 copy_only,
             } => self.stored(host, title, size, kept, copy_only),
+            Message::Recorded(file) => self.recorded(host, file),
             Message::Dropped(kind, bytes) => self.dropped(host, &kind, bytes),
             Message::DragOver(over) => self.bar.set_catching(over),
             Message::DragEnded(taken) => self.drag_ended(host, taken),
@@ -1816,12 +1870,15 @@ impl App for Shell {
             Message::Lines(path, lines) => self.found_text(&path, lines),
             Message::Slide(what, value) => self.slide(host, &what, value),
             Message::Bar(what, x) => {
-                let view = if what.starts_with("live") {
-                    "live"
-                } else {
-                    &what
+                let Some(live) = what.strip_prefix("live:") else {
+                    return self.open(host, &what, Some(x));
                 };
-                self.open(host, view, Some(x));
+                // From one of them to the other.
+                if self.view == "live" && self.live != live {
+                    self.close(host);
+                }
+                live.clone_into(&mut self.live);
+                self.open(host, "live", Some(x));
             }
             Message::Changed(topic) => {
                 self.read(topic);
@@ -1894,6 +1951,7 @@ impl App for Shell {
                         None => self.end_toast(host),
                     }
                 }
+                Tick::Peek => self.show_peek(host),
                 Tick::Level => self.bar.set_leveling(false),
                 Tick::Disarm => {
                     self.armed.clear();

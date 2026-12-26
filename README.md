@@ -104,6 +104,13 @@ Super+A shows breadd's rules in plain words, what they did today and why. Rules
 stay in breadd's own `~/.config/bread/rules.toml`, with your comments. A rule
 that is switched off is kept there as `[[rule-off]]`, which breadd ignores.
 
+## Recording and the bar
+
+Super+Shift+R records the screen to `~/Videos/Recordings`, without sound, and
+stops again. This needs `ffmpeg`, and uses the graphics chip to encode if it
+can. "Hide the bar" in the control panel, or `bar_autohide` in the settings,
+keeps the bar away until the mouse reaches the top.
+
 ## Lock screen
 
 `lock`, or `loginctl lock-session` in a bind, starts breadlock, or the command
