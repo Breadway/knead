@@ -15,7 +15,7 @@ use chrono::{Datelike, Local, Timelike};
 use knead_ipc::Scene;
 use serde_json::{Value, json};
 use slint::{
-    Color, ComponentHandle, Image, ModelRc, PhysicalSize, SharedString, VecModel,
+    Color, ComponentHandle, Image, ModelRc, SharedString, VecModel,
     platform::{WindowEvent, software_renderer::MinimalSoftwareWindow},
 };
 
@@ -23,7 +23,7 @@ use crate::{
     Act, Bar, Day, Group, Hints, Item, Message, Note, Panel, SceneCard, SceneTile, Sender, Sheet,
     Space, Theme, Toast,
     find::{self, Hit},
-    host::{App, Host, Place},
+    host::{App, Host, Place, widen},
     keep, knead,
     notices::{self, Notice},
     scenes,
@@ -602,8 +602,7 @@ impl Shell {
             return;
         }
         let w = self.width();
-        let h = self.panel_window.size().height.max(1);
-        self.panel_window.set_size(PhysicalSize::new(w, h));
+        widen(&self.panel_window, w);
         // Slint only builds new parts when it draws or shows a window, and
         // until then they have no height to measure.
         let _ = self.panel.show();
@@ -1143,7 +1142,7 @@ impl Shell {
         });
         self.hints.set_columns(list(columns.collect()));
         let w = (host.width - 40).clamp(400, 1180) as u32;
-        self.hints_window.set_size(PhysicalSize::new(w, 100));
+        widen(&self.hints_window, w);
         let _ = self.hints.show();
         let h = (self.hints.get_tall().ceil() as u32).clamp(40, host.height().max(200) as u32 - 60);
         if !host.is_open(HINTS)
@@ -1320,9 +1319,7 @@ impl Shell {
         if self.showing.is_none() {
             return host.close(TOAST);
         }
-        let h = self.toast_window.size().height.max(1);
-        self.toast_window
-            .set_size(PhysicalSize::new(TOAST_WIDTH, h));
+        widen(&self.toast_window, TOAST_WIDTH);
         let _ = self.toast.show();
         let size = (TOAST_WIDTH, (self.toast.get_tall().ceil() as u32).max(40));
         let wide = TOAST_WIDTH as i32;

@@ -19,8 +19,8 @@ use knead_render::{Blur, Display as Canvas, Effects, Nested, Shadow};
 use smithay::{
     backend::winit::WinitEvent,
     desktop::{
-        PopupManager, Window, WindowSurfaceType,
-        utils::{send_frames_surface_tree, under_from_surface_tree},
+        PopupManager, Window, WindowSurfaceType, layer_map_for_output,
+        utils::{send_frames_surface_tree, under_from_surface_tree, with_surfaces_surface_tree},
     },
     input::{Seat, SeatState, pointer::CursorImageStatus},
     output::{Output, PhysicalProperties, Scale, Subpixel},
@@ -40,10 +40,10 @@ use smithay::{
     },
     utils::{Logical, Point, SERIAL_COUNTER, Transform},
     wayland::{
-        compositor::{CompositorClientState, CompositorState},
+        compositor::{CompositorClientState, CompositorState, SurfaceData, send_surface_state},
         cursor_shape::CursorShapeManagerState,
         dmabuf::{DmabufFeedbackBuilder, DmabufState},
-        fractional_scale::FractionalScaleManagerState,
+        fractional_scale::{FractionalScaleManagerState, with_fractional_scale},
         image_capture_source::{ImageCaptureSourceState, OutputCaptureSourceState},
         image_copy_capture::ImageCopyCaptureState,
         output::OutputManagerState,
@@ -217,8 +217,9 @@ impl Knead {
 
         let (tty, mut gfx, output) = if on_console {
             let monitors = json_dir().map(|d| d.join("monitors.json"));
-            let (tty, gfx, output) =
-                Tty::open(&handle, |name| tty::monitor(monitors.as_deref(), name))?;
+            let (tty, gfx, output) = Tty::open(&handle, |name| {
+                tty::monitor(monitors.as_deref(), name).unwrap_or((None, 1.0))
+            })?;
             (Some(tty), gfx, output)
         } else {
             let (gfx, output) = Self::open_window(&handle)?;
@@ -310,7 +311,7 @@ impl Knead {
             stats: Stats::default(),
             timed_frames: 0,
             battery_saver: false,
-            compositor: CompositorState::new::<Self>(&dh),
+            compositor: CompositorState::new_v6::<Self>(&dh),
             xdg: XdgShellState::new::<Self>(&dh),
             layer_shell: WlrLayerShellState::new::<Self>(&dh),
             lock_manager: SessionLockManagerState::new::<Self, _>(&dh, |_| true),
@@ -444,11 +445,48 @@ impl Knead {
         );
         self.output.set_preferred(mode);
         self.scale_x11();
+        self.tell_scale();
         let size = self.screen_size();
         self.world.set_screen(Rect::new(0.0, 0.0, size.w, size.h));
         self.arrange_layers();
         self.resize_lock();
         self.refit_wallpaper();
+    }
+
+    /// Use the scale in `monitors.json`, if it has changed.
+    pub fn use_monitors(&mut self) {
+        let file = json_dir().map(|d| d.join("monitors.json"));
+        let Some((_, scale)) = tty::monitor(file.as_deref(), &self.output.name()) else {
+            return;
+        };
+        if let Some(screen) = self.gfx.screen()
+            && screen.scale != scale
+        {
+            screen.scale = scale;
+            self.resized();
+            self.changed();
+        }
+    }
+
+    /// Tell a surface how many pixels to draw, so that none are stretched.
+    pub fn suggest_scale(&self, surface: &WlSurface, states: &SurfaceData) {
+        let scale = self.scale();
+        // For apps that only know whole numbers: too many, and never too few.
+        send_surface_state(surface, states, scale.ceil() as i32, Transform::Normal);
+        with_fractional_scale(states, |f| f.set_preferred_scale(scale));
+    }
+
+    fn tell_scale(&self) {
+        let tell = |surface: &WlSurface, states: &SurfaceData| self.suggest_scale(surface, states);
+        for window in self.windows.values().chain(&self.waiting) {
+            window.with_surfaces(tell);
+        }
+        for layer in layer_map_for_output(&self.output).layers() {
+            layer.with_surfaces(tell);
+        }
+        if let Some(surface) = self.lock_surface() {
+            with_surfaces_surface_tree(&surface, tell);
+        }
     }
 
     // Windows

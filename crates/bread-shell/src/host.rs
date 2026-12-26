@@ -13,7 +13,7 @@ use calloop::{
 };
 use calloop_wayland_source::WaylandSource;
 use slint::{
-    LogicalPosition, PhysicalSize, PlatformError, SharedString,
+    LogicalPosition, LogicalSize, PhysicalSize, PlatformError, SharedString,
     platform::{
         Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
         software_renderer::{
@@ -49,6 +49,7 @@ use smithay_client_toolkit::{
 };
 
 mod drag;
+mod sharp;
 
 pub use drag::Payload;
 
@@ -99,6 +100,8 @@ pub enum Place {
 
 struct Surface {
     name: String,
+    sharp: Option<sharp::Sharp>,
+    scale: f64,
     layer: LayerSurface,
     window: Rc<MinimalSoftwareWindow>,
     pool: SlotPool,
@@ -130,6 +133,9 @@ pub struct Host<A: App> {
     held: Modifiers,
     drags: drag::Drags,
     sender: crate::Sender,
+    scaling: Option<sharp::Scaling>,
+    /// The last one heard of, for surfaces to start with.
+    scale: f64,
     pub width: i32,
 }
 
@@ -157,6 +163,8 @@ pub fn run<A: App>(
         shm: Shm::bind(&globals, &qh)?,
         drags: drag::Drags::new(&globals, &qh),
         sender,
+        scaling: sharp::Scaling::new(&globals, &qh),
+        scale: 1.0,
         qh,
         surfaces: Vec::new(),
         keyboard: None,
@@ -192,6 +200,10 @@ impl<A: App> Host<A> {
             work(&mut app, self);
             self.app = Some(app);
         }
+    }
+
+    pub fn scale(&self) -> f64 {
+        self.scale
     }
 
     /// The height of the screen.
@@ -241,6 +253,7 @@ impl<A: App> Host<A> {
             _ => Layer::Top,
         };
         let surface = self.compositor.create_surface(&self.qh);
+        let sharp = self.scaling.as_ref().map(|s| s.watch(&surface, &self.qh));
         let layer =
             self.layer_shell
                 .create_layer_surface(&self.qh, surface, level, Some(&name), None);
@@ -255,6 +268,8 @@ impl<A: App> Host<A> {
         }
         let surface = Surface {
             name,
+            sharp,
+            scale: self.scale,
             layer,
             window: window.clone(),
             pool: SlotPool::new((size.0.max(64) * size.1.max(16) * 4) as usize, &self.shm)?,
@@ -262,6 +277,7 @@ impl<A: App> Host<A> {
             place,
             configured: false,
         };
+        use_scale(window, self.scale);
         surface.arrange();
         surface.layer.commit();
         self.surfaces.push(surface);
@@ -296,6 +312,15 @@ impl<A: App> Host<A> {
             }
             s.name != name
         });
+    }
+
+    fn rescaled(&mut self, surface: &wl_surface::WlSurface, scale: f64) {
+        self.scale = scale;
+        let mut surfaces = self.surfaces.iter_mut();
+        if let Some(s) = surfaces.find(|s| s.layer.wl_surface() == surface) {
+            s.scale = scale;
+            use_scale(&s.window, scale);
+        }
     }
 
     fn draw(&mut self) {
@@ -353,8 +378,10 @@ impl Surface {
     }
 
     fn draw(&mut self) {
-        let (w, h) = self.size;
+        let (size, scale) = (self.size, self.scale);
+        let (w, h) = (sharp::pixels(size.0, scale), sharp::pixels(size.1, scale));
         self.window.set_size(PhysicalSize::new(w, h));
+        let sharp = &self.sharp;
         let (layer, pool) = (&self.layer, &mut self.pool);
         self.window.draw_if_needed(|renderer| {
             let (w, h) = (w as i32, h as i32);
@@ -366,11 +393,28 @@ impl Surface {
             };
             paint(renderer, bytes, w as u32);
             if buffer.attach_to(layer.wl_surface()).is_ok() {
+                if let Some(sharp) = sharp {
+                    sharp.fill(size);
+                }
                 layer.wl_surface().damage_buffer(0, 0, w, h);
                 layer.commit();
             }
         });
     }
+}
+
+fn use_scale(window: &MinimalSoftwareWindow, scale: f64) {
+    let scale_factor = scale as f32;
+    if window.scale_factor() != scale_factor {
+        window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
+        window.request_redraw();
+    }
+}
+
+/// Lay a window out this wide, as tall as it was, so its parts can be measured.
+pub fn widen(window: &MinimalSoftwareWindow, width: u32) {
+    let height = window.size().to_logical(window.scale_factor()).height;
+    window.set_size(LogicalSize::new(width as f32, height.max(1.0)));
 }
 
 fn paint(renderer: &SoftwareRenderer, bytes: &mut [u8], width: u32) {

@@ -209,9 +209,10 @@ impl Knead {
 }
 
 /// What `monitors.json` says about a screen: its mode, and its scale.
-pub fn monitor(file: Option<&Path>, name: &str) -> (Option<WantedMode>, f64) {
-    let read = || -> Option<(Option<WantedMode>, f64)> {
-        let all: serde_json::Value = serde_json::from_slice(&std::fs::read(file?).ok()?).ok()?;
+/// Nothing if the file cannot be read, as while it is being written.
+pub fn monitor(file: Option<&Path>, name: &str) -> Option<(Option<WantedMode>, f64)> {
+    let all: serde_json::Value = serde_json::from_slice(&std::fs::read(file?).ok()?).ok()?;
+    let entry = || {
         let found = all["monitors"].as_array()?;
         let entry = found.iter().find(|m| m["output"] == name)?;
         let scale = match &entry["scale"] {
@@ -221,7 +222,7 @@ pub fn monitor(file: Option<&Path>, name: &str) -> (Option<WantedMode>, f64) {
         let mode = entry["mode"].as_str().and_then(mode);
         Some((mode, scale.unwrap_or(1.0f64).clamp(0.5, 4.0)))
     };
-    read().unwrap_or((None, 1.0))
+    Some(entry().unwrap_or((None, 1.0)))
 }
 
 /// Reads `1920x1200@60`.
