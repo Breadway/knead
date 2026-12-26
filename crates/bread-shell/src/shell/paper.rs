@@ -1,7 +1,7 @@
 //! Choosing a wallpaper, and colours to go with it.
 
 use std::{
-    collections::hash_map::DefaultHasher,
+    collections::{HashSet, hash_map::DefaultHasher},
     fs,
     hash::{Hash, Hasher},
     path::{Path, PathBuf},
@@ -63,13 +63,22 @@ pub(super) fn is_picture(path: &Path) -> bool {
 }
 
 fn pictures() -> Vec<PathBuf> {
-    let mut folders = vec![
+    let folders = vec![
         (home().join("Pictures/Wallpapers"), 0),
         (home().join("Pictures/Backgrounds"), 0),
         (PathBuf::from("/usr/share/backgrounds"), 0),
     ];
+    pictures_in(folders)
+}
+
+fn pictures_in(mut folders: Vec<(PathBuf, usize)>) -> Vec<PathBuf> {
     let mut found = Vec::new();
+    // One folder can be a link to another.
+    let mut seen = HashSet::new();
     while let Some((folder, depth)) = folders.pop() {
+        if !fs::canonicalize(&folder).is_ok_and(|real| seen.insert(real)) {
+            continue;
+        }
         for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
             let path = entry.path();
             if path.is_dir() && depth < 2 {
@@ -230,5 +239,24 @@ impl Shell {
         if self.view == "paper" {
             self.refresh(host);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_linked_folder_is_not_shown_twice() {
+        let top = std::env::temp_dir().join(format!("knead-papers-{}", std::process::id()));
+        let (real, link) = (top.join("Backgrounds"), top.join("Wallpapers"));
+        fs::create_dir_all(real.join("more")).unwrap();
+        fs::write(real.join("a.png"), "").unwrap();
+        fs::write(real.join("more/b.jpg"), "").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let found = pictures_in(vec![(link, 0), (real, 0)]);
+        fs::remove_dir_all(top).unwrap();
+        let names: Vec<_> = found.iter().filter_map(|p| p.file_name()).collect();
+        assert_eq!(names, ["a.png", "b.jpg"]);
     }
 }

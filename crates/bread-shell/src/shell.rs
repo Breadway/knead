@@ -569,7 +569,10 @@ impl Shell {
         }
         // Away first, so that a text field on it starts empty and focused.
         self.panel.set_view("".into());
-        self.panel.set_most((host.height() - 60).max(200) as f32);
+        let room = (host.height() - 60).max(200) as f32;
+        // There can be very many pictures, and the desktop should stay in view.
+        let part = if view == "paper" { 0.72 } else { 1.0 };
+        self.panel.set_most(room * part);
         self.fill();
         if view == "peek" {
             let screen = (host.width as f32, host.height() as f32);

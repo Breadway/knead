@@ -502,6 +502,29 @@ def wallpapers(keys):
     keys.tap("\n")
     until("and back", lambda: colour("panel_colour") == before, 4)
     time.sleep(0.8)
+
+    # Many pictures, and the other folder is a link to the same ones.
+    for n in range(30):
+        Image.new("RGB", (320, 180), (40 + n * 7, 60, 250 - n * 7)).save(f"{folder}/many{n:02}.png")
+    os.symlink(folder, HOME + "/Pictures/Backgrounds")
+    keys.tap("w", ALT, smoke.SHIFT)
+    time.sleep(2.5)
+    shot("many")
+    left = 960 - 360 + 16
+    row = lambda: [pixels(left + 60 + 232 * n, 160, 1, 1)[0][0] for n in range(3)]
+    first = row()
+    check("a linked folder is not shown twice", len(set(first)) == 3, first)
+    check("the desktop stays in view below", pixels(960, 1000, 1, 1)[0][0] == pixels(960, 1100, 1, 1)[0][0])
+    title = pixels(left, 55, 688, 30)
+    keys.move(960, 400)
+    for _ in range(10):
+        keys.wheel(1)
+    time.sleep(0.8)
+    shot("many-scrolled")
+    check("the pictures scroll", row() != first, row())
+    check("and the choices above stay", pixels(left, 55, 688, 30) == title)
+    keys.tap("esc")
+    time.sleep(0.6)
     print(f"      Knead went from {memory:.0f} to {smoke.memory():.0f} MB")
 
 
