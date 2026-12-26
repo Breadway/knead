@@ -110,6 +110,13 @@ impl Knead {
         self.refocus();
     }
 
+    /// Tell the screen in use which workspaces the others have.
+    pub fn mind_the_others(&mut self) {
+        let others = self.others.iter().flat_map(|m| m.world.names());
+        let names = others.map(|(name, _)| name).collect();
+        self.world.set_away(names);
+    }
+
     /// Make a workspace with this name, if there is none.
     pub fn have_named(&mut self, name: &str) {
         if self.screen_with(name).is_none() {
