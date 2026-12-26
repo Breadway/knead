@@ -13,7 +13,7 @@ use chrono::Local;
 use serde_json::{Value, json};
 
 use super::{HostOf, Shell, Tick, clock, item, list, paper};
-use crate::{Item, Message, SceneCard, SceneTile, find::home, notices::Notice};
+use crate::{Item, Message, find::home, notices::Notice};
 
 /// How long to rest on a workspace's number before it shows.
 const PEEK_AFTER: Duration = Duration::from_millis(400);
@@ -173,35 +173,24 @@ impl Shell {
     pub(super) fn fill_peek(&mut self, screen: (f32, f32)) {
         let windows = self.peeked().and_then(|s| s["windows"].as_array());
         let windows = windows.cloned().unwrap_or_default();
-        let shown: Vec<&Value> = windows.iter().filter(|w| w["hidden"] != true).collect();
-        let mut tiles = Vec::new();
-        // The newest are first, and belong on top.
-        for w in shown.iter().rev() {
-            let part = |name: &str, of: f32| w["rect"][name].as_f64().unwrap_or(0.0) as f32 / of;
-            let id = w["id"].to_string();
-            let app = self.state["windows"][&id]["app"]
-                .as_str()
-                .unwrap_or("")
-                .to_owned();
-            tiles.push(SceneTile {
-                x: part("x", screen.0),
-                y: part("y", screen.1),
-                w: part("w", screen.0),
-                h: part("h", screen.1),
-                icon: self.icon_of(&app),
-            });
-        }
         let count = match windows.len() {
             0 => "No windows".to_owned(),
             1 => "1 window".to_owned(),
             n => format!("{n} windows"),
         };
         self.panel.set_peek_note(count.into());
-        self.panel.set_peek_shape(screen.1 / screen.0);
-        self.panel.set_peek(SceneCard {
-            name: format!("Workspace {}", self.peek.space).into(),
-            tiles: list(tiles),
+        let shape = screen.1 / screen.0;
+        self.panel.set_peek_shape(shape);
+        self.panel
+            .set_peek_title(format!("Workspace {}", self.peek.space).into());
+        // Knead draws the windows themselves, on the empty part of the panel.
+        let ask = json!({
+            "request": "preview", "workspace": self.peek.space,
+            "x": 16, "y": 44, "w": 248, "h": 248.0 * shape,
         });
+        if let Err(error) = crate::knead::ask(&ask) {
+            tracing::warn!("preview: {error}");
+        }
     }
 
     // The bar

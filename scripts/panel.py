@@ -326,7 +326,10 @@ def bar(keys):
     time.sleep(1.1)
     shot("peek")
     # Its panel is on the left, over the first window.
-    check("resting on a number shows that workspace", pixels(260, 60, 1, 1)[0][0] != (0x20, 0x50, 0x60))
+    check("resting on a number opens a preview", pixels(260, 60, 1, 1)[0][0] != (0x20, 0x50, 0x60))
+    # The two halves of the other workspace, small.
+    inside = {p for row in pixels(20, 90, 240, 140) for p in row}
+    check("with its real windows", {(0x20, 0x50, 0x60), (0x60, 0x20, 0x50)} <= inside, len(inside))
     check("without taking the keyboard", smoke.focused() is not None)
     keys.move(700, 700)
     time.sleep(0.7)

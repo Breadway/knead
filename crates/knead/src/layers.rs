@@ -4,8 +4,8 @@
 //! app draws only the contents. Knead draws the shape around them and moves
 //! it, so an animation costs the app nothing.
 
-use knead_core::{Motion, Rect, spring::Spring};
-use knead_render::{Item, Join, Panel, Window};
+use knead_core::{Motion, Placed, Rect, spring::Spring};
+use knead_render::{Border, Item, Join, Panel, Window};
 use smithay::{
     backend::renderer::utils::with_renderer_surface_state,
     desktop::{LayerSurface, PopupKind, WindowSurfaceType, layer_map_for_output},
@@ -28,6 +28,10 @@ use crate::state::{Hit, Knead};
 const PANEL: &str = "bread-shell";
 /// A notification. It stays when the bar leaves, and moves up in its place.
 const TOAST: &str = "bread-shell-toast";
+/// The part of the shell that can show a workspace.
+const PREVIEWER: &str = "bread-shell-panel";
+/// Added to a window's own render key for its small copy.
+const SMALL: u64 = 1 << 52;
 const PANEL_RADIUS: f64 = 20.0;
 /// Render keys for layers start here, well clear of window ids.
 const FIRST_KEY: u64 = 1 << 40;
@@ -242,6 +246,9 @@ impl Knead {
             .iter_mut()
             .find(|e| e.surface == *layer && e.mapped)
         {
+            if e.surface.namespace() == PREVIEWER {
+                self.preview_of = None;
+            }
             e.mapped = false;
             if e.low {
                 let r = e.motion.target();
@@ -373,6 +380,48 @@ impl Knead {
         }
     }
 
+    /// The windows in the preview, placed from the corner of the panel.
+    pub fn previewed(&self) -> Vec<Placed> {
+        self.preview_of
+            .map(|(number, into)| self.world.miniature(number, into))
+            .unwrap_or_default()
+    }
+
+    /// `panel` is where the panel is now, on its way to being `full` tall.
+    fn draw_preview(&self, panel: Rect, full: f64, items: &mut Vec<Item>) {
+        // Only once there is room, since these are not cut off by the panel.
+        let alpha = ((panel.h / full.max(1.0) - 0.9) * 10.0).clamp(0.0, 1.0);
+        if alpha == 0.0 {
+            return;
+        }
+        let look = &self.world.look;
+        for placed in self.previewed() {
+            let Some(window) = self.windows.get(&placed.id) else {
+                continue;
+            };
+            let Some(toplevel) = window.toplevel() else {
+                continue;
+            };
+            let r = placed.rect;
+            let at = (r.x + panel.x, r.y + panel.y);
+            items.push(Item::Window(Window {
+                key: placed.id.0 | SMALL,
+                surface: Some(toplevel.wl_surface().clone()),
+                rect: Rectangle::new(at.into(), (r.w, r.h).into()),
+                geometry: window.geometry(),
+                stretch: true,
+                alpha: alpha as f32,
+                border: Some(Border {
+                    width: 0.0,
+                    colour: look.inactive_border,
+                }),
+                lifted: false,
+                frame_scale: placed.scale.max(0.4),
+                blur: false,
+            }));
+        }
+    }
+
     pub fn draw_layers(&self, levels: &[Layer], items: &mut Vec<Item>) {
         let screen = self.screen_size();
         for level in levels {
@@ -396,6 +445,9 @@ impl Knead {
                         // Far enough to take the curves below a bar with it.
                         r.y -= (r.y + r.h + 20.0) * away;
                     }
+                }
+                if e.surface.namespace() == PREVIEWER && e.mapped {
+                    self.draw_preview(r, e.motion.target().h, items);
                 }
                 items.push(Item::Window(Window {
                     key: e.key,

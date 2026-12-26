@@ -108,6 +108,8 @@ pub struct Knead {
     pub layers: Layers,
     pub lock: Lock,
     pub wall: Wall,
+    /// A workspace shown small in the panel, and where in the panel.
+    pub preview_of: Option<(usize, Rect)>,
     /// The mouse is where a hidden bar would be.
     pub at_top: bool,
     /// An app has something in the mouse's hand, and perhaps a picture of it.
@@ -245,6 +247,7 @@ impl Knead {
             layers: Layers::default(),
             lock: Lock::default(),
             wall: Wall::default(),
+            preview_of: None,
             at_top: false,
             carrying: None,
             restoring: None,
@@ -684,7 +687,7 @@ impl Knead {
         }
     }
 
-    fn redraw(&mut self) {
+    pub fn redraw(&mut self) {
         let begun = Instant::now();
         self.redraw_queued = false;
         // After a rest, start with one ordinary frame instead of a big jump.
@@ -699,14 +702,19 @@ impl Knead {
         if self.wall.step(spring, dt.as_secs_f64()) {
             self.gfx.drop_old_wallpaper();
         }
-        let moving = moving || fading;
+        let covering = self.lock.animating();
+        self.lock.step(spring, dt.as_secs_f64());
+        let moving = moving || fading || covering;
         self.last_frame = moving.then_some(begun);
         let relaid = std::mem::take(&mut self.layout_dirty);
         if relaid {
             self.configure_windows();
         }
 
-        let items = if self.locked() {
+        let covering = self.lock.animating();
+        let items = if covering {
+            self.half_locked_scene()
+        } else if self.locked() {
             self.lock_scene()
         } else {
             self.scene()
@@ -725,7 +733,7 @@ impl Knead {
         if wanted {
             self.deliver_captures(picture.as_deref());
         }
-        if self.locked() && draw_worked {
+        if self.locked() && !covering && draw_worked {
             self.lock_shown();
         }
         self.popups.cleanup();
@@ -777,6 +785,11 @@ impl Knead {
                 window.send_frame(&self.output, time, None, |_, _| Some(self.output.clone()));
             }
         }
+        for placed in self.previewed() {
+            if let Some(window) = self.windows.get(&placed.id) {
+                window.send_frame(&self.output, time, None, |_, _| Some(self.output.clone()));
+            }
+        }
         self.release_layers(time);
     }
 
@@ -789,7 +802,11 @@ impl Knead {
             .insert_source(Timer::from_duration(FRAME), |_, _, state| {
                 state.frame_timer = false;
                 state.release_apps();
-                if state.world.animating() || state.layers.animating() || state.wall.animating() {
+                if state.world.animating()
+                    || state.layers.animating()
+                    || state.wall.animating()
+                    || state.lock.animating()
+                {
                     state.queue_redraw();
                 }
                 TimeoutAction::Drop
