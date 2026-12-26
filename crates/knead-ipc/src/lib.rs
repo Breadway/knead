@@ -45,6 +45,13 @@ pub enum Request {
         w: f64,
         h: f64,
     },
+    /// Write a picture of a window to a file, no side longer than `most`: rows
+    /// from the top, four bytes for each pixel, blue first. Says its size.
+    Picture {
+        window: u64,
+        most: u32,
+        file: std::path::PathBuf,
+    },
     /// Every keybind, with what it does.
     Binds,
     /// How this workspace is arranged, as a [`Scene`] without a name.

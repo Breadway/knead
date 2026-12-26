@@ -47,6 +47,17 @@ keyboard layout and scrolling come from `settings.json`, and then from
 `knead msg '{"request":"monitors"}'` lists the screens. `knead screen off` turns
 them off until something is touched, and hypridle can ask for that.
 
+To choose Knead on the login screen, with `knead` in `/usr/local/bin` or
+`~/.local/bin`:
+
+```sh
+sudo install -m755 data/knead-session /usr/local/bin/
+sudo install -m644 data/knead.desktop /usr/share/wayland-sessions/
+```
+
+Its log is then `~/.local/state/knead/session.log`, and the one from the login
+before is `session.old.log`.
+
 ## Windows
 
 Knead adds these to the binds BOS already has. If `binds.json` or Lua uses the
@@ -170,6 +181,19 @@ the lock is showing, for 4 seconds at most.
 Apps such as Discord and browsers share a screen or a window through
 `xdg-desktop-portal-hyprland`, which Knead speaks the protocols of. Copy
 `data/knead-portals.conf` to `~/.config/xdg-desktop-portal/` so that it is used.
+
+To choose in the panel, with pictures of each screen and window, link
+`knead-share-picker` to `bread-shell` and name it in `~/.config/hypr/xdph.conf`:
+
+```
+screencopy {
+    allow_token_by_default = true
+    custom_picker_binary = /home/you/.local/bin/knead-share-picker
+}
+```
+
+The first setting is for Electron apps, which ask twice for each share. In
+Hyprland, or if the panel does not answer, `hyprland-share-picker` opens instead.
 
 The bar says "Sharing" while an app is watching. A shared window keeps updating
 on another workspace, and nothing is sent while the screen is locked. If another

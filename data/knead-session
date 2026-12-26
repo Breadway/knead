@@ -1,0 +1,24 @@
+#!/bin/bash
+# Starts Knead after logging in, for greetd and other login screens.
+# greetd starts no login shell, so the profile has to be read here.
+source /etc/profile 2>/dev/null
+export PATH="$HOME/.local/bin:$PATH"
+export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Knead
+# Left over from another desktop, these would make Knead open in a window.
+unset WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE KNEAD_SOCKET
+
+theme=$(gsettings get org.gnome.desktop.interface cursor-theme 2>/dev/null | tr -d "'")
+export XCURSOR_THEME="${XCURSOR_THEME:-${theme:-default}}" XCURSOR_SIZE="${XCURSOR_SIZE:-24}"
+
+log=${XDG_STATE_HOME:-$HOME/.local/state}/knead
+mkdir -p "$log"
+[ -f "$log/session.log" ] && mv -f "$log/session.log" "$log/session.old.log"
+
+# Hides the text console between the login screen and the desktop.
+blank() { printf '\033c' >"$(tty 2>/dev/null || echo /dev/null)" 2>/dev/null || true; }
+
+blank
+"${KNEAD_BIN:-knead}" "$@" 2>"$log/session.log"
+code=$?
+blank
+exit $code

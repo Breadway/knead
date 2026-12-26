@@ -72,9 +72,46 @@ mod export {
     wayland_scanner::generate_server_code!("protocols/hyprland-toplevel-export-v1.xml");
 }
 
+/// The same, for telling the portal which window a handle stands for.
+#[allow(
+    dead_code,
+    non_camel_case_types,
+    non_snake_case,
+    non_upper_case_globals,
+    unused_imports,
+    unused_unsafe,
+    unused_variables,
+    missing_docs,
+    clippy::all,
+    clippy::pedantic
+)]
+mod mapping {
+    use smithay::reexports::wayland_protocols::ext::foreign_toplevel_list::v1::server::*;
+    use smithay::reexports::wayland_protocols_wlr::foreign_toplevel::v1::server::*;
+    use wayland_server;
+    use wayland_server::protocol::*;
+
+    pub mod __interfaces {
+        use smithay::reexports::wayland_protocols::ext::foreign_toplevel_list::v1::server::__interfaces::*;
+        use smithay::reexports::wayland_protocols_wlr::foreign_toplevel::v1::server::__interfaces::*;
+        use wayland_server::protocol::__interfaces::*;
+        wayland_scanner::generate_interfaces!("protocols/hyprland-toplevel-mapping-v1.xml");
+    }
+    use self::__interfaces::*;
+
+    wayland_scanner::generate_server_code!("protocols/hyprland-toplevel-mapping-v1.xml");
+}
+
 use export::{
     hyprland_toplevel_export_frame_v1::{self as window_frame, HyprlandToplevelExportFrameV1},
     hyprland_toplevel_export_manager_v1::{self as windows, HyprlandToplevelExportManagerV1},
+};
+
+use mapping::{
+    hyprland_toplevel_mapping_manager_v1::{self as names, HyprlandToplevelMappingManagerV1},
+    hyprland_toplevel_window_mapping_handle_v1::{
+        self as name, HyprlandToplevelWindowMappingHandleV1,
+    },
 };
 
 /// DRM's name for the same layout as `wl_shm`'s `Xrgb8888`.
@@ -150,6 +187,8 @@ pub struct FrameData {
 
 impl Sharing {
     pub fn new(display: &DisplayHandle) -> Self {
+        // Before the list, so that the portal can ask about each window in it.
+        display.create_global::<Knead, HyprlandToplevelMappingManagerV1, _>(1, Global);
         display.create_global::<Knead, ZwlrForeignToplevelManagerV1, _>(3, Global);
         display.create_global::<Knead, ZwlrScreencopyManagerV1, _>(3, Global);
         display.create_global::<Knead, HyprlandToplevelExportManagerV1, _>(2, Global);
@@ -468,6 +507,29 @@ impl Knead {
             });
             self.finish(&wanted, made, size);
         }
+    }
+
+    /// See [`knead_ipc::Request::Picture`].
+    pub fn picture_of(
+        &mut self,
+        id: WindowId,
+        most: u32,
+        file: &std::path::Path,
+    ) -> Result<(i32, i32), String> {
+        let window = self.windows.get(&id).cloned().ok_or("no such window")?;
+        let surface = window.wl_surface().ok_or("it has nothing to show")?;
+        let geometry = window.geometry();
+        let (w, h) = (f64::from(geometry.size.w), f64::from(geometry.size.h));
+        let scale = (f64::from(most.clamp(16, 2048)) / w.max(h).max(1.0)).min(1.0);
+        let pixels = |n: f64| ((n * scale).round() as i32).max(1);
+        let size = (pixels(w), pixels(h));
+        let (main, mut picture) = (self.output.name(), Vec::new());
+        let target = Target::Pixels(&mut picture);
+        self.gfx
+            .copy_window(&main, &surface, geometry, None, scale, size, target)
+            .map_err(|e| e.to_string())?;
+        std::fs::write(file, picture).map_err(|e| e.to_string())?;
+        Ok(size)
     }
 
     /// The pointer, measured from the corner of a window it is over.
@@ -847,5 +909,57 @@ impl Dispatch2<HyprlandToplevelExportFrameV1, Knead> for FrameData {
     fn destroyed(&self, state: &mut Knead, _: ClientId, frame: &HyprlandToplevelExportFrameV1) {
         let ours = |w: &Wanted| matches!(&w.frame, Frame::Window(f) if f == frame);
         state.sharing.wanted.retain(|w| !ours(w));
+    }
+}
+
+impl GlobalDispatch2<HyprlandToplevelMappingManagerV1, Knead> for Global {
+    fn bind(
+        &self,
+        _: &mut Knead,
+        _: &DisplayHandle,
+        _: &Client,
+        resource: New<HyprlandToplevelMappingManagerV1>,
+        init: &mut DataInit<'_, Knead>,
+    ) {
+        init.init(resource, Copies);
+    }
+}
+
+impl Dispatch2<HyprlandToplevelMappingManagerV1, Knead> for Copies {
+    fn request(
+        &self,
+        _: &mut Knead,
+        _: &Client,
+        _: &HyprlandToplevelMappingManagerV1,
+        request: names::Request,
+        _: &DisplayHandle,
+        init: &mut DataInit<'_, Knead>,
+    ) {
+        match request {
+            names::Request::GetWindowForToplevelWlr { handle, toplevel } => {
+                let answer = init.init(handle, Copies);
+                match toplevel.data::<Handle>() {
+                    Some(Handle(id)) => answer.window_address((id.0 >> 32) as u32, id.0 as u32),
+                    None => answer.failed(),
+                }
+            }
+            names::Request::GetWindowForToplevel { handle, .. } => {
+                init.init(handle, Copies).failed();
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch2<HyprlandToplevelWindowMappingHandleV1, Knead> for Copies {
+    fn request(
+        &self,
+        _: &mut Knead,
+        _: &Client,
+        _: &HyprlandToplevelWindowMappingHandleV1,
+        _: name::Request,
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Knead>,
+    ) {
     }
 }

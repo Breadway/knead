@@ -9,6 +9,7 @@ mod host;
 mod keep;
 mod knead;
 mod notices;
+mod pick;
 mod record;
 mod scenes;
 mod shell;
@@ -60,6 +61,8 @@ pub enum Message {
     Coloured(Option<String>),
     /// The text found in a capture.
     Lines(std::path::PathBuf, Result<Vec<shell::Line>, String>),
+    /// An app wants to share something: what there is, and who asked.
+    Offered(Result<(Vec<pick::Card>, std::os::unix::net::UnixStream), String>),
     /// A screen has come or gone.
     Screens,
     /// The bar was clicked, with the middle of what was clicked.
@@ -122,7 +125,12 @@ fn main() -> Result<()> {
         )
         .with_writer(std::io::stderr)
         .init();
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args = std::env::args();
+    let called = args.next().unwrap_or_default();
+    let args: Vec<String> = args.collect();
+    if called.rsplit('/').next() == Some(pick::NAME) {
+        return pick::run(&args);
+    }
     if let [verb, file] = &args[..]
         && verb == "record"
     {
