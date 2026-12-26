@@ -348,10 +348,7 @@ impl Knead {
         let open = self.layers.entries.iter().any(|e| {
             e.panel && !e.toast && !e.low && e.mapped && e.motion.target().w < self.screen_size().w
         });
-        let full = self
-            .world
-            .focused()
-            .is_some_and(|id| self.world.is_fullscreen(id));
+        let full = self.world.is_covered();
         // Something in the hand may be meant for the bar.
         let away = (full || self.world.look.bar_autohide && !self.at_bar)
             && !open
@@ -469,6 +466,8 @@ impl Knead {
                 lifted: false,
                 frame_scale: placed.scale.max(0.4),
                 opacity: 1.0,
+                rounding: None,
+                shadow: true,
                 blur: false,
             }));
         }
@@ -514,6 +513,8 @@ impl Knead {
                     lifted: false,
                     frame_scale: 1.0,
                     opacity: 1.0,
+                    rounding: None,
+                    shadow: true,
                     blur: self.rules.blurs_layer(e.surface.namespace()),
                 }));
                 let look = self.world.look.part(part_of(e.surface.namespace()));

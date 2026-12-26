@@ -127,6 +127,9 @@ pub enum Action {
     Tuck,
     /// Shrink the focused window to a corner, or bring it back.
     Pip,
+    /// Keep the focused window on every workspace, above the rest, or let it
+    /// go again.
+    Pin,
     /// Stack the focused window with its neighbour, or take it out again.
     Stack,
     StackNext {

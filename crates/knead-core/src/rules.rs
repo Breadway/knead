@@ -23,6 +23,21 @@ pub struct Ruling {
     pub workspace: Option<WorkspaceRef>,
     pub opacity: Option<f64>,
     pub blur: Option<bool>,
+    /// On every workspace, above the rest.
+    pub pin: Option<bool>,
+    pub focus: Option<bool>,
+    /// From the corner of the screen. Below 0 is from the other side.
+    pub position: Option<(f64, f64)>,
+    pub border: Option<f64>,
+    pub rounding: Option<f64>,
+    pub shadow: Option<bool>,
+}
+
+impl Ruling {
+    /// Only what floats can be pinned.
+    pub fn floats(&self) -> Option<bool> {
+        self.float.or(self.pin.filter(|pin| *pin))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -93,9 +108,15 @@ impl Rule {
                 "x11",
                 "float",
                 "size",
+                "position",
                 "workspace",
+                "pin",
+                "focus",
                 "opacity",
                 "blur",
+                "border_size",
+                "rounding",
+                "shadow",
             ]
         };
         if let Some(key) = entry.keys().find(|k| !known.contains(&k.as_str())) {
@@ -106,26 +127,34 @@ impl Rule {
         }
         ruling.blur = on("blur")?;
         ruling.float = on("float")?;
-        ruling.size = match entry.get("size") {
-            None => None,
-            Some(size) => {
-                let sides = size.as_array().map(Vec::as_slice);
-                let side = |v: &Value| v.as_f64().filter(|n| (1.0..=16384.0).contains(n));
-                match sides {
-                    Some([w, h]) => side(w).zip(side(h)),
-                    _ => None,
-                }
-                .ok_or("size must be a width and a height")?
-                .into()
-            }
+        let pair = |key: &str, least: f64| -> Result<Option<(f64, f64)>, String> {
+            let Some(value) = entry.get(key) else {
+                return Ok(None);
+            };
+            let side = |v: &Value| v.as_f64().filter(|n| (least..=16384.0).contains(n));
+            let both = match value.as_array().map(Vec::as_slice) {
+                Some([a, b]) => side(a).zip(side(b)),
+                _ => None,
+            };
+            both.map(Some)
+                .ok_or_else(|| format!("{key} must be a list of two numbers"))
         };
-        ruling.opacity = match entry.get("opacity") {
-            None => None,
+        let number = |key: &str, most: f64| match entry.get(key) {
+            None => Ok(None),
             Some(value) => {
-                let part = value.as_f64().filter(|n| (0.0..=1.0).contains(n));
-                Some(part.ok_or("opacity must be from 0 to 1")?)
+                let read = value.as_f64().filter(|n| (0.0..=most).contains(n));
+                read.map(Some)
+                    .ok_or_else(|| format!("{key} must be from 0 to {most}"))
             }
         };
+        ruling.size = pair("size", 1.0)?;
+        ruling.position = pair("position", -16384.0)?;
+        ruling.pin = on("pin")?;
+        ruling.focus = on("focus")?;
+        ruling.shadow = on("shadow")?;
+        ruling.border = number("border_size", 50.0)?.map(f64::round);
+        ruling.rounding = number("rounding", 200.0)?;
+        ruling.opacity = number("opacity", 1.0)?;
         ruling.workspace = match entry.get("workspace") {
             None => None,
             Some(to) => match serde_json::from_value(to.clone()) {
@@ -216,6 +245,12 @@ impl Rules {
             all.workspace = new.workspace.or(all.workspace);
             all.opacity = new.opacity.or(all.opacity);
             all.blur = new.blur.or(all.blur);
+            all.pin = new.pin.or(all.pin);
+            all.focus = new.focus.or(all.focus);
+            all.position = new.position.or(all.position);
+            all.border = new.border.or(all.border);
+            all.rounding = new.rounding.or(all.rounding);
+            all.shadow = new.shadow.or(all.shadow);
         }
         all
     }
@@ -262,6 +297,16 @@ mod tests {
     }
 
     #[test]
+    fn a_pinned_window_floats() {
+        let rule = r#"[{ "app": "a", "pin": true, "focus": false, "position": [-20, 0],
+            "border_size": 0, "rounding": 0, "shadow": false }]"#;
+        let all = Rules::parse(rule).unwrap().about(&window("a", ""));
+        assert_eq!((all.floats(), all.focus), (Some(true), Some(false)));
+        assert_eq!((all.position, all.border), (Some((-20.0, 0.0)), Some(0.0)));
+        assert_eq!((all.rounding, all.shadow), (Some(0.0), Some(false)));
+    }
+
+    #[test]
     fn layers_have_rules_of_their_own() {
         let rules =
             r#"[{ "layer": "way.*", "blur": true }, { "layer": "waybar-2", "blur": false }]"#;
@@ -277,10 +322,12 @@ mod tests {
             (r#"{ "app": "(", "float": true }"#, "app"),
             (r#"{ "float": true }"#, "which windows"),
             (r#"{ "app": "a" }"#, "what to do"),
-            (r#"{ "app": "a", "pin": true }"#, "pin"),
+            (r#"{ "app": "a", "glue": true }"#, "glue"),
             (r#"{ "layer": "a", "float": true }"#, "float"),
             (r#"{ "app": "a", "size": [1] }"#, "size"),
             (r#"{ "app": "a", "opacity": 7 }"#, "opacity"),
+            (r#"{ "app": "a", "position": ["left", 2] }"#, "position"),
+            (r#"{ "app": "a", "border_size": -1 }"#, "border_size"),
             (r#"{ "app": "a", "workspace": "e+1" }"#, "workspace"),
             (r#"{ "type": "popup", "float": true }"#, "type"),
         ] {

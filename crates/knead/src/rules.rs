@@ -13,6 +13,9 @@ use crate::state::Knead;
 pub struct Drawn {
     pub opacity: f32,
     pub blur: bool,
+    pub border: Option<f64>,
+    pub rounding: Option<f64>,
+    pub shadow: bool,
 }
 
 impl Default for Drawn {
@@ -20,6 +23,9 @@ impl Default for Drawn {
         Self {
             opacity: 1.0,
             blur: true,
+            border: None,
+            rounding: None,
+            shadow: true,
         }
     }
 }
@@ -41,6 +47,11 @@ impl Knead {
         self.rules.about(&self.about(window))
     }
 
+    pub fn border_of(&self, id: WindowId) -> f64 {
+        let own = self.drawn.get(&id).and_then(|d| d.border);
+        own.unwrap_or(self.world.look.border)
+    }
+
     /// Send a window that just opened where it belongs.
     pub fn send_by_rule(&mut self, id: WindowId) {
         let Some(window) = self.windows.get(&id) else {
@@ -48,14 +59,22 @@ impl Knead {
         };
         let about = self.about(window);
         // A dialog stays with the window that asked for it.
-        let to = self.rules.about(&about).workspace.filter(|_| !about.dialog);
+        let ruling = self.rules.about(&about);
+        let stays = about.dialog || self.world.is_pinned(id);
+        let to = ruling.workspace.filter(|_| !stays);
         let Some(workspace) = to else {
             return;
         };
         if let WorkspaceRef::Named(name) = &workspace {
             self.have_named(name);
         }
-        if let Err(why) = self.act(&Action::Move { workspace }) {
+        // Only the user's own window takes the user along.
+        let sent = if self.world.focused() == Some(id) {
+            self.act(&Action::Move { workspace })
+        } else {
+            self.world.send_unseen(id, &workspace)
+        };
+        if let Err(why) = sent {
             tracing::debug!("rule: {why}");
         }
     }
@@ -70,6 +89,9 @@ impl Knead {
         let drawn = Drawn {
             opacity: ruling.opacity.map_or(usual.opacity, |o| o as f32),
             blur: ruling.blur.unwrap_or(usual.blur),
+            border: ruling.border,
+            rounding: ruling.rounding,
+            shadow: ruling.shadow.unwrap_or(usual.shadow),
         };
         let before = if drawn == usual {
             self.drawn.remove(&id)
@@ -77,7 +99,8 @@ impl Knead {
             self.drawn.insert(id, drawn)
         };
         if before.unwrap_or_default() != drawn {
-            self.on_each(Self::queue_redraw);
+            // Its app has another size with another border.
+            self.on_each(Self::changed);
         }
     }
 

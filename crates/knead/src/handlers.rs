@@ -173,9 +173,10 @@ impl Knead {
         };
         let ruling = self.ruling(&window);
         let float = ruling
-            .float
+            .floats()
             .unwrap_or_else(|| wants_to_float(toplevel, self.world.area()));
         let asked = ruling.size.filter(|_| float);
+        let border = ruling.border.unwrap_or(self.world.look.border);
         let full = toplevel
             .with_pending_state(|state| state.states.contains(xdg_toplevel::State::Fullscreen));
         if !toplevel.is_initial_configure_sent() {
@@ -184,7 +185,7 @@ impl Knead {
             } else if let Some((w, h)) = asked {
                 (w.round() as i32, h.round() as i32).into()
             } else {
-                Size::from(self.content_size(self.world.next_size(), false))
+                Size::from(Self::content_size(self.world.next_size(), border))
             };
             toplevel.with_pending_state(|state| {
                 state.size = (full || !float || asked.is_some()).then_some(size);
@@ -196,7 +197,7 @@ impl Knead {
             window.on_commit();
             let window = self.waiting.swap_remove(at);
             let size = window.geometry().size;
-            let border = 2.0 * self.world.look.border;
+            let border = 2.0 * border;
             let (w, h) = asked.unwrap_or((f64::from(size.w), f64::from(size.h)));
             let float = float.then_some((w + border, h + border));
             let surface = toplevel.clone();

@@ -134,7 +134,7 @@ Changes apply when you save it.
 [
   { "app": "mpv|vlc", "float": true, "size": [1280, 720] },
   { "app": "discord", "workspace": "Chat" },
-  { "title": "Picture.in.[Pp]icture", "float": true, "opacity": 0.9 },
+  { "title": "Picture.in.[Pp]icture", "pin": true, "position": [-20, -20] },
   { "layer": "waybar", "blur": true }
 ]
 ```
@@ -144,7 +144,14 @@ Changes apply when you save it.
   fit all that a rule names.
 - **What to do:** `float`, `size` for the ones that float, `workspace` by number
   or name, `opacity` from 0 to 1, and `blur` behind it. A named workspace is made
-  if it is not there. `opacity` and `blur` also change windows that are open.
+  if it is not there.
+- `position` is where a floating window's corner goes, from the left and the top
+  of the screen. Numbers below 0 count from the right and the bottom.
+- `pin` keeps a window on every workspace, above all others, and makes it float.
+  The `pin` action does the same for the focused window.
+- `"focus": false` never gives a window the keyboard. The mouse still works in it.
+- `border_size`, `rounding` and `"shadow": false` change the frame of one window.
+  These, `opacity` and `blur` also change windows that are already open.
 - `layer` is for bars and panels of other programs, by their layer-shell name,
   and only takes `blur`.
 

@@ -265,7 +265,7 @@ fn rank(text: &str, query: &str) -> Option<u32> {
     (query.len() > 1 && initials.starts_with(query)).then_some(4)
 }
 
-const COMMANDS: [(&str, &str, &str, &str); 22] = [
+const COMMANDS: [(&str, &str, &str, &str); 23] = [
     (
         "Lock screen",
         "breadlock",
@@ -280,6 +280,12 @@ const COMMANDS: [(&str, &str, &str, &str); 22] = [
         "knead:tuck",
     ),
     ("Shrink the window to a corner", "Knead", "pip", "knead:pip"),
+    (
+        "Pin the window to every workspace",
+        "Knead",
+        "pin",
+        "knead:pin",
+    ),
     (
         "Stack the window with the next one",
         "Knead",

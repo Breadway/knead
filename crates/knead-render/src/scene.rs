@@ -135,6 +135,9 @@ pub struct Window {
     /// How solid the app itself is. What is blurred behind it stays whole.
     pub opacity: f32,
     pub blur: bool,
+    /// If not like every other window's.
+    pub rounding: Option<f64>,
+    pub shadow: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -379,7 +382,7 @@ impl SceneBuilder {
             state.seen = true;
 
             let rounding = if item.border.is_some() {
-                (self.effects.rounding * scale * item.frame_scale)
+                (item.rounding.unwrap_or(self.effects.rounding) * scale * item.frame_scale)
                     .min(f64::from(area.size.w.min(area.size.h)) / 2.0)
                     .max(0.0)
             } else {
@@ -467,6 +470,7 @@ impl SceneBuilder {
 
             if let Some(shadow) = self.effects.shadow.filter(|s| s.range > 0.0)
                 && item.border.is_some()
+                && item.shadow
             {
                 let range = ((shadow.range * scale * item.frame_scale).round() as i32).max(1);
                 let mut uniforms = outer.uniforms();

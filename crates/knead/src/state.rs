@@ -13,6 +13,7 @@ use anyhow::{Context, Result, anyhow};
 use knead_core::{
     Action, Rect, WindowId, WorkspaceRef, World,
     config::{Bind, Look},
+    world::Opening,
 };
 use knead_ipc::Stats;
 use knead_render::{Blur, Display as Canvas, Effects, Nested, Shadow};
@@ -550,6 +551,12 @@ impl Knead {
     pub fn show_window(&mut self, window: Window, float: Option<(f64, f64)>) {
         let id = WindowId(self.next_id);
         self.next_id += 1;
+        let ruling = self.ruling(&window);
+        let how = Opening {
+            quiet: ruling.focus == Some(false),
+            pinned: ruling.pin == Some(true),
+            at: ruling.position,
+        };
         window.with_surfaces(|surface, _| self.output.enter(surface));
         self.windows.insert(id, window);
         let from = self.held.pressed_at.map_or_else(
@@ -561,7 +568,7 @@ impl Knead {
         );
         // Those that closed have faded out by now.
         self.drawn.retain(|id, _| self.windows.contains_key(id));
-        self.world.open(id, float, Some(from));
+        self.world.open_as(id, float, Some(from), how);
         self.redress(id);
         if !self.place_in_scene(id) {
             self.send_by_rule(id);
@@ -581,17 +588,9 @@ impl Knead {
         Some(window)
     }
 
-    pub fn border(&self) -> f64 {
-        self.world.look.border
-    }
-
     /// The size an app should draw at, inside its border.
-    pub fn content_size(&self, rect: Rect, bare: bool) -> (i32, i32) {
-        let r = if bare {
-            rect
-        } else {
-            rect.inset(self.border())
-        };
+    pub fn content_size(rect: Rect, border: f64) -> (i32, i32) {
+        let r = rect.inset(border);
         (r.w.round() as i32, r.h.round() as i32)
     }
 
@@ -617,7 +616,8 @@ impl Knead {
                 continue;
             };
             let fullscreen = self.world.is_fullscreen(*id);
-            let size = self.content_size(rect, fullscreen);
+            let border = if fullscreen { 0.0 } else { self.border_of(*id) };
+            let size = Self::content_size(rect, border);
             let floating = self.world.is_floating(*id);
             toplevel.with_pending_state(|state| {
                 state.size = Some(size.into());
@@ -885,7 +885,7 @@ impl Knead {
             let border = if placed.fullscreen {
                 0.0
             } else {
-                self.border()
+                self.border_of(placed.id)
             };
             let content = placed.rect.inset(border);
             let origin = Point::from((content.x, content.y)) - window.geometry().loc.to_f64();

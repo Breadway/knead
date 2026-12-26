@@ -538,7 +538,7 @@ impl Knead {
         let border = if placed.fullscreen {
             0.0
         } else {
-            self.world.look.border
+            self.border_of(id)
         };
         let r = placed.rect.inset(border * placed.scale);
         let at = self.pointer_at;

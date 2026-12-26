@@ -448,6 +448,7 @@ impl Knead {
             && (moved.x, moved.y) != (0.0, 0.0)
             && !pointer.is_grabbed()
             && self.world.focused() != Some(*id)
+            && self.world.takes_focus(*id)
         {
             self.world.focus(*id);
             self.changed();
@@ -586,6 +587,7 @@ impl Knead {
             if let Some(Hit::Window(id, _)) = &hit
                 && self.world.look.follow_mouse != Follow::Never
                 && self.world.focused() != Some(*id)
+                && self.world.takes_focus(*id)
             {
                 self.world.focus(*id);
                 self.changed();

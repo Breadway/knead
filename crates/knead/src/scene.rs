@@ -119,6 +119,8 @@ impl Knead {
             lifted: false,
             frame_scale: 1.0,
             opacity: 1.0,
+            rounding: None,
+            shadow: true,
             blur: false,
         }))
     }
@@ -126,7 +128,7 @@ impl Knead {
     fn window(&self, placed: &Placed) -> Option<Window> {
         let look = &self.world.look;
         let border = (!placed.fullscreen).then_some(Border {
-            width: look.border * placed.scale,
+            width: self.border_of(placed.id) * placed.scale,
             colour: if placed.focused && self.is_active() {
                 look.active_border
             } else {
@@ -159,6 +161,8 @@ impl Knead {
                 drawn.opacity
             },
             blur: drawn.blur,
+            rounding: drawn.rounding,
+            shadow: drawn.shadow,
         })
     }
 
