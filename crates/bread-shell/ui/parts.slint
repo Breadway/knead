@@ -41,9 +41,10 @@ export component Glyph inherits Rectangle {
         height: 100%;
         viewbox-width: 24;
         viewbox-height: 24;
-        commands: Icons.named(root.name);
+        property <string> own: Theme.glyphs == 0 ? "" : Theme.glyph(root.name, Theme.glyphs);
+        commands: self.own != "" ? self.own : Icons.named(root.name);
         stroke: root.tint;
-        stroke-width: root.size / 12;
+        stroke-width: root.size / 24 * Theme.icon-line;
         stroke-line-cap: round;
     }
 }
@@ -85,7 +86,7 @@ export component Button inherits Rectangle {
     property <color> ink: primary ? Theme.on : alarm ? Theme.on-red : Theme.fg;
     border-radius: Theme.radius-control;
     background: alarm ? Theme.red : primary ? Theme.accent : press.has-hover ? Theme.button-hover : Theme.raise2;
-    height: small ? 28px : 34px;
+    height: small ? Theme.size-button-small : Theme.size-button;
     horizontal-stretch: 0;
     accessible-role: button;
     accessible-label: text;
@@ -101,7 +102,7 @@ export component Button inherits Rectangle {
         }
         if root.text != "": Words { text: root.text; color: root.ink; font-size: root.small ? Theme.text-note : Theme.text-body; }
     }
-    press := Press { clicked => { root.clicked(); } }
+    press := Press { y: (parent.height - self.height) / 2; height: max(parent.height, Theme.touch-target); clicked => { root.clicked(); } }
 }
 
 export component Switch inherits Rectangle {
@@ -122,7 +123,7 @@ export component Switch inherits Rectangle {
         border-radius: Theme.radius-chip;
         background: root.on ? Theme.on : Theme.fg;
     }
-    Press { clicked => { root.clicked(); } }
+    Press { y: (parent.height - self.height) / 2; height: max(parent.height, Theme.touch-target); clicked => { root.clicked(); } }
 }
 
 // A line with a switch at the end.
@@ -150,7 +151,7 @@ export component Row inherits Rectangle {
     in property <Item> item;
     in property <bool> selected;
     callback clicked;
-    min-height: 42px;
+    min-height: Theme.size-row;
     border-radius: Theme.radius-row;
     background: selected || press.has-hover ? Theme.raise2 : transparent;
     accessible-role: button;
@@ -195,7 +196,7 @@ export component Tile inherits Rectangle {
     in property <Item> item;
     callback clicked;
     property <color> ink: item.on ? Theme.on : Theme.fg;
-    height: 54px;
+    height: Theme.size-tile;
     border-radius: Theme.radius-card;
     background: item.on ? Theme.accent : press.has-hover ? Theme.raise2 : Theme.raise;
     accessible-role: button;
@@ -229,7 +230,7 @@ export component Slide inherits Rectangle {
     callback moved(float);
     property <float> shown: area.pressed ? held : value;
     property <float> held;
-    height: 46px;
+    height: Theme.size-field;
     border-radius: Theme.radius-card;
     background: Theme.raise;
     clip: true;
@@ -272,7 +273,7 @@ export component Field inherits Rectangle {
     // Returns true if the key was used.
     callback key(string, bool) -> bool;
     public function take-focus() { input.focus(); }
-    height: 46px;
+    height: Theme.size-field;
     border-radius: Theme.radius-card;
     background: Theme.raise;
     input := TextInput {

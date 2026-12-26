@@ -411,6 +411,7 @@ dependencies = [
  "knead-core",
  "knead-ipc",
  "libc",
+ "resvg",
  "rusqlite",
  "serde",
  "serde_json",

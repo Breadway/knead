@@ -2,8 +2,9 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    hash::{DefaultHasher, Hash, Hasher},
     io::Write,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     rc::Rc,
     time::{Duration, Instant},
@@ -13,6 +14,7 @@ use anyhow::Result;
 use calloop::RegistrationToken;
 use chrono::{Datelike, Local, Timelike};
 use knead_ipc::Scene;
+use resvg::{tiny_skia, usvg};
 use serde_json::{Value, json};
 use slint::{
     Color, ComponentHandle, Image, Model, ModelRc, SharedString, VecModel,
@@ -129,6 +131,10 @@ pub struct Shell {
 
     apps: Vec<find::App>,
     icons: HashMap<String, Image>,
+    /// Where the chosen icon theme keeps the icons of apps.
+    icon_folders: Vec<PathBuf>,
+    /// When the last sound began.
+    sounded: Option<Instant>,
     query: String,
     files: (String, Vec<Hit>),
     hits: Vec<Hit>,
@@ -189,10 +195,26 @@ fn clock(seconds: u64) -> String {
 }
 
 fn picture(path: &Path, size: u32) -> Option<Image> {
+    if path.extension().is_some_and(|e| e == "svg") {
+        return drawing(path, size);
+    }
     let image = image::open(path).ok()?.thumbnail(size, size).into_rgba8();
     let (w, h) = image.dimensions();
     let pixels = slint::SharedPixelBuffer::clone_from_slice(image.as_raw(), w, h);
     Some(Image::from_rgba8(pixels))
+}
+
+fn drawing(path: &Path, size: u32) -> Option<Image> {
+    let text = std::fs::read(path).ok()?;
+    let tree = usvg::Tree::from_data(&text, &usvg::Options::default()).ok()?;
+    let (w, h) = (tree.size().width(), tree.size().height());
+    let scale = size as f32 / w.max(h);
+    let mut pixels = tiny_skia::Pixmap::new(size, size)?;
+    let middle = |side: f32| (size as f32 - side * scale) / 2.0;
+    let to = tiny_skia::Transform::from_scale(scale, scale).post_translate(middle(w), middle(h));
+    resvg::render(&tree, to, &mut pixels.as_mut());
+    let pixels = slint::SharedPixelBuffer::clone_from_slice(pixels.data(), size, size);
+    Some(Image::from_rgba8_premultiplied(pixels))
 }
 
 /// Start something that outlives us, without leaving a zombie.
@@ -328,6 +350,8 @@ impl Shell {
             timer: None,
             apps: Vec::new(),
             icons: HashMap::new(),
+            icon_folders: Vec::new(),
+            sounded: None,
             query: String::new(),
             files: (String::new(), Vec::new()),
             hits: Vec::new(),
@@ -361,6 +385,11 @@ impl Shell {
     }
 
     fn settings(&mut self, host: &mut HostOf, all: &Value) {
+        if self.look["icon_theme"] != all["icon_theme"] {
+            let name = all["icon_theme"].as_str().unwrap_or("");
+            self.icon_folders = find::icon_folders(name);
+            self.icons.clear();
+        }
         self.look = all.clone();
         host.set_bar(self.bar_height(), all["bar_position"] == "bottom");
         for (_, bar) in &self.bars {
@@ -469,6 +498,14 @@ impl Shell {
             set_border_strong,
             set_opacity_ring,
             set_bar_height,
+            set_size_button,
+            set_size_button_small,
+            set_size_row,
+            set_size_field,
+            set_size_tile,
+            set_size_bar_item,
+            set_touch_target,
+            set_icon_line,
         }
         take! { |v: &Value| v.as_str().map(SharedString::from);
             set_font,
@@ -477,14 +514,31 @@ impl Shell {
         take! { Value::as_bool;
             set_day,
         }
+        let own = all["glyphs"].as_object().cloned().unwrap_or_default();
+        let mut hash = DefaultHasher::new();
+        for (name, drawing) in &own {
+            (name, drawing.as_str()).hash(&mut hash);
+        }
+        let turn = if own.is_empty() {
+            0
+        } else {
+            hash.finish() as i32 | 1
+        };
+        if theme.get_glyphs() != turn {
+            theme.on_glyph(move |name, _| {
+                let drawing = own.get(name.as_str()).and_then(Value::as_str);
+                drawing.unwrap_or_default().into()
+            });
+            theme.set_glyphs(turn);
+        }
     }
 
     fn icon(&mut self, name: &str) -> Image {
         if let Some(image) = self.icons.get(name) {
             return image.clone();
         }
-        let image = find::icon_file(name)
-            .and_then(|path| picture(&path, 48))
+        let image = find::icon_file(name, &self.icon_folders)
+            .and_then(|path| picture(&path, find::ICON as u32))
             .unwrap_or_default();
         self.icons.insert(name.to_owned(), image.clone());
         image
@@ -1358,6 +1412,7 @@ impl Shell {
                     app: "Timer".into(),
                     title: "Time is up".into(),
                     urgent: true,
+                    sound: Some("timer"),
                     actions: vec![("minute".into(), "Add a minute".into())],
                     ..Notice::default()
                 },
@@ -1398,7 +1453,44 @@ impl Shell {
         self.notice(host, notice);
     }
 
+    /// Play the sound for something that happened, if there is a sound theme.
+    fn sound_of(&mut self, what: &str) {
+        let theme = self.look["sound_theme"].as_str().unwrap_or("");
+        let long = |t: Instant| t.elapsed() > Duration::from_millis(120);
+        if what.is_empty() || theme.is_empty() || !self.sounded.is_none_or(long) {
+            return;
+        }
+        let chosen = self.look["sounds"][what].as_str();
+        let name = chosen.unwrap_or(match what {
+            "urgent" => "dialog-warning",
+            "timer" => "alarm-clock-elapsed",
+            "shot" => "screen-capture",
+            "volume" => "audio-volume-change",
+            _ => "message-new-instant",
+        });
+        if let Some(file) = find::sound_file(theme, name) {
+            let volume = self.look["sound_volume"].as_f64().unwrap_or(1.0);
+            self.sounded = Some(Instant::now());
+            launch(&[
+                "pw-play",
+                "--volume",
+                &volume.to_string(),
+                &file.to_string_lossy(),
+            ]);
+        }
+    }
+
     fn notice(&mut self, host: &mut HostOf, notice: Notice) {
+        // One that is only brought up to date has been heard already.
+        let known = |n: &Notice| n.id == notice.id;
+        let heard = self.notices.iter().chain(&self.showing).any(known);
+        if !heard && (!self.quiet || notice.urgent) {
+            self.sound_of(match notice.sound {
+                Some(sound) => sound,
+                None if notice.urgent => "urgent",
+                None => "notice",
+            });
+        }
         self.notices.retain(|n| n.id != notice.id);
         if !notice.passing {
             self.notices.insert(0, notice.clone());
@@ -1893,6 +1985,9 @@ impl Shell {
                 ("vol", s.volume / 150.0, format!("{:.0}%", s.volume))
             };
             self.level(host, icon, part, text);
+            if !self.sound.muted {
+                self.sound_of("volume");
+            }
         }
     }
 
@@ -2037,7 +2132,13 @@ impl Shell {
 
     /// What is at one side of a bar now. An empty one would leave a gap.
     fn in_bar(&self, bar: &Bar, side: &str) -> Vec<SharedString> {
-        let named = |side: &str| self.look[side].as_array().cloned().unwrap_or_default();
+        let listed = |side: &str| self.look[side].as_array().cloned().unwrap_or_default();
+        let hidden = listed("bar_hidden");
+        let named = |side: &str| {
+            let mut all = listed(side);
+            all.retain(|name| !hidden.contains(name));
+            all
+        };
         let some = |name: &str| match name {
             "right_of_workspaces" => bar.get_by_spaces().row_count() > 0,
             "left_of_clock" => bar.get_before_clock().row_count() > 0,
@@ -2135,8 +2236,24 @@ impl Shell {
         let old_shelf = self.state["shelf"].as_array().map_or(0, Vec::len);
         let moved = active_screen(&self.state) != active_screen(&state);
         if moved || (old, old_shelf) != (count, shelf.len()) {
-            let x = 80 + 32 * count + 40 * shelf.len();
-            let _ = knead::ask(&json!({ "request": "shelf_spot", "x": x, "y": 20 }));
+            let holds = |side: &str| {
+                let side = self.look[side].as_array();
+                side.is_some_and(|s| s.iter().any(|n| n == "shelf"))
+            };
+            let x = if holds("bar_right") {
+                host.width - 200
+            } else if holds("bar_middle") {
+                host.width / 2
+            } else {
+                (80 + 32 * count + 40 * shelf.len()) as i32
+            };
+            let half = self.bar_height() as i32 / 2;
+            let y = if self.look["bar_position"] == "bottom" {
+                host.height - half
+            } else {
+                half
+            };
+            let _ = knead::ask(&json!({ "request": "shelf_spot", "x": x, "y": y }));
         }
         let shared = self.state["sharing"] == true;
         self.state = state;

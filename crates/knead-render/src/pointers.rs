@@ -105,3 +105,16 @@ fn arrow(size: u32) -> Shape {
         tip: (0, 0).into(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_chosen_size_wins_and_grows_with_the_screen() {
+        let mut pointers = Pointers::new(("no such theme".into(), 96));
+        assert_eq!(pointers.size, 96);
+        pointers.get(CursorIcon::Default, 1.5);
+        assert!(pointers.shapes.contains_key(&("default", 144)));
+    }
+}

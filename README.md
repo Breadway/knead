@@ -155,11 +155,13 @@ wallpaper. To try a theme until the config is next loaded, use
 
 ### The bar, single parts and motion
 
-These work in a theme, in `look.json`, over the socket and from Lua:
+These work in a theme, in `look.json`, over the socket and from Lua. What is in
+`look.json` wins over the theme:
 
 - `bar_position` is `"top"` or `"bottom"`. Panels and notifications follow it.
 - `bar_left`, `bar_middle` and `bar_right` list what is in the bar, in order.
-  Leave a name out to hide it. The names are `workspaces`, `search`, `media`,
+  `bar_hidden` lists what to leave out, whatever the theme's order is, such as
+  `["system", "automations"]`. The names are `workspaces`, `search`, `media`,
   `shelf`, `held`, `live`, `clock`, `automations`, `system`, `bluetooth`,
   `wifi`, `battery` and `control`. breadd's widgets go where
   `right_of_workspaces`, `left_of_clock`, `right_of_clock` and `left_of_stats`
@@ -170,6 +172,34 @@ These work in a theme, in `look.json`, over the socket and from Lua:
   whole.
 - `motion` is `"usual"`, `"calm"`, `"quick"`, `"bouncy"` or `"none"`. `spring`
   sets the stiffness and damping by hand.
+
+### Icons, pointer and sounds
+
+- `icon_theme` is an installed icon theme, such as `"Papirus"`, for the icons of
+  apps. `glyphs` redraws the shell's own icons, as SVG paths on a 24 by 24
+  grid: `{"glyphs": {"search": "M4 4h16v16H4z"}}`. `icon_line` is how thick
+  their lines are.
+- `pointer_theme` and `pointer_size` change the mouse pointer at once. Apps that
+  draw it themselves follow when they are next started.
+- `sound_theme` is an installed sound theme, such as `"ocean"`. There are no
+  sounds without one. `sounds` chooses others for `notice`, `urgent`, `timer`,
+  `shot` and `volume`, by name or path, or `""` for none. `sound_volume` goes
+  from 0 to 1. Do not disturb silences all but urgent notifications.
+
+### Light and dark in one theme
+
+What a theme has under `"light"` or `"dark"` counts for that side only. Dark,
+Light and With the sun in the wallpaper panel choose the side, and `"tone"` does
+over the socket.
+
+### Easy to read and to press
+
+Text that is too close to what is behind it is made lighter or darker until it
+can be read. `contrast` is how much it has to stand out, usually 4.5, and 1
+leaves every colour as it is. A colour other than the text's that a theme sets
+itself is never changed. Small things take a press a little beside them as well,
+within `touch_target`, usually 36. `size_button`, `size_row`, `size_field`,
+`size_tile` and `size_bar_item` make them larger.
 
 ## Drop shelf and automations
 

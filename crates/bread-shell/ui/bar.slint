@@ -15,7 +15,7 @@ component Cell inherits Rectangle {
     in property <bool> open;
     in property <bool> filled;
     callback clicked(length);
-    height: 30px;
+    height: Theme.size-bar-item;
     border-radius: Theme.radius-control;
     background: open || press.has-hover ? Theme.raise2 : filled ? Theme.raise : transparent;
     accessible-role: button;
@@ -28,12 +28,12 @@ component Cell inherits Rectangle {
         if root.icon != "": VerticalLayout { alignment: center; Glyph { name: root.icon; picture: root.picture; tint: root.tint; } }
         if root.text != "": Words { text: root.text; color: root.tint; }
     }
-    press := Press { clicked => { root.clicked(root.absolute-position.x + root.width / 2); } }
+    press := Press { y: (parent.height - self.height) / 2; height: max(parent.height, Theme.touch-target); clicked => { root.clicked(root.absolute-position.x + root.width / 2); } }
 }
 
 component Placed inherits Rectangle {
     in property <Widget> widget;
-    height: 30px;
+    height: Theme.size-bar-item;
     accessible-role: text;
     accessible-label: widget.label;
     HorizontalLayout {
@@ -88,7 +88,7 @@ component Thing inherits HorizontalLayout {
         for item[i] in Showing.spaces: Rectangle {
             x: i * 32px + (Showing.active < i ? 16px : 0px);
             width: item.active ? 46px : 30px;
-            height: 30px;
+            height: Theme.size-bar-item;
             border-radius: Theme.radius-control;
             background: item.active ? Theme.accent : touch.has-hover ? Theme.raise2 : transparent;
             accessible-role: button;
@@ -96,13 +96,13 @@ component Thing inherits HorizontalLayout {
             accessible-action-default => { Act.run("space:" + (i + 1)); }
             Words {
                 y: 0;
-                height: 26px;
+                height: Theme.size-bar-item - 4px;
                 horizontal-alignment: center;
                 text: i + 1;
                 color: item.active ? Theme.on : Theme.mute;
             }
             HorizontalLayout {
-                y: 23px;
+                y: Theme.size-bar-item - 7px;
                 height: 3px;
                 spacing: Theme.space-adjacent;
                 alignment: center;
@@ -113,6 +113,8 @@ component Thing inherits HorizontalLayout {
                 }
             }
             touch := Press {
+                y: (parent.height - self.height) / 2;
+                height: max(parent.height, Theme.touch-target);
                 clicked => { Act.run("space:" + (i + 1)); }
                 changed has-hover => { Act.run(self.has-hover ? "peek:" + (i + 1) : "peek:"); }
             }
@@ -200,6 +202,8 @@ component Thing inherits HorizontalLayout {
             }
         }
         clock-press := Press {
+            y: (parent.height - self.height) / 2;
+            height: max(parent.height, Theme.touch-target);
             clicked => { Showing.pressed("clock", clock-cell.absolute-position.x + clock-cell.width / 2); }
         }
     }
@@ -250,8 +254,8 @@ export component Bar inherits Window {
     background: transparent;
     default-font-family: Theme.font;
     preferred-height: Theme.bar-height;
-    // Over and under everything in it, which is 30 tall.
-    property <length> above: max(0px, (Theme.bar-height - 30px) / 2);
+    // Over and under everything in it.
+    property <length> above: max(0px, (Theme.bar-height - Theme.size-bar-item) / 2);
 
     HorizontalLayout {
         padding-top: root.above;

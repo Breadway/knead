@@ -1,7 +1,7 @@
 //! Search: apps, windows, files, sums, timers and commands.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet, VecDeque},
     fs,
     io::{BufRead, BufReader, Write},
     os::unix::net::UnixStream,
@@ -102,6 +102,9 @@ fn parse(text: &str) -> Option<App> {
     (!app.name.is_empty() && !app.command.is_empty()).then_some(app)
 }
 
+/// How big app icons are kept.
+pub const ICON: i32 = 48;
+
 pub fn apps() -> Vec<App> {
     let mut found: HashMap<String, Option<App>> = HashMap::new();
     for dir in data_dirs() {
@@ -134,13 +137,80 @@ pub fn apps() -> Vec<App> {
     apps
 }
 
-/// breadbox keeps every app's icon as a small PNG.
-pub fn icon_file(name: &str) -> Option<PathBuf> {
+/// The folders of a theme in `kind`, such as `icons`, and then of the ones it
+/// builds on.
+fn theme_folders(kind: &str, name: &str) -> Vec<PathBuf> {
+    let mut places: Vec<PathBuf> = data_dirs().iter().map(|d| d.join(kind)).collect();
+    places.push(home().join(format!(".{kind}")));
+    let mut found: Vec<PathBuf> = Vec::new();
+    let mut names = VecDeque::from([name.to_owned()]);
+    let mut seen = HashSet::new();
+    while let Some(name) = names.pop_front() {
+        // The usual one is where everything ends up anyway.
+        if name.is_empty() || name == "hicolor" || !seen.insert(name.clone()) {
+            continue;
+        }
+        for folder in places.iter().map(|p| p.join(&name)).filter(|f| f.is_dir()) {
+            let index = fs::read_to_string(folder.join("index.theme")).unwrap_or_default();
+            let more = index.lines().find_map(|l| l.strip_prefix("Inherits="));
+            names.extend(more.unwrap_or("").split(',').map(|n| n.trim().to_owned()));
+            found.push(folder);
+        }
+    }
+    found
+}
+
+/// Where an icon theme keeps the icons of apps, the best size for us first.
+pub fn icon_folders(theme: &str) -> Vec<PathBuf> {
+    let mut all = Vec::new();
+    for folder in theme_folders("icons", theme) {
+        let index = fs::read_to_string(folder.join("index.theme")).unwrap_or_default();
+        let mut here = Vec::new();
+        for part in index.split("\n[").skip(1) {
+            let Some((name, rest)) = part.split_once(']') else {
+                continue;
+            };
+            let value = |key: &str| {
+                let mut lines = rest.lines().filter_map(|l| l.split_once('='));
+                lines.find(|(k, _)| k.trim() == key).map(|(_, v)| v.trim())
+            };
+            let number = |key: &str| value(key).and_then(|v| v.parse::<i32>().ok());
+            if !value("Context").is_some_and(|c| c.eq_ignore_ascii_case("applications")) {
+                continue;
+            }
+            let size = if value("Type") == Some("Scalable") {
+                ICON
+            } else {
+                number("Size").unwrap_or(0) * number("Scale").unwrap_or(1)
+            };
+            // Too big can be made smaller. Too small stays unsharp.
+            let off = if size < ICON {
+                1000 + ICON - size
+            } else {
+                size - ICON
+            };
+            here.push((off, folder.join(name)));
+        }
+        here.sort();
+        all.extend(here.into_iter().map(|(_, f)| f).filter(|f| f.is_dir()));
+    }
+    all
+}
+
+/// The chosen theme comes first. breadbox keeps every app's icon as a small
+/// PNG, which is the quickest otherwise.
+pub fn icon_file(name: &str, folders: &[PathBuf]) -> Option<PathBuf> {
     if name.is_empty() {
         return None;
     }
+    let drawn = |p: &PathBuf| p.extension().is_some_and(|e| e == "png" || e == "svg");
     if name.starts_with('/') {
-        return Some(PathBuf::from(name)).filter(|p| p.extension().is_some_and(|e| e == "png"));
+        return Some(PathBuf::from(name)).filter(drawn);
+    }
+    let kinds = |folder: PathBuf| ["svg", "png"].map(|kind| folder.join(format!("{name}.{kind}")));
+    let themed = folders.iter().cloned().flat_map(kinds).find(|p| p.exists());
+    if themed.is_some() {
+        return themed;
     }
     let cached = home().join(format!(".cache/breadbox/icons/{name}.png"));
     if cached.exists() {
@@ -149,11 +219,26 @@ pub fn icon_file(name: &str) -> Option<PathBuf> {
     data_dirs()
         .iter()
         .flat_map(|d| {
-            ["48x48", "64x64", "32x32", "128x128", "256x256"]
-                .map(|size| d.join(format!("icons/hicolor/{size}/apps/{name}.png")))
+            ["48x48", "64x64", "scalable", "32x32", "128x128", "256x256"]
+                .map(|size| d.join(format!("icons/hicolor/{size}/apps")))
         })
-        .chain([Path::new("/usr/share/pixmaps").join(format!("{name}.png"))])
+        .chain([PathBuf::from("/usr/share/pixmaps")])
+        .flat_map(kinds)
         .find(|p| p.exists())
+}
+
+/// A sound by its name in a theme, or by its path.
+pub fn sound_file(theme: &str, name: &str) -> Option<PathBuf> {
+    if name.is_empty() {
+        return None;
+    }
+    if name.starts_with('/') {
+        return Some(PathBuf::from(name)).filter(|p| p.exists());
+    }
+    let mut folders = theme_folders("sounds", theme);
+    folders.extend(theme_folders("sounds", "freedesktop"));
+    let kinds = |f: PathBuf| ["oga", "ogg", "wav"].map(|k| f.join(format!("stereo/{name}.{k}")));
+    folders.into_iter().flat_map(kinds).find(|p| p.exists())
 }
 
 /// How well a name matches. Lower is better.

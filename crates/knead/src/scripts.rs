@@ -125,9 +125,8 @@ fn dress(look: &mut Look, theme: Option<&str>, day: Option<bool>) -> Vec<String>
         // Better told now than when the sun goes down.
         if let Ok(other) = knead_core::theme::load_theme(&dir, &name, !look.day_side) {
             let wrong = config::dress(&mut look.clone(), &other, &Map::new());
-            let new = wrong.iter().filter(|_| !other.is_empty());
             let side = if look.day_side { "dark" } else { "light" };
-            other_side.extend(new.map(|why| (side, why.clone())));
+            other_side.extend(wrong.into_iter().map(|why| (side, why)));
         }
     }
     let wrong = config::dress(look, &values, &chosen);

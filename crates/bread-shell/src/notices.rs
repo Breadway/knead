@@ -23,6 +23,8 @@ pub struct Notice {
     pub actions: Vec<(String, String)>,
     /// Milliseconds, 0 to stay, or below 0 for the default.
     pub timeout: i32,
+    /// What it sounds like, if not like any other. Empty for silence.
+    pub sound: Option<&'static str>,
 }
 
 struct Server {
@@ -80,6 +82,7 @@ impl Server {
             self.next
         };
         let urgent = matches!(hints.get("urgency"), Some(Value::U8(2)));
+        let silent = matches!(hints.get("suppress-sound"), Some(Value::Bool(true)));
         let passing = matches!(hints.get("transient"), Some(Value::Bool(true)));
         let notice = Notice {
             id,
@@ -100,6 +103,7 @@ impl Server {
                 .map(|a| (a[0].clone(), a[1].clone()))
                 .collect(),
             timeout: expire_timeout,
+            sound: silent.then_some(""),
         };
         let _ = self.to.send(Message::Notice(notice));
         id

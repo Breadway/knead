@@ -256,6 +256,8 @@ pub struct Look {
     pub glyphs: BTreeMap<String, String>,
     /// What is at the left, in the middle and at the right of the bar.
     pub bar: [Vec<String>; 3],
+    /// What is left out of the bar, wherever a theme puts it.
+    pub bar_hidden: Vec<String>,
     /// Values that are different in one part of the shell.
     pub(crate) parts_set: Map<String, Value>,
     pub(crate) parts: BTreeMap<String, Look>,
@@ -309,6 +311,7 @@ impl Default for Look {
             sounds: BTreeMap::new(),
             glyphs: BTreeMap::new(),
             bar: BAR.map(|side| side.iter().map(|&name| name.into()).collect()),
+            bar_hidden: Vec::new(),
             parts_set: Map::new(),
             parts: BTreeMap::new(),
         };
@@ -375,6 +378,7 @@ impl Look {
             "bar_left" => self.bar[0] = parse_bar(key, value)?,
             "bar_middle" => self.bar[1] = parse_bar(key, value)?,
             "bar_right" => self.bar[2] = parse_bar(key, value)?,
+            "bar_hidden" => self.bar_hidden = parse_bar(key, value)?,
             "parts" => {
                 let parts = value.as_object().ok_or("parts must be a table")?;
                 self.parts_set = self.check_parts(parts)?;
@@ -524,6 +528,7 @@ impl Look {
             "bar_left": self.bar[0],
             "bar_middle": self.bar[1],
             "bar_right": self.bar[2],
+            "bar_hidden": self.bar_hidden,
             "parts": self.parts_set,
         });
         if let Some(all) = all.as_object_mut() {
@@ -686,6 +691,7 @@ pub fn dress(
     let mut wrong = Vec::new();
     for (key, value) in theme {
         match look.set(key, value) {
+            Ok(true) if key == "tone" => wrong.push("a theme cannot choose its own side".into()),
             Ok(true) => {}
             Ok(false) => wrong.push(format!("there is no setting called \"{key}\"")),
             Err(why) => wrong.push(why),
@@ -959,6 +965,17 @@ mod tests {
                 .is_err()
         );
         assert_eq!(look.all()["motion"], "usual");
+        // Chosen by the user, so a theme with its own order does not undo it.
+        let map = |v: Value| v.as_object().unwrap().clone();
+        let theme = map(serde_json::json!({ "bar_right": ["system", "wifi"] }));
+        let chosen = map(serde_json::json!({ "bar_hidden": ["system"], "bar_position": "bottom" }));
+        assert!(dress(&mut look, &theme, &chosen).is_empty());
+        assert_eq!(look.all()["bar_hidden"], serde_json::json!(["system"]));
+        assert_eq!(
+            look.all()["bar_right"],
+            serde_json::json!(["system", "wifi"])
+        );
+        assert!(look.bar_low);
         look.set("motion", &"none".into()).unwrap();
         assert!(look.spring.instant);
         look.set("spring", &serde_json::json!({ "stiffness": 99 }))

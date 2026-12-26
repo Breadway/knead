@@ -572,6 +572,7 @@ impl Shell {
                 title,
                 body: place,
                 actions,
+                sound: Some("shot"),
                 ..Notice::default()
             },
         );
