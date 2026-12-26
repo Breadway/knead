@@ -26,9 +26,6 @@ type WorkspaceId = u64;
 /// Space between workspaces while they slide past.
 const WORKSPACE_GAP: f64 = 60.0;
 const FRACTION: f64 = 0.0005;
-/// Height of a row of tabs, and the space it takes above a stack.
-const TAB: f64 = 32.0;
-const TAB_ROOM: f64 = 36.0;
 /// Dropping a window this close to the top puts it away in the bar.
 const BAR_EDGE: f64 = 44.0;
 const PIP_SIZE: (f64, f64) = (320.0, 230.0);
@@ -696,10 +693,15 @@ impl World {
         let win = &self.windows[&id];
         let pose = self.pose(self.index_of(win.workspace));
         let r = win.motion.now();
-        let (n, gap) = (stack.members.len() as f64, 4.0);
+        let (tab_h, tab_room, gap) = (
+            self.look.theme.tab_height,
+            self.look.theme.tab_room,
+            self.look.theme.space_tight,
+        );
+        let (n, gap) = (stack.members.len() as f64, gap);
         let w = (r.w - gap * (n - 1.0)) / n;
         let tab = |(i, id): (usize, &WindowId)| {
-            let at = Rect::new(r.x + i as f64 * (w + gap), r.y - TAB_ROOM, w, TAB);
+            let at = Rect::new(r.x + i as f64 * (w + gap), r.y - tab_room, w, tab_h);
             (*id, pose.apply(at))
         };
         Some(Tabs {
@@ -1143,10 +1145,11 @@ impl World {
                     targets.push((*id, float));
                 }
             }
+            let tab_room = self.look.theme.tab_room;
             for (id, rect) in &mut targets[start..] {
                 if self.stack_of(*id).is_some() {
-                    rect.y += TAB_ROOM;
-                    rect.h = (rect.h - TAB_ROOM).max(1.0);
+                    rect.y += tab_room;
+                    rect.h = (rect.h - tab_room).max(1.0);
                 }
             }
             if let Some(id) = w.fullscreen {

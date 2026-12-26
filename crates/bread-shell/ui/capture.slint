@@ -1,4 +1,5 @@
-import { Act, Button, Glyph, Item, Press, Theme, Words } from "parts.slint";
+import { Act, Button, Glyph, Item, Press, Words } from "parts.slint";
+import { Theme } from "theme.slint";
 
 // Something drawn on a picture, measured in the picture's own pixels.
 export struct Mark {
@@ -40,9 +41,9 @@ component Marked inherits Rectangle {
             y: mark.y * root.k * 1px;
             width: mark.w * root.k * 1px;
             height: mark.h * root.k * 1px;
-            border-radius: 5px * root.k;
-            background: mark.kind == "hide" ? #111111 : transparent;
-            border-width: mark.kind == "hide" ? 0 : mark.wide * root.k * 1px;
+            border-radius: Theme.radius-mark * root.k;
+            background: mark.kind == "hide" ? Theme.mark-hide : transparent;
+            border-width: mark.kind == "hide" ? Theme.border-none : mark.wide * root.k * 1px;
             border-color: mark.ink;
         }
         if mark.kind == "text": Words {
@@ -85,13 +86,13 @@ export component Pinned inherits Window {
         moved => { Act.at("pin-move:" + root.id, self.mouse-x, self.mouse-y); }
         scroll-event(event) => { Act.at("pin-zoom:" + root.id, 0, event.delta-y); return accept; }
     }
-    Rectangle { border-width: 1px; border-color: Theme.raise2; }
+    Rectangle { border-width: Theme.border-thin; border-color: Theme.raise2; }
     if area.has-hover || close.has-hover: Rectangle {
         x: parent.width - 32px;
         y: 4px;
         width: 28px;
         height: 28px;
-        border-radius: 9px;
+        border-radius: Theme.radius-chip;
         background: Theme.bg;
         Glyph { name: "x"; size: 14px; }
     }
@@ -128,9 +129,8 @@ export component Capture inherits Window {
     in property <[Mark]> lines;
     in property <string> say;
 
-    property <color> shade: #00000073;
     title: "Screenshot";
-    background: root.mode == "pick" ? #000000 : #000000b8;
+    background: root.mode == "pick" ? Theme.bare : Theme.backdrop;
     default-font-family: Theme.font;
     forward-focus: keys;
     keys := FocusScope {
@@ -141,23 +141,23 @@ export component Capture inherits Window {
     }
     if root.mode == "pick": Rectangle {
         Image { source: root.picture; width: 100%; height: 100%; }
-        Rectangle { x: 0; y: 0; width: 100%; height: root.box-y; background: root.shade; }
-        Rectangle { x: 0; y: root.box-y + root.box-h; width: 100%; height: parent.height - self.y; background: root.shade; }
-        Rectangle { x: 0; y: root.box-y; width: root.box-x; height: root.box-h; background: root.shade; }
-        Rectangle { x: root.box-x + root.box-w; y: root.box-y; width: parent.width - self.x; height: root.box-h; background: root.shade; }
+        Rectangle { x: 0; y: 0; width: 100%; height: root.box-y; background: Theme.shade; }
+        Rectangle { x: 0; y: root.box-y + root.box-h; width: 100%; height: parent.height - self.y; background: Theme.shade; }
+        Rectangle { x: 0; y: root.box-y; width: root.box-x; height: root.box-h; background: Theme.shade; }
+        Rectangle { x: root.box-x + root.box-w; y: root.box-y; width: parent.width - self.x; height: root.box-h; background: Theme.shade; }
         Rectangle {
             x: root.box-x;
             y: root.box-y;
             width: root.box-w;
             height: root.box-h;
-            border-width: 2px;
+            border-width: Theme.border-focus;
             border-color: Theme.accent;
             Rectangle {
                 x: 10px;
                 y: 10px;
                 width: size.preferred-width + 20px;
                 height: 28px;
-                border-radius: 9px;
+                border-radius: Theme.radius-chip;
                 background: Theme.bg;
                 size := Words { text: root.size-text; }
             }
@@ -177,27 +177,27 @@ export component Capture inherits Window {
             y: -20px;
             width: strip.preferred-width;
             height: 78px;
-            border-radius: 20px;
+            border-radius: Theme.radius-panel;
             background: Theme.bg;
             strip := HorizontalLayout {
                 y: 20px;
                 height: 58px;
-                padding: 12px;
-                spacing: 8px;
+                padding: Theme.space-wider;
+                spacing: Theme.space-base;
                 if root.say != "": Words { text: root.say; }
                 if root.mode == "annotate": HorizontalLayout {
-                    spacing: 10px;
-                    padding-left: 6px;
-                    padding-right: 6px;
+                    spacing: Theme.space-large;
+                    padding-left: Theme.space-snug;
+                    padding-right: Theme.space-snug;
                     for ink[i] in root.inks: VerticalLayout {
                         alignment: center;
                         Rectangle {
                             width: 22px;
                             height: 22px;
-                            border-radius: 11px;
+                            border-radius: Theme.radius-circle;
                             background: ink;
-                            border-width: root.ink == i ? 3px : 0;
-                            border-color: Theme.bg.mix(ink, 50%);
+                            border-width: root.ink == i ? Theme.border-strong : Theme.border-none;
+                            border-color: Theme.bg.mix(ink, Theme.opacity-ring);
                             Press { clicked => { Act.run("shot-ink:" + i); } }
                             accessible-role: button;
                             accessible-label: "Colour " + (i + 1);
@@ -234,8 +234,8 @@ export component Capture inherits Window {
                 y: line.y * root.k * 1px - 2px;
                 width: line.w * root.k * 1px + 8px;
                 height: line.h * root.k * 1px + 4px;
-                border-radius: 5px;
-                background: Theme.accent.with-alpha(touch.has-hover ? 55% : 28%);
+                border-radius: Theme.radius-mark;
+                background: touch.has-hover ? Theme.line-hover : Theme.line-rest;
                 accessible-role: button;
                 accessible-label: "Copy " + line.text;
                 accessible-action-default => { Act.run("shot-line:" + i); }

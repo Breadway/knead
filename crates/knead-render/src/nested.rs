@@ -19,7 +19,6 @@ use smithay::{
 };
 
 use crate::{
-    CLEAR,
     scene::{Effects, Item, SceneBuilder},
     shaders::Rows,
     timer::GpuTimer,
@@ -175,7 +174,13 @@ impl Nested {
             }
             let result = self
                 .damage
-                .render_output(renderer, &mut target, age, &elements, CLEAR)
+                .render_output(
+                    renderer,
+                    &mut target,
+                    age,
+                    &elements,
+                    self.scene.effects.clear,
+                )
                 .map(|r| r.damage.cloned());
             if let Some(timer) = &mut self.timer {
                 timer.end(matches!(result, Ok(Some(_))));

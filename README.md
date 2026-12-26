@@ -133,6 +133,22 @@ Dark, light, or with the sun, which is light from 7:00 to 18:00. The choice is
 kept in `~/.config/knead/look.json`, which wins over `settings.json`. Until you
 choose, Knead shows the picture breadpaper has set.
 
+### Themes
+
+Every colour, font, text size, corner, spacing, border and opacity is a named
+value in one theme. The names say what each value is for, such as `bar_height`,
+`radius_card`, `text_body`, `space_wider` or `button_hover`. The shell receives
+the same values from Knead, so changing one recolours both at once.
+
+Put a theme in `~/.config/knead/themes/<name>.json` and choose it with
+`"theme": "<name>"` in `look.json`. A theme may set only the values it changes;
+the rest keep their defaults. It can build on another theme with
+`"extends": "parent"`, and keys can be grouped, so `{"bar": {"height": 48},
+"radius": {"card": 16}}` means `bar_height` and `radius_card`. Reading
+`knead msg '{"request":"settings"}'` lists every value, and the same names work
+with `set` over the socket or `bread.knead.set`. A mistake in a theme is
+reported and the last good one stays.
+
 ## Drop shelf and automations
 
 Drag files, text or images onto the bar to hold them there, and drag them out

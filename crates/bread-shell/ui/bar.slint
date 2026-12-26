@@ -1,4 +1,5 @@
-import { Act, Glyph, Item, Press, Theme, Widget, WidgetRows, Words } from "parts.slint";
+import { Act, Glyph, Item, Press, Widget, WidgetRows, Words } from "parts.slint";
+import { Theme } from "theme.slint";
 
 export struct Space {
     windows: int,
@@ -15,15 +16,15 @@ component Cell inherits Rectangle {
     in property <bool> filled;
     callback clicked(length);
     height: 30px;
-    border-radius: 10px;
+    border-radius: Theme.radius-control;
     background: open || press.has-hover ? Theme.raise2 : filled ? Theme.raise : transparent;
     accessible-role: button;
     accessible-label: label != "" ? label : text;
     accessible-action-default => { root.clicked(root.absolute-position.x + root.width / 2); }
     HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
-        spacing: 7px;
+        padding-left: Theme.space-large;
+        padding-right: Theme.space-large;
+        spacing: Theme.space-small;
         if root.icon != "": VerticalLayout { alignment: center; Glyph { name: root.icon; picture: root.picture; tint: root.tint; } }
         if root.text != "": Words { text: root.text; color: root.tint; }
     }
@@ -36,8 +37,8 @@ component Placed inherits Rectangle {
     accessible-role: text;
     accessible-label: widget.label;
     HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 8px;
+        padding-left: Theme.space-base;
+        padding-right: Theme.space-base;
         WidgetRows { widget: root.widget; most: 1; }
     }
 }
@@ -79,12 +80,12 @@ export component Bar inherits Window {
     title: "Bar";
     background: transparent;
     default-font-family: Theme.font;
-    preferred-height: 40px;
+    preferred-height: Theme.bar-height;
 
     HorizontalLayout {
-        padding: 5px;
-        padding-left: 10px;
-        spacing: 4px;
+        padding: Theme.space-compact;
+        padding-left: Theme.space-large;
+        spacing: Theme.space-tight;
         alignment: start;
         Rectangle {
             width: root.spaces.length * 32px + 14px;
@@ -92,7 +93,7 @@ export component Bar inherits Window {
                 x: i * 32px + (root.active < i ? 16px : 0px);
                 width: item.active ? 46px : 30px;
                 height: 30px;
-                border-radius: 10px;
+                border-radius: Theme.radius-control;
                 background: item.active ? Theme.accent : touch.has-hover ? Theme.raise2 : transparent;
                 accessible-role: button;
                 accessible-label: "Workspace " + (i + 1);
@@ -107,11 +108,11 @@ export component Bar inherits Window {
                 HorizontalLayout {
                     y: 23px;
                     height: 3px;
-                    spacing: 2px;
+                    spacing: Theme.space-adjacent;
                     alignment: center;
                     for _ in min(item.windows, 5): Rectangle {
                         width: 3px;
-                        border-radius: 1.5px;
+                        border-radius: Theme.radius-dot;
                         background: item.active ? Theme.on : Theme.mute;
                     }
                 }
@@ -151,9 +152,9 @@ export component Bar inherits Window {
     middle := HorizontalLayout {
         x: (parent.width - self.width) / 2;
         width: self.preferred-width;
-        padding-top: 5px;
-        padding-bottom: 5px;
-        spacing: 6px;
+        padding-top: Theme.space-compact;
+        padding-bottom: Theme.space-compact;
+        spacing: Theme.space-snug;
         for item in root.live: Cell {
             icon: item.icon;
             text: item.title;
@@ -165,21 +166,21 @@ export component Bar inherits Window {
         if root.leveling: Rectangle {
             width: 230px;
             HorizontalLayout {
-                padding-left: 10px;
-                padding-right: 10px;
-                spacing: 10px;
+                padding-left: Theme.space-large;
+                padding-right: Theme.space-large;
+                spacing: Theme.space-large;
                 VerticalLayout { alignment: center; Glyph { name: root.level-icon; } }
                 VerticalLayout {
                     alignment: center;
                     horizontal-stretch: 1;
                     Rectangle {
                         height: 6px;
-                        border-radius: 3px;
+                        border-radius: Theme.radius-bar;
                         background: Theme.raise2;
                         Rectangle {
                             x: 0;
                             width: parent.width * clamp(root.level, 0, 1);
-                            border-radius: 3px;
+                            border-radius: Theme.radius-bar;
                             background: Theme.accent;
                         }
                     }
@@ -188,15 +189,15 @@ export component Bar inherits Window {
             }
         }
         if !root.leveling: clock-cell := Rectangle {
-            border-radius: 10px;
+            border-radius: Theme.radius-control;
             background: root.open == "clock" || clock-press.has-hover ? Theme.raise2 : transparent;
             accessible-role: button;
             accessible-label: root.clock + ", " + root.date + ", " + root.count + " notifications";
             HorizontalLayout {
-                padding-left: 14px;
-                padding-right: 14px;
-                spacing: 9px;
-                Words { text: root.clock; font-size: 15px; }
+                padding-left: Theme.space-wide;
+                padding-right: Theme.space-wide;
+                spacing: Theme.space-medium;
+                Words { text: root.clock; font-size: Theme.text-clock; }
                 Words { text: root.date; color: Theme.mute; }
                 if root.quiet: VerticalLayout { alignment: center; Glyph { name: "moon"; } }
                 if root.count > 0: VerticalLayout {
@@ -204,9 +205,9 @@ export component Bar inherits Window {
                     Rectangle {
                         height: 18px;
                         width: max(18px, badge.preferred-width + 10px);
-                        border-radius: 9px;
+                        border-radius: Theme.radius-chip;
                         background: Theme.accent;
-                        badge := Words { text: root.count; color: Theme.on; font-size: 11px; horizontal-alignment: center; }
+                        badge := Words { text: root.count; color: Theme.on; font-size: Theme.text-badge; horizontal-alignment: center; }
                     }
                 }
             }
@@ -218,9 +219,9 @@ export component Bar inherits Window {
     }
 
     HorizontalLayout {
-        padding: 5px;
-        padding-right: 10px;
-        spacing: 4px;
+        padding: Theme.space-compact;
+        padding-right: Theme.space-large;
+        spacing: Theme.space-tight;
         alignment: end;
         if root.automations: Cell { icon: "bolt"; label: "Automations"; open: root.open == "auto" || root.open == "log" || root.open == "build"; clicked(x) => { root.pressed("auto", x); } }
         for widget in root.by-stats: Placed { widget: widget; }

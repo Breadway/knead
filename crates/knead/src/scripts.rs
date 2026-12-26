@@ -114,7 +114,9 @@ fn load(state: Value) -> Loaded {
     }
     let mut look = Look::default();
     let mut inputs = Inputs::default();
+    let mut settings_json = None;
     if let Some(text) = read("settings.json") {
+        settings_json = serde_json::from_str::<Value>(&text).ok();
         inputs = config::parse_inputs(&text);
         match config::parse_look(&text) {
             Ok((good, skipped)) => {
@@ -132,10 +134,36 @@ fn load(state: Value) -> Loaded {
         config::add_inputs(&mut inputs, &text);
     }
     // Chosen in the panel, so it wins over the file above but not over Lua.
-    if let Some(text) = lua_dir().and_then(|d| std::fs::read_to_string(d.join(LOOK_FILE)).ok())
+    let look_text = lua_dir().and_then(|d| std::fs::read_to_string(d.join(LOOK_FILE)).ok());
+    let look_json = look_text
+        .as_deref()
+        .and_then(|t| serde_json::from_str::<Value>(t).ok());
+    let chosen = look_json
+        .as_ref()
+        .and_then(|v| v["theme"].as_str())
+        .or_else(|| settings_json.as_ref().and_then(|v| v["theme"].as_str()));
+    if let Some(name) = chosen
+        && let Some(dir) = lua_dir()
+    {
+        match knead_core::theme::load_theme(&dir, name) {
+            Ok(values) => {
+                for (key, value) in values {
+                    match look.set(&key, &value) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            problems.push(format!("theme {name}: there is no setting called {key}"))
+                        }
+                        Err(why) => problems.push(format!("theme {name}: {why}")),
+                    }
+                }
+            }
+            Err(error) => problems.push(format!("theme {name}: {error}")),
+        }
+    }
+    if let Some(text) = look_text
         && let Err(error) = config::add_look(&mut look, &text)
     {
-        warn!("{LOOK_FILE}: {error}");
+        problems.push(format!("{LOOK_FILE}: {error}"));
     }
     if look.wallpaper.is_empty() {
         look.wallpaper = breadpaper().unwrap_or_default();
@@ -282,10 +310,11 @@ impl Knead {
                     | inotify::WatchFlags::DELETE;
                 inotify::add_watch(&events, dir?, mask).ok()
             };
-            let watched = (add(json_dir()), add(lua_dir()));
+            let themes = lua_dir().map(|d| d.join("themes"));
+            let watched = (add(json_dir()), add(lua_dir()), add(themes));
             Ok((events, watched))
         };
-        let (events, (json, lua)) = match watch() {
+        let (events, (json, lua, themes)) = match watch() {
             Ok(all) => all,
             Err(error) => {
                 warn!("changes to the config will not be noticed: {error}");
@@ -303,7 +332,10 @@ impl Knead {
                     (json == Some(event.wd()) && JSON_FILES.contains(&name))
                         || (lua == Some(event.wd())
                             && (name == LOOK_FILE
+                                || name == "themes"
                                 || Path::new(name).extension().is_some_and(|e| e == "lua")))
+                        || (themes == Some(event.wd())
+                            && Path::new(name).extension().is_some_and(|e| e == "json"))
                 });
             }
             if ours {

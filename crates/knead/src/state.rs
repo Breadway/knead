@@ -89,9 +89,6 @@ use crate::{
 /// new to draw, and so no refresh to pace them.
 const FRAME: Duration = Duration::from_micros(16_667);
 
-/// The same soft black that BOS uses today, premultiplied.
-const SHADOW: [f32; 4] = [0.095, 0.095, 0.095, 0.93];
-
 /// What the pointer is over.
 #[derive(Debug, Clone)]
 pub enum Hit {
@@ -401,12 +398,15 @@ impl Knead {
             shadow: look.shadow().map(|s| Shadow {
                 range: s.range,
                 power: s.power,
-                colour: SHADOW,
+                colour: look.theme.shadow_colour,
             }),
             blur: look.blur().filter(|_| !self.battery_saver).map(|b| Blur {
                 size: b.size,
                 passes: b.passes,
             }),
+            clear: look.panel,
+            font: look.theme.font.clone(),
+            curve: look.theme.curve,
         });
         self.on_each(Self::queue_redraw);
     }

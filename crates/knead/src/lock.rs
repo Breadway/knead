@@ -29,13 +29,6 @@ use crate::state::Knead;
 const KEY: u64 = 1 << 50;
 /// Locking never waits longer than this for the animation.
 const LATEST: Duration = Duration::from_millis(900);
-/// Where breadlock puts its clock, as a part of the screen's height, and how
-/// big it is.
-const CLOCK_AT: f64 = 0.313;
-const CLOCK_SIZE: f64 = 60.0;
-/// The same for the clock in the bar.
-const BAR_CLOCK_AT: (f64, f64) = (-54.0, 20.0);
-const BAR_CLOCK_SIZE: f64 = 15.0;
 
 #[derive(Default)]
 pub struct Lock {
@@ -226,18 +219,20 @@ impl Knead {
             }
         }
         let along = |from: f64, to: f64| from + (to - from) * covered;
+        let theme = &look.theme;
+        let (clock_at, clock_size) = (theme.lock_clock_at, theme.lock_clock_size);
         items.push(Item::Label(Label {
             key: ("lock clock", 0),
             text: self.lock.clock.clone(),
             at: (
-                size.w / 2.0 + along(BAR_CLOCK_AT.0, 0.0),
-                along(BAR_CLOCK_AT.1, size.h * CLOCK_AT),
+                size.w / 2.0 + along(theme.bar_clock_x, 0.0),
+                along(theme.bar_clock_y, size.h * clock_at),
             )
                 .into(),
             align: Align::Centre,
-            size: CLOCK_SIZE,
-            width: 400.0,
-            scale: along(BAR_CLOCK_SIZE / CLOCK_SIZE, 1.0),
+            size: clock_size,
+            width: theme.lock_clock_width,
+            scale: along(theme.text_clock / clock_size, 1.0),
             colour: look.text,
             alpha: (covered * 5.0).min(1.0) as f32,
         }));

@@ -149,16 +149,32 @@ pub struct Shadow {
     pub colour: [f32; 4],
 }
 
-/// The look shared by every window.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+/// The look shared by every window and by the rest of the scene.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Effects {
     pub rounding: f64,
     pub shadow: Option<Shadow>,
     pub blur: Option<Blur>,
+    /// What shows where nothing has been drawn yet.
+    pub clear: [f32; 4],
+    /// The family Knead's own text is drawn in.
+    pub font: String,
+    /// Size of the curves where a joined shape meets its neighbours.
+    pub curve: f64,
 }
 
-/// Size of the curves where a joined shape meets its neighbours.
-const CURVE: f64 = 16.0;
+impl Default for Effects {
+    fn default() -> Self {
+        Self {
+            rounding: 0.0,
+            shadow: None,
+            blur: None,
+            clear: [0.043, 0.063, 0.075, 1.0],
+            font: "Varela Round".into(),
+            curve: 16.0,
+        }
+    }
+}
 
 type Surface = WaylandSurfaceRenderElement<GlesRenderer>;
 type Fitted = CropRenderElement<RescaleRenderElement<Surface>>;
@@ -207,6 +223,7 @@ struct PanelState {
 struct LabelState {
     id: Id,
     text: (String, [f32; 4]),
+    font: String,
     commit: CommitCounter,
     seen: bool,
 }
@@ -593,7 +610,7 @@ impl SceneBuilder {
         let mut uniforms = shape.uniforms();
         uniforms.push(Uniform::new("colour", panel.colour));
         if let Some(join) = panel.join {
-            let curve = ((CURVE * scale).round() as i32).min(area.size.h);
+            let curve = ((self.effects.curve * scale).round() as i32).min(area.size.h);
             uniforms.push(Uniform::new("curve", curve as f32));
             uniforms.push(Uniform::new("left", f32::from(u8::from(join.left))));
             uniforms.push(Uniform::new("right", f32::from(u8::from(join.right))));
@@ -627,8 +644,10 @@ impl SceneBuilder {
         scale: f64,
         out: &mut Vec<Drawable>,
     ) {
+        let font = self.effects.font.clone();
         let Some(texture) = self.text.get(
             renderer,
+            &font,
             &label.text,
             (label.size * scale) as f32,
             (label.width * scale) as f32,
@@ -639,12 +658,14 @@ impl SceneBuilder {
         let state = self.labels.entry(label.key).or_insert_with(|| LabelState {
             id: Id::new(),
             text: (label.text.clone(), label.colour),
+            font: font.clone(),
             commit: CommitCounter::default(),
             seen: true,
         });
         state.seen = true;
-        if state.text.0 != label.text || state.text.1 != label.colour {
+        if state.text.0 != label.text || state.text.1 != label.colour || state.font != font {
             state.text = (label.text.clone(), label.colour);
+            state.font = font;
             state.commit.increment();
         }
         let full = texture.size();

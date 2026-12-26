@@ -14,7 +14,7 @@ use smithay::{
     utils::{Rectangle, Transform},
 };
 
-use crate::{CLEAR, scene::Drawable};
+use crate::scene::Drawable;
 
 /// Where a copy goes.
 pub enum Target<'a> {
@@ -32,6 +32,7 @@ pub(crate) fn copy(
     corner: (i32, i32),
     size: (i32, i32),
     target: Target,
+    clear: [f32; 4],
 ) -> Result<()> {
     let by = (-corner.0, -corner.1);
     let elements: Vec<_> = elements
@@ -43,7 +44,7 @@ pub(crate) fn copy(
         Target::Shared(buffer) => {
             let mut target = renderer.bind(buffer)?;
             let drawn = damage
-                .render_output(renderer, &mut target, 0, &elements, CLEAR)
+                .render_output(renderer, &mut target, 0, &elements, clear)
                 .map_err(|e| anyhow!("drawing failed: {e}"))?;
             // The app must not see it half drawn.
             let _ = drawn.sync.wait();
@@ -52,7 +53,7 @@ pub(crate) fn copy(
             let mut texture: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, size.into())?;
             let mut target = renderer.bind(&mut texture)?;
             damage
-                .render_output(renderer, &mut target, 0, &elements, CLEAR)
+                .render_output(renderer, &mut target, 0, &elements, clear)
                 .map_err(|e| anyhow!("drawing failed: {e}"))?;
             let region = Rectangle::from_size(size.into());
             let made = renderer.copy_framebuffer(&target, region, Fourcc::Argb8888)?;

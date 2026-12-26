@@ -35,7 +35,6 @@ use smithay::{
 use tracing::{info, warn};
 
 use crate::{
-    CLEAR,
     scene::{Drawable, Effects, Item, Picture, SceneBuilder},
     shaders::Rows,
     timer::GpuTimer,
@@ -287,7 +286,7 @@ impl Screen {
                 None => {
                     let mut scene = SceneBuilder::new(&mut self.renderer)
                         .context("a shader did not compile")?;
-                    scene.effects = self.effects;
+                    scene.effects = self.effects.clone();
                     scene
                 }
             };
@@ -523,9 +522,9 @@ impl Screen {
 
     pub fn set_effects(&mut self, effects: Effects) {
         if self.effects != effects {
-            self.effects = effects;
+            self.effects = effects.clone();
             for shown in &mut self.shown {
-                shown.scene.effects = effects;
+                shown.scene.effects = effects.clone();
             }
             for head in &mut self.heads {
                 head.compositor.reset_buffers();
@@ -595,6 +594,7 @@ impl Screen {
             .scene
             .build(&mut self.renderer, items, scale, size, ROWS);
         let (mut any, mut failed) = (false, None);
+        let clear = self.effects.clear;
         for (index, head) in self.heads.iter_mut().enumerate() {
             if head.main != main {
                 continue;
@@ -604,7 +604,7 @@ impl Screen {
                 continue;
             }
             let timer = self.timer.as_mut().filter(|_| index == 0);
-            match head.draw(&mut self.renderer, &elements, timer) {
+            match head.draw(&mut self.renderer, &elements, timer, clear) {
                 Ok(changed) => any |= changed,
                 Err(error) => failed = Some(error.context(head.name.clone())),
             }
@@ -631,12 +631,13 @@ impl Screen {
         let shown = shown
             .find(|s| s.plan.main == main)
             .context("that screen is gone")?;
+        let clear = shown.scene.effects.clear;
         let elements = shown.scene.build(renderer, &items, scale, size, ROWS);
         let area = (size.w, size.h).into();
         let mut texture: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, area)?;
         let mut target = renderer.bind(&mut texture)?;
         OutputDamageTracker::new(size, scale, Transform::Normal)
-            .render_output(renderer, &mut target, 0, &elements, CLEAR)
+            .render_output(renderer, &mut target, 0, &elements, clear)
             .map_err(|e| anyhow!("drawing failed: {e}"))?;
         let region = Rectangle::from_size(area);
         let copy = renderer.copy_framebuffer(&target, region, Fourcc::Argb8888)?;
@@ -657,18 +658,19 @@ impl Head {
         renderer: &mut GlesRenderer,
         elements: &[Drawable],
         mut timer: Option<&mut GpuTimer>,
+        clear: [f32; 4],
     ) -> Result<bool> {
         let (w, h) = self.mode.size();
         let middle = match &mut self.placed {
             Some(placed) => {
-                vec![placed.draw(renderer, elements, (i32::from(w), i32::from(h)))?]
+                vec![placed.draw(renderer, elements, (i32::from(w), i32::from(h)), clear)?]
             }
             None => Vec::new(),
         };
         let (elements, clear) = if self.placed.is_some() {
             (&middle[..], Color32F::BLACK)
         } else {
-            (elements, CLEAR.into())
+            (elements, clear.into())
         };
         if let Some(timer) = &mut timer {
             renderer.with_context(|_| timer.begin())?;
@@ -709,12 +711,13 @@ impl Placed {
         renderer: &mut GlesRenderer,
         elements: &[Drawable],
         (w, h): (i32, i32),
+        clear: [f32; 4],
     ) -> Result<Drawable> {
         let changed = {
             let mut target = renderer.bind(&mut self.texture)?;
             let age = usize::from(self.commit != CommitCounter::default());
             self.damage
-                .render_output(renderer, &mut target, age, elements, CLEAR)
+                .render_output(renderer, &mut target, age, elements, clear)
                 .map_err(|e| anyhow!("drawing failed: {e}"))?
                 .damage
                 .is_some()
