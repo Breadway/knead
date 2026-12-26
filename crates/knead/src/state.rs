@@ -136,6 +136,8 @@ pub struct Knead {
     pub memory: crate::session::Memory,
     pub capture: Capture,
     pub sharing: Sharing,
+    /// Asked for over the socket, until the config is next loaded.
+    pub monitor_overrides: Vec<serde_json::Value>,
     pub away: Away,
     pub aim: Aim,
     pub subscribers: Vec<std::os::unix::net::UnixStream>,
@@ -313,6 +315,7 @@ impl Knead {
             restoring: Vec::new(),
             memory: crate::session::Memory::default(),
             sharing: Sharing::new(&dh),
+            monitor_overrides: Vec::new(),
             capture: Capture {
                 outputs: OutputCaptureSourceState::new::<Self>(&dh),
                 copies: ImageCopyCaptureState::new::<Self>(&dh),

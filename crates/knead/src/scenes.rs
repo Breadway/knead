@@ -52,7 +52,7 @@ impl Knead {
         }
     }
 
-    fn process_of(&self, id: WindowId) -> Option<i32> {
+    pub fn process_of(&self, id: WindowId) -> Option<i32> {
         match self.windows.get(&id)?.x11_surface() {
             Some(x11) => i32::try_from(x11.pid()?).ok(),
             None => {

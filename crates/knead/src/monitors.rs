@@ -163,6 +163,20 @@ pub fn settings() -> Option<Value> {
     }
 }
 
+fn with_overrides(mut all: Value, overrides: &[Value]) -> Value {
+    if overrides.is_empty() {
+        return all;
+    }
+    let mut monitors = all["monitors"].as_array().cloned().unwrap_or_default();
+    monitors.retain(|m| overrides.iter().all(|o| o["output"] != m["output"]));
+    monitors.extend(overrides.iter().cloned());
+    if !all.is_object() {
+        all = json!({});
+    }
+    all["monitors"] = monitors.into();
+    all
+}
+
 /// The size of a picture as apps count it.
 fn seen(plan: &Plan) -> (f64, f64) {
     let (w, h) = plan.picture;
@@ -172,7 +186,7 @@ fn seen(plan: &Plan) -> (f64, f64) {
 impl Knead {
     /// Like `hyprctl monitors all -j`, so that one program can use both.
     pub fn describe_monitors(&mut self) -> Value {
-        let all = settings().unwrap_or_default();
+        let all = self.monitor_settings().unwrap_or_default();
         let mut places: Vec<_> = self
             .others
             .iter()
@@ -203,10 +217,31 @@ impl Knead {
         found.iter().map(one).collect()
     }
 
+    /// The file, with anything asked for over the socket in its place.
+    fn monitor_settings(&self) -> Option<Value> {
+        Some(with_overrides(settings()?, &self.monitor_overrides))
+    }
+
+    pub fn override_monitors(&mut self, monitors: Vec<Value>) -> Result<(), String> {
+        if self.tty.is_none() {
+            return Err("this Knead runs in a window".into());
+        }
+        if monitors.iter().any(|m| !m["output"].is_string()) {
+            return Err("every monitor needs an output".into());
+        }
+        for monitor in monitors {
+            self.monitor_overrides
+                .retain(|m| m["output"] != monitor["output"]);
+            self.monitor_overrides.push(monitor);
+        }
+        self.use_monitors();
+        Ok(())
+    }
+
     /// Screens, the lid or `monitors.json` may have changed.
     pub fn use_monitors(&mut self) {
         let lid_closed = self.lid_closed;
-        let Some(all) = settings() else {
+        let Some(all) = self.monitor_settings() else {
             return;
         };
         let Some(screen) = self.gfx.screen() else {
@@ -354,6 +389,22 @@ mod tests {
             (w.name.as_str(), w.size)
         };
         plan.screens.iter().map(one).collect()
+    }
+
+    #[test]
+    fn settings_from_the_socket_take_the_place_of_the_file() {
+        let file = json!({ "monitors": [
+            { "output": "eDP-1", "scale": "1.25" },
+            { "output": "DVI-I-1", "transform": 1 },
+        ]});
+        let asked = [json!({ "output": "DVI-I-1", "mirror": "eDP-1" })];
+        let made = with_overrides(file.clone(), &asked);
+        assert_eq!(entry(&made, "eDP-1").scale, Some(1.25));
+        assert_eq!(entry(&made, "DVI-I-1").mirror.as_deref(), Some("eDP-1"));
+        assert_eq!(entry(&made, "DVI-I-1").turn, Transform::Normal);
+        assert_eq!(with_overrides(file.clone(), &[]), file);
+        let alone = with_overrides(Value::Null, &asked);
+        assert_eq!(alone["monitors"].as_array().map(Vec::len), Some(1));
     }
 
     #[test]

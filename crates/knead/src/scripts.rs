@@ -173,7 +173,9 @@ impl Knead {
         self.scripts.error = join(&loaded.problems);
         if loaded.problems.is_empty() {
             self.use_config(loaded);
+            self.monitor_overrides.clear();
             self.use_monitors();
+            self.broadcast("reloaded", &Value::Null);
         }
         self.report_config();
         self.scripts.error.clone().map_or(Ok(()), Err)

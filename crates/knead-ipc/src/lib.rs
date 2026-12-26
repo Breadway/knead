@@ -19,6 +19,9 @@ pub enum Request {
     State,
     /// Every screen that is plugged in, in the words `monitors.json` uses.
     Monitors,
+    /// Use other settings for some screens until the config is next loaded.
+    /// Each is written as in `monitors.json`, and takes that screen's place.
+    UseMonitors { monitors: Vec<Value> },
     /// Turn every screen off, or on again. Moving the mouse does that too.
     Screens { on: bool },
     /// Counters for checking that an idle desktop really is idle.

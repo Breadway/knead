@@ -134,6 +134,16 @@ impl WlrLayerShellHandler for Knead {
 }
 
 impl Knead {
+    /// The names of the bars and panels on every screen.
+    pub fn layer_names(&self) -> Vec<String> {
+        let others = self.others.iter().flat_map(|m| &m.layers.entries);
+        let all = self.layers.entries.iter().chain(others);
+        let shown = all.filter(|e| e.mapped);
+        let mut names: Vec<String> = shown.map(|e| e.surface.namespace().to_owned()).collect();
+        names.sort();
+        names
+    }
+
     fn forget_layer(&mut self, surface: &WlrLayer) {
         let found = {
             let mut map = layer_map_for_output(&self.output);

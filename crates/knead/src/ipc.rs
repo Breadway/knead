@@ -134,6 +134,10 @@ impl Knead {
         match request {
             Request::State => Reply::done(Some(self.describe())),
             Request::Monitors => Reply::done(Some(self.describe_monitors())),
+            Request::UseMonitors { monitors } => match self.override_monitors(monitors) {
+                Ok(()) => Reply::done(None),
+                Err(why) => Reply::failed(why),
+            },
             Request::Screens { on } if self.power_screens(on) => Reply::done(None),
             Request::Screens { .. } => Reply::failed("this Knead runs in a window"),
             Request::Stats => Reply::done(serde_json::to_value(self.take_stats()).ok()),
@@ -240,7 +244,10 @@ impl Knead {
             .keys()
             .map(|id| {
                 let (app, title) = self.names(*id);
-                (id.0.to_string(), json!({ "app": app, "title": title }))
+                (
+                    id.0.to_string(),
+                    json!({ "app": app, "title": title, "pid": self.process_of(*id) }),
+                )
             })
             .collect();
         let screen = |output: &Output, world: &World, place: &Rect, active: bool| {
@@ -255,7 +262,7 @@ impl Knead {
         // Always in the same order, whichever is the current one.
         screens.sort_by_key(|s| s["name"].as_str().unwrap_or_default().to_owned());
         json!({ "screens": screens, "workspaces": self.world.state(), "windows": titles, "config_error": self.scripts.error,
-            "sharing": self.sharing.active(),
+            "sharing": self.sharing.active(), "layers": self.layer_names(),
             "shelf": self.world.shelf(), "overview": self.world.overview(),
             "pips": self.world.pips().iter().map(|(id, _)| id).collect::<Vec<_>>() })
     }
