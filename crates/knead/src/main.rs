@@ -54,7 +54,8 @@ const USAGE: &str = "Usage:
                        Show only the login screen that COMMAND opens, and end
                        when it does. For greetd: see data/knead-greeter
   knead msg JSON       Send one request to a running Knead
-  knead screen on|off  Turn every screen on or off";
+  knead screen on|off  Turn every screen on or off
+  knead -V|--version   Print the version";
 
 /// By default the allocator holds on to big blocks once it has seen a few, so
 /// reading one wallpaper would cost tens of megabytes for good.
@@ -74,6 +75,10 @@ fn main() -> ExitCode {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
         }
+        Some("-V" | "--version") => {
+            println!("knead {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
         Some("msg") => message(&args[1..]),
         // Short enough for hypridle's config, which has trouble with braces.
         Some("screen") => match args.get(1).map(String::as_str) {
@@ -83,6 +88,12 @@ fn main() -> ExitCode {
         },
         // greetd starts it again if it crashes.
         Some("--login") if args.len() > 1 => login(&args[1..]),
+        Some("--login") => Err(anyhow!("{USAGE}")),
+        // Anything else starting with a dash would be run as a program, and
+        // a whole desktop would open around the mistake.
+        Some(option) if option.starts_with('-') && option != "--quit-after" => {
+            Err(anyhow!("unknown option {option}\n{USAGE}"))
+        }
         first if keeper::pid().is_none() && wants_keeper() => {
             let limited = first == Some("--quit-after");
             keeper::keep(
