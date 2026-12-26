@@ -359,7 +359,14 @@ pub enum Topic {
     Media,
 }
 
-/// Watch for changes on threads that sleep until there is one.
+/// Whether a message from the kernel is about a screen's light. Some are named
+/// after the screen, so only the kind of device can be relied on.
+fn is_light(message: &[u8]) -> bool {
+    message
+        .split(|b| *b == 0)
+        .any(|part| part == b"SUBSYSTEM=backlight")
+}
+
 /// Tell when the kernel says that the brightness has changed.
 fn watch_light(to: Sender) {
     std::thread::spawn(move || {
@@ -384,8 +391,11 @@ fn watch_light(to: Sender) {
         let mut last = brightness();
         let mut text = [0; 8192];
         while let Ok(n) = (&socket).read(&mut text) {
-            let ours = text[..n].windows(11).any(|w| w == b"/backlight/");
-            let now = if ours { brightness() } else { last };
+            let now = if is_light(&text[..n]) {
+                brightness()
+            } else {
+                last
+            };
             if now != last
                 && let Some(level) = now
                 && to.send(Message::Lit(level)).is_err()
@@ -397,6 +407,7 @@ fn watch_light(to: Sender) {
     });
 }
 
+/// Watch for changes on threads that sleep until there is one.
 pub fn watch(to: &Sender) {
     watch_light(to.clone());
     let sender = to.clone();
@@ -484,6 +495,13 @@ fn follow(to: &Sender, session: bool, topics: &[(&'static str, Topic)]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lights_are_known_whatever_they_are_called() {
+        let laptop = b"change@/devices/pci0000:00/drm/card1/card1-eDP-1/amdgpu_bl1\0ACTION=change\0SUBSYSTEM=backlight\0";
+        assert!(is_light(laptop));
+        assert!(!is_light(b"change@/devices/x/backlight/y\0SUBSYSTEM=drm\0"));
+    }
 
     #[test]
     fn network_names_may_hold_colons() {
