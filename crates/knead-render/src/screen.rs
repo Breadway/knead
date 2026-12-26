@@ -538,6 +538,14 @@ impl Screen {
         shown.map(|s| (s.plan.main.as_str(), &mut s.scene))
     }
 
+    pub(crate) fn workshop(
+        &mut self,
+        main: &str,
+    ) -> Option<(&mut GlesRenderer, &mut SceneBuilder)> {
+        let shown = self.shown.iter_mut().find(|s| s.plan.main == main)?;
+        Some((&mut self.renderer, &mut shown.scene))
+    }
+
     pub fn take_gpu_times(&mut self) -> Option<(f64, f64)> {
         let timer = self.timer.as_mut()?;
         self.renderer.with_context(|_| timer.take()).ok()

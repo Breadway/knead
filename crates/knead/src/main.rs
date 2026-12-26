@@ -17,6 +17,7 @@ mod scene;
 mod scenes;
 mod scripts;
 mod session;
+mod share;
 mod sleep;
 mod state;
 mod tty;

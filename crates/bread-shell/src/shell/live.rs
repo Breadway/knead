@@ -116,6 +116,19 @@ impl Shell {
         ))
     }
 
+    /// Shown for as long as an app is watching the screen or a window.
+    pub(super) fn sharing_item(&self) -> Option<Item> {
+        (self.state["sharing"] == true).then(|| item("share", "screen", "Sharing"))
+    }
+
+    pub(super) fn fill_sharing(&self) {
+        self.panel
+            .set_live_what("An app can see your screen or a window".into());
+        self.panel.set_live_big("Sharing".into());
+        self.panel.set_live_part(1.0);
+        self.panel.set_live_buttons(list(Vec::new()));
+    }
+
     pub(super) fn fill_recording(&self) {
         let Some(recording) = &self.recording else {
             return;

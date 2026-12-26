@@ -20,11 +20,12 @@ const CORE: [&str; 7] = [
 ];
 
 /// Services started by systemd are told where the desktop is, and those that
-/// need one are started.
+/// need one are started. The portals start again when an app asks for them.
 const TAKE_OVER: &str = "systemctl --user unset-environment HYPRLAND_INSTANCE_SIGNATURE; \
      dbus-update-activation-environment --systemd \
      WAYLAND_DISPLAY XDG_CURRENT_DESKTOP KNEAD_SOCKET DISPLAY; \
-     systemctl --user restart breadd; systemctl --user restart breadclipd";
+     systemctl --user restart breadd; systemctl --user restart breadclipd; \
+     systemctl --user stop xdg-desktop-portal-hyprland xdg-desktop-portal-gtk xdg-desktop-portal";
 
 impl Knead {
     /// Once per login. In a window the desktop outside has done all this, so

@@ -427,6 +427,7 @@ impl Knead {
             return;
         }
         self.tell_subscribers();
+        self.list_windows();
         let mut now = Seen::default();
         for (here, space) in self.every_space() {
             if space.active && here {
@@ -475,7 +476,7 @@ impl Knead {
     }
 
     /// Every workspace, and whether it is on the current screen.
-    fn every_space(&self) -> Vec<(bool, WorkspaceState)> {
+    pub fn every_space(&self) -> Vec<(bool, WorkspaceState)> {
         let here = self.world.state().into_iter().map(|s| (true, s));
         let others = self.others.iter().flat_map(|m| m.world.state());
         here.chain(others.map(|s| (false, s))).collect()

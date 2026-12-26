@@ -4,6 +4,7 @@
 //! never says how to draw it, so OpenGL can be replaced by Vulkan here alone.
 
 mod blur;
+mod copy;
 mod display;
 mod nested;
 mod pointers;
@@ -14,6 +15,7 @@ mod text;
 mod timer;
 
 pub use blur::Blur;
+pub use copy::Target;
 pub use display::Display;
 pub use nested::Nested;
 pub use scene::{

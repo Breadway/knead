@@ -252,6 +252,33 @@ impl SceneBuilder {
         self.pipeline.as_ref().map_or(0, |p| p.borrow().made)
     }
 
+    /// One window by itself, from its top left corner, with its menus.
+    pub fn alone(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        surface: &WlSurface,
+        geometry: Rectangle<i32, Logical>,
+        pointer: Option<&Pointer>,
+        scale: f64,
+    ) -> Vec<Drawable> {
+        let mut out = Vec::new();
+        if let Some(pointer) = pointer {
+            self.pointer(renderer, pointer, scale, &mut out);
+        }
+        let mut draw = |surface: &WlSurface, at: Point<i32, Logical>| {
+            let at = at.to_f64().to_physical(scale).to_i32_round();
+            let kind = Kind::Unspecified;
+            let made: Vec<Surface> =
+                render_elements_from_surface_tree(renderer, surface, at, scale, 1.0, kind);
+            out.extend(made.into_iter().map(Drawable::Popup));
+        };
+        for (popup, at) in PopupManager::popups_for_surface(surface) {
+            draw(popup.wl_surface(), at - popup.geometry().loc);
+        }
+        draw(surface, Point::default() - geometry.loc);
+        out
+    }
+
     pub fn build(
         &mut self,
         renderer: &mut GlesRenderer,

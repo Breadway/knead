@@ -1173,6 +1173,7 @@ impl Shell {
     fn fill_live(&mut self) {
         match self.live.as_str() {
             "rec" => return self.fill_recording(),
+            "share" => return self.fill_sharing(),
             "build" => return self.fill_build(),
             _ => {}
         }
@@ -1239,6 +1240,7 @@ impl Shell {
         });
         let live = self.build_item().into_iter().chain(live);
         let live = live.chain(self.recording_item());
+        let live = live.chain(self.sharing_item());
         self.bar.set_live(list(live.collect()));
     }
 
@@ -1981,7 +1983,14 @@ impl Shell {
             let x = 80 + 32 * count + 40 * shelf.len();
             let _ = knead::ask(&json!({ "request": "shelf_spot", "x": x, "y": 20 }));
         }
+        let shared = self.state["sharing"] == true;
         self.state = state;
+        if shared != (self.state["sharing"] == true) {
+            self.show_live();
+            if shared && self.view == "live" && self.live == "share" {
+                self.close(host);
+            }
+        }
         let screens = self.state["screens"].as_array().into_iter().flatten();
         if let Some(screen) = screens.clone().find(|s| s["active"] == true) {
             let size = |side: &str| screen["rect"][side].as_f64().map(|n| n.round() as i32);

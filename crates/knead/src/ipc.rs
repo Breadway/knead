@@ -255,6 +255,7 @@ impl Knead {
         // Always in the same order, whichever is the current one.
         screens.sort_by_key(|s| s["name"].as_str().unwrap_or_default().to_owned());
         json!({ "screens": screens, "workspaces": self.world.state(), "windows": titles, "config_error": self.scripts.error,
+            "sharing": self.sharing.active(),
             "shelf": self.world.shelf(), "overview": self.world.overview(),
             "pips": self.world.pips().iter().map(|(id, _)| id).collect::<Vec<_>>() })
     }

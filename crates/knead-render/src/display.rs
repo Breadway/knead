@@ -1,17 +1,23 @@
 //! Where Knead draws: a window on another desktop, or a real screen.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use smithay::{
-    backend::allocator::{dmabuf::Dmabuf, format::FormatSet},
+    backend::{
+        allocator::{dmabuf::Dmabuf, format::FormatSet},
+        renderer::gles::GlesRenderer,
+    },
     input::pointer::CursorIcon,
     output::Mode,
-    reexports::wayland_server::protocol::wl_shm,
+    reexports::wayland_server::protocol::{wl_shm, wl_surface::WlSurface},
+    utils::{Logical, Rectangle},
 };
 
 use crate::{
+    copy::{Target, copy},
     nested::Nested,
-    scene::{Effects, Item, SceneBuilder},
+    scene::{Effects, Item, Pointer, SceneBuilder},
     screen::Screen,
+    shaders::Rows,
 };
 
 pub enum Display {
@@ -119,6 +125,50 @@ impl Display {
     /// The formats apps can share without copying, and the GPU to use.
     pub fn dmabuf_formats(&mut self) -> (FormatSet, Option<u64>) {
         both!(self, d => d.dmabuf_formats())
+    }
+
+    fn workshop(&mut self, main: &str) -> Option<(&mut GlesRenderer, &mut SceneBuilder)> {
+        match self {
+            Self::Window(window) => Some(window.workshop()),
+            Self::Screen(screen) => screen.workshop(main),
+        }
+    }
+
+    /// Copy part of a screen, starting at `corner`, in pixels.
+    #[allow(clippy::too_many_arguments)]
+    pub fn copy_screen(
+        &mut self,
+        main: &str,
+        items: &[Item],
+        scale: f64,
+        pointer: bool,
+        corner: (i32, i32),
+        size: (i32, i32),
+        target: Target,
+    ) -> Result<()> {
+        let screen = self.mode(main).size;
+        let (renderer, scene) = self.workshop(main).context("that screen is gone")?;
+        let wanted = |i: &&Item| pointer || !matches!(i, Item::Pointer(_));
+        let items: Vec<Item> = items.iter().filter(wanted).cloned().collect();
+        let elements = scene.build(renderer, &items, scale, screen, Rows { sign: 1, offset: 0 });
+        copy(renderer, elements, scale, corner, size, target)
+    }
+
+    /// Copy a window by itself, with its menus, wherever it is.
+    #[allow(clippy::too_many_arguments)]
+    pub fn copy_window(
+        &mut self,
+        main: &str,
+        surface: &WlSurface,
+        geometry: Rectangle<i32, Logical>,
+        pointer: Option<&Pointer>,
+        scale: f64,
+        size: (i32, i32),
+        target: Target,
+    ) -> Result<()> {
+        let (renderer, scene) = self.workshop(main).context("no screen is on")?;
+        let elements = scene.alone(renderer, surface, geometry, pointer, scale);
+        copy(renderer, elements, scale, (0, 0), size, target)
     }
 
     pub fn import_dmabuf(&mut self, buffer: &Dmabuf) -> bool {
