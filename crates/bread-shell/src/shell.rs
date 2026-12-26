@@ -275,6 +275,12 @@ fn dressed<'a>(all: &'a Value, part: &str) -> &'a Value {
     all["dressed"].get(part).unwrap_or(all)
 }
 
+/// The workspaces the bar has: the ones with windows, and the one in use.
+fn shown_spaces(screen: &Value) -> impl Iterator<Item = &Value> {
+    let all = screen["workspaces"].as_array().into_iter().flatten();
+    all.filter(|s| s["active"] == true || s["windows"].as_array().is_some_and(|w| !w.is_empty()))
+}
+
 /// The screen that is being used.
 fn active_screen(state: &Value) -> String {
     let screens = state["screens"].as_array();
@@ -2110,12 +2116,12 @@ impl Shell {
         else {
             return;
         };
-        let spaces = screen["workspaces"].as_array().into_iter().flatten();
-        let spaces: Vec<Space> = spaces
+        let spaces: Vec<Space> = shown_spaces(screen)
             .map(|s| Space {
                 windows: s["windows"].as_array().map_or(0, |w| w.len() as i32),
                 active: s["active"] == true,
                 name: s["name"].as_str().unwrap_or("").into(),
+                number: s["number"].as_i64().unwrap_or(0) as i32,
             })
             .collect();
         let active = spaces.iter().position(|s| s.active).unwrap_or(0);
@@ -2232,8 +2238,7 @@ impl Shell {
     }
 
     fn layout(&mut self, host: &mut HostOf, state: Value) {
-        let spaces = state["workspaces"].as_array().cloned().unwrap_or_default();
-        let count = spaces.len();
+        let count = shown_spaces(&state).count();
         let shelf: Vec<u64> = state["shelf"]
             .as_array()
             .into_iter()
@@ -2241,7 +2246,7 @@ impl Shell {
             .filter_map(Value::as_u64)
             .collect();
         // Where the next one will go, so that windows fly to the right place.
-        let old = self.state["workspaces"].as_array().map_or(0, Vec::len);
+        let old = shown_spaces(&self.state).count();
         let old_shelf = self.state["shelf"].as_array().map_or(0, Vec::len);
         let moved = active_screen(&self.state) != active_screen(&state);
         if moved || (old, old_shelf) != (count, shelf.len()) {

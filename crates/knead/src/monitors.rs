@@ -318,6 +318,7 @@ impl Knead {
             let global = output.create_global::<Self>(&self.display);
             let mut world =
                 World::new(Rect::new(0.0, 0.0, 1920.0, 1080.0), self.world.look.clone());
+            world.set_places(&self.places);
             let mut back = vec![self.world.pack_for(name)];
             back.extend(self.others.iter_mut().map(|m| m.world.pack_for(name)));
             for luggage in back {

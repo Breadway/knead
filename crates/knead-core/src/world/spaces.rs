@@ -45,12 +45,13 @@ impl World {
 
     /// Put things in order after workspaces have come or gone.
     fn repacked(&mut self) {
-        if self.workspaces.last().is_none_or(|w| !self.is_spare(w)) {
+        if self.workspaces.last().is_none_or(|w| !self.is_blank(w)) {
             self.workspaces.push(Workspace::new(self.next_workspace));
             self.next_workspace += 1;
         }
         self.active = self.active.min(self.workspaces.len() - 1);
         self.view.snap(self.active as f64);
+        self.order_places();
         self.relayout();
         self.tidy();
     }
@@ -66,7 +67,7 @@ impl World {
         }
         let mut spaces = Vec::new();
         for index in (0..self.workspaces.len()).rev() {
-            if !self.workspaces[index].is_spare() {
+            if !self.is_spare(&self.workspaces[index]) {
                 spaces.push(self.pack(index));
             }
         }
@@ -86,7 +87,7 @@ impl World {
         for mut space in luggage.spaces {
             let end = self.workspaces.len();
             let index = match self.workspaces.last() {
-                Some(last) if self.is_spare(last) => end - 1,
+                Some(last) if self.is_blank(last) => end - 1,
                 _ => end,
             };
             let id = self.next_workspace;

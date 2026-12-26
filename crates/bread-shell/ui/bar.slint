@@ -5,6 +5,7 @@ export struct Space {
     windows: int,
     active: bool,
     name: string,
+    number: int,
 }
 
 component Cell inherits Rectangle {
@@ -86,20 +87,20 @@ component Thing inherits HorizontalLayout {
     spacing: Theme.space-tight;
     if root.name == "workspaces": HorizontalLayout {
         spacing: Theme.space-adjacent;
-        for item[i] in Showing.spaces: Rectangle {
+        for item in Showing.spaces: Rectangle {
             width: item.active ? 46px : 30px;
             height: Theme.size-bar-item;
             border-radius: Theme.radius-control;
             background: item.active ? Theme.accent : touch.has-hover ? Theme.raise2 : transparent;
             accessible-role: button;
-            accessible-label: "Workspace " + (i + 1) + (item.name == "" ? "" : ", " + item.name);
-            accessible-action-default => { Act.run("space:" + (i + 1)); }
+            accessible-label: "Workspace " + item.number + (item.name == "" ? "" : ", " + item.name);
+            accessible-action-default => { Act.run("space:" + item.number); }
             Words {
                 y: 0;
                 width: 100%;
                 height: Theme.size-bar-item - 4px;
                 horizontal-alignment: center;
-                text: i + 1;
+                text: item.number;
                 color: item.active ? Theme.on : Theme.mute;
             }
             HorizontalLayout {
@@ -117,8 +118,8 @@ component Thing inherits HorizontalLayout {
             touch := Press {
                 y: (parent.height - self.height) / 2;
                 height: max(parent.height, Theme.touch-target);
-                clicked => { Act.run("space:" + (i + 1)); }
-                changed has-hover => { Act.run(self.has-hover ? "peek:" + (i + 1) : "peek:"); }
+                clicked => { Act.run("space:" + item.number); }
+                changed has-hover => { Act.run(self.has-hover ? "peek:" + item.number : "peek:"); }
             }
         }
     }

@@ -611,7 +611,13 @@ def rules(pointer):
     shot("ruled")
     save("rules.json", '[{ "app": "x", "workspace": "Before" }, { "app": "ruled", "workspace": "Rules" }]')
     names = [s.get("name") for s in spaces()]
-    check("the rules give the order", names[:2] == ["Before", "Rules"] and active() == 2, (names, active()))
+    check("the rules give the order", names[0] == "Rules" and active() == 2, (names, active()))
+    check("and one is made when it is asked for", do("focus", workspace=1)["ok"] and active() == 1, active())
+    time.sleep(0.8)
+    do("focus", workspace="Rules")
+    time.sleep(1)
+    names = [s.get("name") for s in spaces()]
+    check("but leaves again when it is empty", "Before" not in names and active() == 2, (names, active()))
     save("rules.json", '[{ "app": "ruled", "glue": true }]')
     check("a mistake is reported", "rule 1" in (error() or ""), error())
     save("rules.json", "[]")

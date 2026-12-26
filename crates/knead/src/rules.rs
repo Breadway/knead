@@ -65,6 +65,9 @@ impl Knead {
         let Some(workspace) = to else {
             return;
         };
+        let workspace = self
+            .place_numbered(&workspace)
+            .map_or(workspace, WorkspaceRef::Named);
         if let WorkspaceRef::Named(name) = &workspace {
             self.have_named(name);
         }

@@ -143,9 +143,9 @@ Changes apply when you save it.
   `app` and `title` are regular expressions for the whole name. A window has to
   fit all that a rule names.
 - **What to do:** `float`, `size` for the ones that float, `workspace` by number
-  or name, `opacity` from 0 to 1, and `blur` behind it. Named workspaces are there
-  from the start, before any others and in the order of the rules, so the first
-  one named here is always workspace 1.
+  or name, `opacity` from 0 to 1, and `blur` behind it. Named workspaces are
+  numbered in the order of the rules, before any others, so the first one named
+  here is always workspace 1. They are only there while they have windows.
 - `position` is where a floating window's corner goes, from the left and the top
   of the screen. Numbers below 0 count from the right and the bottom.
 - `pin` keeps a window on every workspace, above all others, and makes it float.
@@ -163,8 +163,9 @@ are in `knead msg '{"request":"state"}'`.
 ## Named workspaces
 
 Type `name workspace Mail` in the search to name the one you are on, or
-`name workspace` to take its name away. A workspace with a name stays while it
-is empty, and is still there after a restart. The search finds it on any screen,
+`name workspace` to take its name away. A workspace you name stays while it
+is empty, and is still there after a restart. The bar only shows the ones with
+windows. The search finds it on any screen,
 and `focus` and `move` take a name in place of a number:
 `{"action": "focus", "workspace": "Mail"}`. `name_workspace` with a `name` does
 the naming over the socket, from a key or from Lua. The names are kept in

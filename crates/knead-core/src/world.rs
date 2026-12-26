@@ -69,11 +69,6 @@ impl Workspace {
     fn is_empty(&self) -> bool {
         self.history.is_empty()
     }
-
-    /// Empty, and nobody would miss it.
-    fn is_spare(&self) -> bool {
-        self.is_empty() && self.name.is_none()
-    }
 }
 
 /// What is special about a window from the start.
@@ -234,6 +229,8 @@ pub struct World {
     pub look: Look,
     screen: Rect,
     workspaces: Vec<Workspace>,
+    /// The names of the workspaces that rules send windows to, in order.
+    places: Vec<String>,
     active: usize,
     next_workspace: WorkspaceId,
     /// Which workspace is on screen, as a position along the strip.
@@ -266,6 +263,7 @@ impl World {
             look,
             screen,
             workspaces: vec![Workspace::new(1)],
+            places: Vec::new(),
             active: 0,
             next_workspace: 2,
             view: Spring::at(0.0, FRACTION),
@@ -349,9 +347,41 @@ impl World {
         self.workspaces[self.active].fullscreen.is_some()
     }
 
-    /// Nobody would miss it. What is pinned goes wherever the user does.
+    /// Without windows of its own. What is pinned goes wherever the user does.
+    fn is_vacant(&self, workspace: &Workspace) -> bool {
+        workspace.history.iter().all(|id| self.is_pinned(*id))
+    }
+
+    /// Ready for anything, as the one at the end always is.
+    fn is_blank(&self, workspace: &Workspace) -> bool {
+        workspace.name.is_none() && self.is_vacant(workspace)
+    }
+
+    /// Nobody would miss it: one for the rules is made again when needed.
     fn is_spare(&self, workspace: &Workspace) -> bool {
-        workspace.name.is_none() && workspace.history.iter().all(|id| self.is_pinned(*id))
+        workspace.is_empty() && (workspace.name.is_none() || self.place_of(workspace).is_some())
+    }
+
+    /// Which of the rules' workspaces this is, counting from 0.
+    fn place_of(&self, workspace: &Workspace) -> Option<usize> {
+        let name = workspace.name.as_ref()?;
+        self.places.iter().position(|p| p == name)
+    }
+
+    /// The rules' workspaces keep their numbers while others are not there.
+    fn number_of(&self, index: usize) -> usize {
+        self.place_of(&self.workspaces[index]).map_or_else(
+            || {
+                let before = self.workspaces[..index].iter();
+                let others = before.filter(|w| self.place_of(w).is_none());
+                self.places.len() + others.count() + 1
+            },
+            |place| place + 1,
+        )
+    }
+
+    fn numbered(&self, number: usize) -> Option<usize> {
+        (0..self.workspaces.len()).find(|i| self.number_of(*i) == number)
     }
 
     /// Bring what is pinned to the workspace on show.
@@ -948,6 +978,7 @@ impl World {
         if let Some(w) = self.workspaces.iter_mut().find(|w| w.id == workspace) {
             w.name = name;
         }
+        self.order_places();
         self.tidy();
     }
 
@@ -981,23 +1012,33 @@ impl World {
         if let Some(w) = self.workspaces.iter_mut().find(|w| w.id == id) {
             (w.expected, w.name, w.home) = (false, Some(name), home);
         }
+        self.order_places();
         self.relayout();
     }
 
-    /// Put the workspaces with these names first, in this order. The rest keep
-    /// theirs.
-    pub fn order_names(&mut self, names: &[String]) {
-        let place = |w: &Workspace| {
-            let mut all = names.iter();
-            let at = w.name.as_ref().and_then(|n| all.position(|o| o == n));
-            at.unwrap_or(names.len())
-        };
-        if self.workspaces.is_sorted_by_key(place) {
+    /// The workspaces that rules send windows to. They come first, in this
+    /// order, and are only there while they are used.
+    pub fn set_places(&mut self, names: &[String]) {
+        names.clone_into(&mut self.places);
+        self.order_places();
+        self.tidy();
+    }
+
+    fn order_places(&mut self) {
+        let last = self.places.len();
+        let order: Vec<usize> = self
+            .workspaces
+            .iter()
+            .map(|w| self.place_of(w).unwrap_or(last))
+            .collect();
+        if order.is_sorted() {
             return;
         }
         self.drag_end();
         let shown = self.shown();
-        self.workspaces.sort_by_key(place);
+        let mut all: Vec<_> = order.into_iter().zip(self.workspaces.drain(..)).collect();
+        all.sort_by_key(|(place, _)| *place);
+        self.workspaces = all.into_iter().map(|(_, w)| w).collect();
         self.active = self.index_of(shown);
         self.view.snap(self.active as f64);
         self.relayout();
@@ -1005,7 +1046,7 @@ impl World {
 
     /// Start on the first workspace instead of the spare one.
     pub fn show_first(&mut self) {
-        if self.is_spare(&self.workspaces[self.active]) {
+        if self.is_blank(&self.workspaces[self.active]) {
             self.show_at_once(self.workspaces[0].id);
         }
     }
@@ -1206,15 +1247,17 @@ impl World {
 
     /// The workspace drawn at a point in the overview, counting from 1.
     pub fn workspace_at(&self, p: Point) -> Option<usize> {
-        (0..self.workspaces.len())
-            .find(|i| self.pose(*i).apply(self.screen).contains(p))
-            .map(|i| i + 1)
+        self.index_at(p).map(|index| self.number_of(index))
+    }
+
+    fn index_at(&self, p: Point) -> Option<usize> {
+        (0..self.workspaces.len()).find(|i| self.pose(*i).apply(self.screen).contains(p))
     }
 
     /// The windows on a workspace, front to back, drawn small inside `into`.
     /// Those already on screen are left out.
     pub fn miniature(&self, number: usize, into: Rect) -> Vec<Placed> {
-        let Some(w) = number.checked_sub(1).and_then(|i| self.workspaces.get(i)) else {
+        let Some(w) = self.numbered(number).map(|i| &self.workspaces[i]) else {
             return Vec::new();
         };
         let scale = (into.w / self.screen.w).min(into.h / self.screen.h);
@@ -1257,19 +1300,19 @@ impl World {
         }
         let hot = self
             .drag
-            .and_then(|d| self.workspace_at(d.pointer))
-            .unwrap_or(self.active + 1);
+            .and_then(|d| self.index_at(d.pointer))
+            .unwrap_or(self.active);
         self.workspaces
             .iter()
             .enumerate()
             .map(|(i, w)| {
                 let pose = self.pose(i);
                 Plate {
-                    number: i + 1,
+                    number: self.number_of(i),
                     rect: pose.apply(self.screen),
                     scale: pose.scale,
                     alpha: self.over.value.clamp(0.0, 1.0) as f32,
-                    lit: i + 1 == hot,
+                    lit: i == hot,
                     name: w.name.clone(),
                     windows: w.history.clone(),
                 }
@@ -1290,7 +1333,7 @@ impl World {
     /// Workspaces appear as needed: there is always one empty one at the end,
     /// and empty ones elsewhere go away once they are out of sight.
     fn tidy(&mut self) {
-        if self.workspaces.last().is_none_or(|w| !self.is_spare(w)) {
+        if self.workspaces.last().is_none_or(|w| !self.is_blank(w)) {
             self.workspaces.push(Workspace::new(self.next_workspace));
             self.next_workspace += 1;
         }
@@ -1302,7 +1345,7 @@ impl World {
         let mut index = 0;
         while index + 1 < self.workspaces.len() {
             let w = &self.workspaces[index];
-            if index != self.active && w.is_spare() && !w.expected {
+            if index != self.active && self.is_spare(w) && !w.expected {
                 self.workspaces.remove(index);
                 if index < self.active {
                     self.active -= 1;
@@ -1576,7 +1619,11 @@ impl World {
     fn resolve(&self, workspace: &WorkspaceRef) -> Result<usize, String> {
         let last = self.workspaces.len() - 1;
         Ok(match workspace {
-            WorkspaceRef::Number(n) => (*n as usize).saturating_sub(1).min(last),
+            WorkspaceRef::Number(n) => match self.numbered(*n as usize) {
+                Some(index) => index,
+                None if *n as usize > self.places.len() => last,
+                None => return Err(format!("workspace {n} is not in use")),
+            },
             WorkspaceRef::Relative(n) => self.active.saturating_add_signed(*n as isize).min(last),
             WorkspaceRef::Named(name) => self
                 .named(name)
@@ -1937,7 +1984,7 @@ impl World {
     /// on screen it would take.
     fn drop_at(&self, p: Point) -> Option<(usize, Drop, Rect)> {
         let index = if self.over_open {
-            self.workspace_at(p)? - 1
+            self.index_at(p)?
         } else {
             self.active
         };
@@ -1985,8 +2032,8 @@ impl World {
         }
         let place = self.drop_at(d.pointer).filter(|_| !d.was_float);
         let index = if self.over_open {
-            self.workspace_at(d.pointer)
-                .map_or(self.index_of(self.windows[&d.id].workspace), |n| n - 1)
+            self.index_at(d.pointer)
+                .unwrap_or_else(|| self.index_of(self.windows[&d.id].workspace))
         } else {
             self.active
         };
@@ -2031,7 +2078,7 @@ impl World {
             .iter()
             .enumerate()
             .map(|(index, w)| WorkspaceState {
-                number: index + 1,
+                number: self.number_of(index),
                 name: w.name.clone(),
                 active: index == self.active,
                 windows: w
@@ -2218,27 +2265,35 @@ mod tests {
     }
 
     #[test]
-    fn named_workspaces_have_a_fixed_order() {
+    fn places_keep_their_numbers_and_leave_when_empty() {
         let mut w = world(&[A]);
-        for name in ["Terminals", "Other", "Browsers"] {
+        w.set_places(&["Browsers", "Terminals", "Games"].map(String::from));
+        let seen = |w: &World| -> Vec<(usize, Option<String>)> {
+            w.state().into_iter().map(|s| (s.number, s.name)).collect()
+        };
+        assert_eq!(seen(&w), [(4, None), (5, None)]);
+        for name in ["Games", "Browsers"] {
             w.add_named(name.into(), None);
         }
-        let order = ["Browsers", "Terminals"].map(String::from);
-        w.order_names(&order);
+        assert_eq!(w.focused(), Some(A), "the user stays where they were");
+        w.apply(&go(3)).unwrap();
+        w.open(B, None, None);
         settle(&mut w);
-        let state = w.state();
-        let names: Vec<_> = state.iter().map(|s| s.name.as_deref()).collect();
-        let wanted = [
-            Some("Browsers"),
-            Some("Terminals"),
-            None,
-            Some("Other"),
-            None,
-        ];
-        assert_eq!(names, wanted);
-        assert!(state[2].active, "the user stays where they were");
+        let games = (3, Some("Games".to_owned()));
+        assert_eq!(seen(&w), [games.clone(), (4, None), (5, None)]);
+        assert!(w.apply(&go(1)).is_err(), "it has to be made first");
+        assert_eq!(w.miniature(3, Rect::new(0.0, 0.0, 192.0, 120.0)).len(), 0);
+        w.apply(&go(4)).unwrap();
+        settle(&mut w);
         assert_eq!(w.focused(), Some(A));
-        assert_eq!(w.visible().len(), 1);
+        assert_eq!(w.miniature(3, Rect::new(0.0, 0.0, 192.0, 120.0))[0].id, B);
+        w.close(B);
+        settle(&mut w);
+        assert_eq!(
+            seen(&w),
+            [(4, None), (5, None)],
+            "gone with its last window"
+        );
     }
 
     #[test]

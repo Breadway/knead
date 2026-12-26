@@ -636,9 +636,9 @@ def dressed(keys):
         time.sleep(0.6)
 
     # The shell's own icons
-    before = pixels(195, 5, 40, 30)
+    before = pixels(140, 5, 95, 30)
     put(glyphs={"search": "M4 4h16v16H4z"})
-    check("the shell's icons can be redrawn", pixels(195, 5, 40, 30) != before)
+    check("the shell's icons can be redrawn", pixels(140, 5, 95, 30) != before)
     check("but only with drawings", not put(glyphs={"search": "<svg>"})["ok"])
 
     # The pointer. Not drawn by Knead itself while it runs in a window.
@@ -752,8 +752,7 @@ def main():
     shot("clip")
     keys.tap("down")
     keys.tap("\n")
-    time.sleep(0.5)
-    check("clipboard history copies the chosen one", pasted() == "second thing", pasted())
+    until("clipboard history copies the chosen one", lambda: pasted() == "second thing", 5)
 
     keys.tap("u", ALT)
     time.sleep(0.6)
@@ -806,7 +805,7 @@ def main():
     time.sleep(0.9)
     shot("shelf")
     check("a window can go in the bar", smoke.placed("shelf") == [1])
-    keys.click(150, 20)
+    keys.click(118, 20)
     time.sleep(0.9)
     check("clicking it there brings it back", smoke.focused() == 1, smoke.placed("shelf"))
 
