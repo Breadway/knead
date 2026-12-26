@@ -14,6 +14,10 @@ use crate::{
     tree::{Node, Side},
 };
 
+mod spaces;
+
+pub use spaces::Luggage;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct WindowId(pub u64);
 
@@ -38,6 +42,9 @@ struct Workspace {
     /// Most recently focused last.
     history: Vec<WindowId>,
     fullscreen: Option<WindowId>,
+    /// The monitor it goes back to when that is plugged in again.
+    home: Option<String>,
+    was_shown: bool,
 }
 
 impl Workspace {
@@ -48,6 +55,8 @@ impl Workspace {
             floating: Vec::new(),
             history: Vec::new(),
             fullscreen: None,
+            home: None,
+            was_shown: false,
         }
     }
 
