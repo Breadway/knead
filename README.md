@@ -125,6 +125,16 @@ offers to annotate, copy the text (this needs `tesseract`), or pin the picture
 above every window. Drag a pin to move it, scroll to resize it, and double
 click to annotate it. Files go to `~/Pictures/Screenshots`.
 
+## Named workspaces
+
+Type `name workspace Mail` in the search to name the one you are on, or
+`name workspace` to take its name away. A workspace with a name stays while it
+is empty, and is still there after a restart. The search finds it on any screen,
+and `focus` and `move` take a name in place of a number:
+`{"action": "focus", "workspace": "Mail"}`. `name_workspace` with a `name` does
+the naming over the socket, from a key or from Lua. The names are kept in
+`~/.local/state/knead/workspaces.json`.
+
 ## Wallpaper and colours
 
 Super+Shift+W shows the pictures in `~/Pictures/Wallpapers` and

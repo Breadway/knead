@@ -528,6 +528,27 @@ def talking():
     time.sleep(0.8)
 
 
+def naming():
+    """A workspace with a name stays, is found by it, and is written down."""
+    kept = os.environ["HOME"] + "/.local/state/knead/workspaces.json"
+    names = lambda: [s.get("name") for s in spaces()]
+    do("focus", workspace=99)
+    time.sleep(0.8)
+    check("a workspace gets a name", do("name_workspace", name="Mail")["ok"] and "Mail" in names(), names())
+    do("focus", workspace=1)
+    time.sleep(1.2)
+    check("and stays while it is empty", "Mail" in names(), names())
+    until("the name is written down", lambda: os.path.exists(kept) and "Mail" in open(kept).read(), 3)
+    check("two cannot have the same", not do("name_workspace", name="Mail")["ok"])
+    check("a number is no name", not do("name_workspace", name="3")["ok"])
+    check("it is found by name", do("focus", workspace="Mail")["ok"] and names()[active() - 1] == "Mail", active())
+    check("but only if it is there", not do("focus", workspace="Post")["ok"])
+    do("name_workspace", name="")
+    do("focus", workspace=1)
+    until("without its name it goes away", lambda: "Mail" not in names(), 4)
+    until("there too", lambda: "Mail" not in open(kept).read(), 3)
+
+
 def following(pointer):
     """When the keyboard follows the mouse, as BOS Settings can choose."""
     if len(windows()) < 2:
@@ -675,6 +696,7 @@ def main():
     scripting(pointer)
     arranging(pointer)
     talking()
+    naming()
     following(pointer)
     locking(pointer)
     effects(pointer)

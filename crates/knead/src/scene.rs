@@ -251,10 +251,11 @@ impl Knead {
                     apps.push(app);
                 }
             }
-            let names = if apps.is_empty() {
-                "Empty".into()
-            } else {
-                apps.join(", ")
+            let names = match (&plate.name, apps.is_empty()) {
+                (None, true) => "Empty".into(),
+                (None, false) => apps.join(", "),
+                (Some(name), true) => name.clone(),
+                (Some(name), false) => format!("{name}: {}", apps.join(", ")),
             };
             let (tall, wide) = (theme.overview_number_height, theme.overview_number_width);
             let inset = theme.overview_number_inset;

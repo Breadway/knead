@@ -44,6 +44,7 @@ struct Workspace {
     was_shown: bool,
     /// Windows are on their way to it.
     expected: bool,
+    name: Option<String>,
 }
 
 impl Workspace {
@@ -57,6 +58,7 @@ impl Workspace {
             home: None,
             was_shown: false,
             expected: false,
+            name: None,
         }
     }
 
@@ -66,6 +68,11 @@ impl Workspace {
 
     fn is_empty(&self) -> bool {
         self.history.is_empty()
+    }
+
+    /// Empty, and nobody would miss it.
+    fn is_spare(&self) -> bool {
+        self.is_empty() && self.name.is_none()
     }
 }
 
@@ -150,6 +157,7 @@ pub struct Plate {
     pub alpha: f32,
     /// The current one, or the one a window is being dragged over.
     pub lit: bool,
+    pub name: Option<String>,
     pub windows: Vec<WindowId>,
 }
 
@@ -199,6 +207,8 @@ pub struct WindowState {
 #[derive(Debug, Clone, Serialize)]
 pub struct WorkspaceState {
     pub number: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub active: bool,
     pub windows: Vec<WindowState>,
 }
@@ -803,13 +813,14 @@ impl World {
         self.save_one(&self.workspaces[self.active])
     }
 
-    /// The same for every workspace with windows, and whether it is shown.
-    pub fn save_all(&self) -> Vec<(bool, Vec<WindowId>, Layout)> {
+    /// The same for every workspace with windows, whether it is shown, and its
+    /// name.
+    pub fn save_all(&self) -> Vec<(bool, Vec<WindowId>, Layout, Option<String>)> {
         let shown = self.workspaces[self.active].id;
         let all = self.workspaces.iter();
         all.filter_map(|w| {
             let (ids, layout) = self.save_one(w)?;
-            Some((w.id == shown, ids, layout))
+            Some((w.id == shown, ids, layout, w.name.clone()))
         })
         .collect()
     }
@@ -830,6 +841,47 @@ impl World {
         }
         self.view.snap(self.active as f64);
         ids
+    }
+
+    /// Name a workspace by its lasting id.
+    pub fn give_name(&mut self, workspace: u64, name: Option<String>) {
+        if let Some(w) = self.workspaces.iter_mut().find(|w| w.id == workspace) {
+            w.name = name;
+        }
+        self.tidy();
+    }
+
+    pub fn has_name(&self, name: &str) -> bool {
+        self.named(name).is_some()
+    }
+
+    fn named(&self, name: &str) -> Option<usize> {
+        let same = |w: &Workspace| w.name.as_deref() == Some(name);
+        self.workspaces.iter().position(same)
+    }
+
+    /// Every name, with the monitor the workspace goes back to if it is only
+    /// staying here.
+    pub fn names(&self) -> Vec<(String, Option<String>)> {
+        let all = self.workspaces.iter();
+        all.filter_map(|w| Some((w.name.clone()?, w.home.clone())))
+            .collect()
+    }
+
+    /// Make an empty workspace with a name, before the spare one at the end.
+    pub fn add_named(&mut self, name: String, home: Option<String>) {
+        let id = self.expect(1)[0];
+        if let Some(w) = self.workspaces.iter_mut().find(|w| w.id == id) {
+            (w.expected, w.name, w.home) = (false, Some(name), home);
+        }
+        self.relayout();
+    }
+
+    /// Start on the first workspace instead of the spare one.
+    pub fn show_first(&mut self) {
+        if self.workspaces[self.active].is_spare() {
+            self.show_at_once(self.workspaces[0].id);
+        }
     }
 
     pub fn stop_expecting(&mut self) {
@@ -1091,6 +1143,7 @@ impl World {
                     scale: pose.scale,
                     alpha: self.over.value.clamp(0.0, 1.0) as f32,
                     lit: i + 1 == hot,
+                    name: w.name.clone(),
                     windows: w.history.clone(),
                 }
             })
@@ -1109,7 +1162,7 @@ impl World {
     /// Workspaces appear as needed: there is always one empty one at the end,
     /// and empty ones elsewhere go away once they are out of sight.
     fn tidy(&mut self) {
-        if self.workspaces.last().is_none_or(|w| !w.is_empty()) {
+        if self.workspaces.last().is_none_or(|w| !w.is_spare()) {
             self.workspaces.push(Workspace::new(self.next_workspace));
             self.next_workspace += 1;
         }
@@ -1121,7 +1174,7 @@ impl World {
         let mut index = 0;
         while index + 1 < self.workspaces.len() {
             let w = &self.workspaces[index];
-            if index != self.active && w.is_empty() && !w.expected {
+            if index != self.active && w.is_spare() && !w.expected {
                 self.workspaces.remove(index);
                 if index < self.active {
                     self.active -= 1;
@@ -1389,12 +1442,15 @@ impl World {
             .map(|(id, _)| id)
     }
 
-    fn resolve(&self, workspace: WorkspaceRef) -> usize {
+    fn resolve(&self, workspace: &WorkspaceRef) -> Result<usize, String> {
         let last = self.workspaces.len() - 1;
-        match workspace {
-            WorkspaceRef::Number(n) => (n as usize).saturating_sub(1).min(last),
-            WorkspaceRef::Relative(n) => self.active.saturating_add_signed(n as isize).min(last),
-        }
+        Ok(match workspace {
+            WorkspaceRef::Number(n) => (*n as usize).saturating_sub(1).min(last),
+            WorkspaceRef::Relative(n) => self.active.saturating_add_signed(*n as isize).min(last),
+            WorkspaceRef::Named(name) => self
+                .named(name)
+                .ok_or_else(|| format!("no workspace is called \"{name}\""))?,
+        })
     }
 
     /// Carry out a window action. An error says why nothing happened.
@@ -1407,7 +1463,7 @@ impl World {
                 workspace: Some(to),
                 direction: None,
             } => {
-                let to = self.resolve(*to);
+                let to = self.resolve(to)?;
                 self.set_overview(false);
                 self.show(to);
             }
@@ -1433,7 +1489,7 @@ impl World {
             }
             Action::Move { workspace } => {
                 let id = focused()?;
-                let to = self.resolve(*workspace);
+                let to = self.resolve(workspace)?;
                 if to == self.active {
                     return Ok(());
                 }
@@ -1536,6 +1592,7 @@ impl World {
             Action::Exec { .. }
             | Action::Close
             | Action::Exit
+            | Action::NameWorkspace { .. }
             | Action::Lock
             | Action::Panel { .. }
             | Action::Scene { .. }
@@ -1817,6 +1874,7 @@ impl World {
             .enumerate()
             .map(|(index, w)| WorkspaceState {
                 number: index + 1,
+                name: w.name.clone(),
                 active: index == self.active,
                 windows: w
                     .history
@@ -1961,6 +2019,61 @@ mod tests {
         assert_eq!(state.len(), 2, "the empty first workspace went away");
         assert!(state[0].active);
         assert_eq!(w.focused(), Some(B));
+    }
+
+    #[test]
+    fn a_named_workspace_stays_and_is_found() {
+        let named = |name: &str| Action::Focus {
+            direction: None,
+            workspace: Some(WorkspaceRef::Named(name.into())),
+        };
+        let mut w = world(&[A]);
+        w.give_name(w.shown(), Some("mail".into()));
+        w.apply(&go(2)).unwrap();
+        w.open(B, None, None);
+        w.close(A);
+        settle(&mut w);
+        let state = w.state();
+        assert_eq!(state.len(), 3, "named, used, spare");
+        assert_eq!(
+            (state[0].name.as_deref(), state[0].windows.len()),
+            (Some("mail"), 0)
+        );
+        w.apply(&Action::Move {
+            workspace: WorkspaceRef::Named("mail".into()),
+        })
+        .unwrap();
+        settle(&mut w);
+        assert_eq!(w.state().len(), 2);
+        w.apply(&go(2)).unwrap();
+        settle(&mut w);
+        w.apply(&named("mail")).unwrap();
+        assert_eq!(w.focused(), Some(B));
+        assert!(w.apply(&named("post")).is_err());
+        // Without its name it goes away like any other.
+        w.close(B);
+        w.give_name(w.shown(), None);
+        w.apply(&go(2)).unwrap();
+        settle(&mut w);
+        assert_eq!(w.state().len(), 1);
+    }
+
+    #[test]
+    fn a_named_workspace_goes_with_its_monitor() {
+        let mut here = world(&[A]);
+        let mut there = world(&[]);
+        there.add_named("chat".into(), None);
+        there.show_first();
+        assert!(there.state()[0].active);
+        here.unpack(there.pack_all(), Some("DP-1"));
+        settle(&mut here);
+        assert_eq!(here.names(), [("chat".into(), Some("DP-1".into()))]);
+        let mut back = world(&[]);
+        back.move_in(here.pack_for("DP-1"));
+        settle(&mut back);
+        assert_eq!(back.names(), [("chat".into(), None)]);
+        assert!(!here.has_name("chat"));
+        assert_eq!(back.state().len(), 2);
     }
 
     #[test]
@@ -2388,7 +2501,7 @@ mod tests {
         settle(&mut new);
         let mut slots: Vec<Vec<Option<WindowId>>> = saved
             .iter()
-            .map(|(_, ids, _)| vec![None; ids.len()])
+            .map(|(_, ids, ..)| vec![None; ids.len()])
             .collect();
         for n in (0..saved.len()).rev() {
             for slot in 0..slots[n].len() {

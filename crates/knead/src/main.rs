@@ -13,6 +13,7 @@ mod keeper;
 mod layers;
 mod lock;
 mod monitors;
+mod names;
 mod scene;
 mod scenes;
 mod scripts;
@@ -147,6 +148,7 @@ fn run(command: &[String], limit: Option<Duration>) -> Result<ExitCode> {
     if keeper::recovering() {
         state.recover();
     }
+    state.restore_names();
     state.start_shell();
     state.autostart();
     if let Some(wait) = limit {

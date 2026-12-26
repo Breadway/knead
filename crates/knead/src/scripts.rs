@@ -513,6 +513,7 @@ impl Knead {
         if !std::mem::take(&mut self.scripts.dirty) {
             return;
         }
+        self.keep_names();
         self.tell_subscribers();
         self.list_windows();
         let mut now = Seen::default();

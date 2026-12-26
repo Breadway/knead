@@ -381,6 +381,41 @@ pub fn search(
                 }],
             ));
         }
+        let spaces = named_spaces(state);
+        let mut places = Vec::new();
+        let current = spaces.iter().find(|(_, active)| *active);
+        if let Some(name) = naming(raw) {
+            places.push(match (name, current) {
+                ("", Some((old, _))) => Hit {
+                    act: "space-name:".into(),
+                    title: format!("Remove the name {old} from this workspace"),
+                    end: "Remove".into(),
+                    ..Hit::default()
+                },
+                ("", None) => Hit {
+                    title: "Name this workspace".into(),
+                    note: "Type the name after it".into(),
+                    ..Hit::default()
+                },
+                (name, _) => Hit {
+                    act: format!("space-name:{name}"),
+                    title: format!("Name this workspace {name}"),
+                    end: "Name".into(),
+                    ..Hit::default()
+                },
+            });
+        }
+        let found = spaces.iter().filter(|(n, on)| !on && rank(n, &q).is_some());
+        places.extend(found.take(4).map(|(name, _)| Hit {
+            act: format!("space-named:{name}"),
+            title: name.clone(),
+            end: "Switch".into(),
+            ..Hit::default()
+        }));
+        for hit in &mut places {
+            hit.icon = "screen".into();
+        }
+        groups.push(("Workspaces".into(), places));
         let mut found: Vec<(u32, &App)> = apps
             .iter()
             .filter_map(|a| {
@@ -450,6 +485,28 @@ pub fn search(
     }
     groups.retain(|(_, hits)| !hits.is_empty());
     groups
+}
+
+/// The names of workspaces on every screen, and whether each is in use now.
+fn named_spaces(state: &Value) -> Vec<(String, bool)> {
+    let mut all = Vec::new();
+    for screen in state["screens"].as_array().into_iter().flatten() {
+        for space in screen["workspaces"].as_array().into_iter().flatten() {
+            if let Some(name) = space["name"].as_str() {
+                let here = screen["active"] == true && space["active"] == true;
+                all.push((name.to_owned(), here));
+            }
+        }
+    }
+    all
+}
+
+/// What follows "name workspace".
+fn naming(query: &str) -> Option<&str> {
+    let start = query.get(.."name workspace".len())?;
+    let rest = &query[start.len()..];
+    let whole = rest.is_empty() || rest.starts_with(' ');
+    (start.eq_ignore_ascii_case("name workspace") && whole).then(|| rest.trim())
 }
 
 /// Asks breadsearch, which finds files by what they mean.
@@ -627,6 +684,24 @@ mod tests {
         }
         assert_eq!(sum(&"(".repeat(5000)), None);
         assert_eq!(sum(&format!("1+{}1", "-".repeat(5000))), None);
+    }
+
+    #[test]
+    fn workspaces_are_named_and_found() {
+        let state = json!({ "screens": [
+            { "active": true, "workspaces": [{ "name": "Mail", "active": true }, { "active": false }] },
+            { "active": false, "workspaces": [{ "name": "Music", "active": true }] },
+        ] });
+        let acts = |query: &str| -> Vec<String> {
+            let groups = search(query, &[], &[], &state).into_iter();
+            let all = groups.filter(|(name, _)| name == "Workspaces");
+            all.flat_map(|(_, hits)| hits).map(|h| h.act).collect()
+        };
+        assert_eq!(acts("mus"), ["space-named:Music"]);
+        assert!(acts("mail").is_empty(), "already there");
+        assert_eq!(acts("name workspace Big Work"), ["space-name:Big Work"]);
+        assert_eq!(acts("Name workspace"), ["space-name:"]);
+        assert!(acts("name workspaces").is_empty() && acts("é").is_empty());
     }
 
     #[test]

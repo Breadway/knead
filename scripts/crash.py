@@ -89,10 +89,17 @@ def main():
     check("two workspaces have windows", before and len(before) == 2, before)
     check("the session file is private", os.stat(SAVED).st_mode & 0o777 == 0o600)
 
+    do("name_workspace", name="Work")
+    do("focus", workspace=99)
+    do("name_workspace", name="Empty one")
+    do("focus", workspace=1)
+    time.sleep(2.5)
     old = terminals()
     crash()
     until("the windows come back", lambda: picture() == before, 20)
     check("where they were", picture() == before, picture())
+    names = [w.get("name") for w in answers()["data"]["workspaces"]]
+    check("under the names they had", names[0] == "Work" and names.count("Empty one") == 1, names)
     check("in apps that were opened again", len(terminals()) == 4 and not old & terminals(), (old, terminals()))
     time.sleep(1.5)
     check(

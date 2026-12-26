@@ -126,6 +126,11 @@ impl Knead {
     /// Open the apps of several workspaces again, and show one of them.
     pub fn reopen(&mut self, scenes: Vec<Scene>, shown: Option<usize>) {
         let workspaces = self.world.expect(scenes.len());
+        for (scene, workspace) in scenes.iter().zip(&workspaces) {
+            if !scene.name.is_empty() {
+                self.world.give_name(*workspace, Some(scene.name.clone()));
+            }
+        }
         if let Some(workspace) = shown.and_then(|n| workspaces.get(n)) {
             self.world.show_at_once(*workspace);
         }

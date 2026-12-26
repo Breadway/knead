@@ -1712,6 +1712,14 @@ impl Shell {
                 launch(&["xdg-open", rest]);
                 self.close(host);
             }
+            "space-named" => {
+                self.close(host);
+                knead::act(json!({ "action": "focus", "workspace": format!("name:{rest}") }));
+            }
+            "space-name" => {
+                self.close(host);
+                knead::act(json!({ "action": "name_workspace", "name": rest }));
+            }
             "timer" => {
                 self.close(host);
                 self.start_timer(host, rest.parse().unwrap_or(60));
@@ -2107,6 +2115,7 @@ impl Shell {
             .map(|s| Space {
                 windows: s["windows"].as_array().map_or(0, |w| w.len() as i32),
                 active: s["active"] == true,
+                name: s["name"].as_str().unwrap_or("").into(),
             })
             .collect();
         let active = spaces.iter().position(|s| s.active).unwrap_or(0);

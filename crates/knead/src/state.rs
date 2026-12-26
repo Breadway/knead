@@ -11,7 +11,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow};
 use knead_core::{
-    Action, Rect, WindowId, World,
+    Action, Rect, WindowId, WorkspaceRef, World,
     config::{Bind, Look},
 };
 use knead_ipc::Stats;
@@ -115,6 +115,8 @@ pub struct Knead {
     pub windows: HashMap<WindowId, Window>,
     /// Windows that exist but have not shown anything yet.
     pub waiting: Vec<Window>,
+    /// The names of workspaces as last written down, once they were read.
+    pub names: Option<crate::names::Names>,
     next_id: u64,
     pub binds: Vec<Bind>,
     pub scripts: Scripts,
@@ -298,6 +300,7 @@ impl Knead {
             world: World::new(Rect::new(0.0, 0.0, 1.0, 1.0), Look::default()),
             windows: HashMap::new(),
             waiting: Vec::new(),
+            names: None,
             next_id: 1,
             binds: Vec::new(),
             scripts: Scripts::default(),
@@ -646,7 +649,7 @@ impl Knead {
         }
     }
 
-    fn lay_out(&mut self, action: &Action) -> Result<(), String> {
+    pub fn lay_out(&mut self, action: &Action) -> Result<(), String> {
         self.world.apply(action)?;
         self.changed();
         self.refocus();
@@ -704,6 +707,14 @@ impl Knead {
                 }
                 self.lay_out(action)?;
             }
+            Action::NameWorkspace { name } => self.name_workspace(name)?,
+            Action::Focus {
+                direction: None,
+                workspace: Some(WorkspaceRef::Named(name)),
+            } => self.go_to_named(name, false)?,
+            Action::Move {
+                workspace: WorkspaceRef::Named(name),
+            } => self.go_to_named(name, true)?,
             Action::Focus {
                 direction: Some(to),
                 workspace: None,

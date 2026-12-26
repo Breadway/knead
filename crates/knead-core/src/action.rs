@@ -14,12 +14,13 @@ pub enum Direction {
     Down,
 }
 
-/// `3`, or `"e+1"` and `"e-1"` for the next and previous workspace.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// `3`, `"e+1"` and `"e-1"` for the next and previous workspace, or a name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "RawWorkspace", into = "RawWorkspace")]
 pub enum WorkspaceRef {
     Number(u32),
     Relative(i32),
+    Named(String),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -29,6 +30,22 @@ enum RawWorkspace {
     Text(String),
 }
 
+fn relative(text: &str) -> Option<i32> {
+    text.strip_prefix('e')?.parse().ok()
+}
+
+/// Refuses names that could also mean something else.
+pub fn check_name(name: &str) -> Result<(), String> {
+    let plain = name.trim() == name && !name.chars().any(char::is_control);
+    if name.is_empty() || !plain || name.chars().count() > 32 {
+        return Err("a workspace's name needs between 1 and 32 letters".into());
+    }
+    if name.parse::<i64>().is_ok() || relative(name).is_some() || name.starts_with("name:") {
+        return Err(format!("\"{name}\" cannot be a workspace's name"));
+    }
+    Ok(())
+}
+
 impl TryFrom<RawWorkspace> for WorkspaceRef {
     type Error = String;
 
@@ -36,11 +53,19 @@ impl TryFrom<RawWorkspace> for WorkspaceRef {
         match raw {
             RawWorkspace::Number(0) => Err("workspaces are numbered from 1".into()),
             RawWorkspace::Number(n) => Ok(Self::Number(n)),
-            RawWorkspace::Text(text) => text
-                .strip_prefix('e')
-                .and_then(|n| n.parse().ok())
-                .map(Self::Relative)
-                .ok_or_else(|| format!("unknown workspace \"{text}\"")),
+            RawWorkspace::Text(text) => {
+                let text = text.trim();
+                if let Ok(n) = text.parse() {
+                    return Self::try_from(RawWorkspace::Number(n));
+                }
+                if let Some(n) = relative(text) {
+                    return Ok(Self::Relative(n));
+                }
+                // As Hyprland writes it.
+                let name = text.strip_prefix("name:").unwrap_or(text);
+                check_name(name)?;
+                Ok(Self::Named(name.to_owned()))
+            }
         }
     }
 }
@@ -50,6 +75,7 @@ impl From<WorkspaceRef> for RawWorkspace {
         match value {
             WorkspaceRef::Number(n) => Self::Number(n),
             WorkspaceRef::Relative(n) => Self::Text(format!("e{n:+}")),
+            WorkspaceRef::Named(name) => Self::Text(name),
         }
     }
 }
@@ -86,6 +112,12 @@ pub enum Action {
         x: f64,
         #[serde(default)]
         y: f64,
+    },
+    /// Name the workspace on show. It then stays while it is empty. Without a
+    /// name it is like any other again.
+    NameWorkspace {
+        #[serde(default)]
+        name: String,
     },
     /// Lock the screen.
     Lock,
