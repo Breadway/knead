@@ -74,8 +74,9 @@ impl Nested {
         Ok(renderer.import_memory(pixels, Fourcc::Abgr8888, size.into(), false)?)
     }
 
-    pub(crate) fn scene(&mut self) -> (&mut SceneBuilder, &mut GlesRenderer) {
-        (&mut self.scene, self.backend.renderer())
+    /// There is only one picture here, whatever it is called.
+    pub(crate) fn scenes(&mut self) -> impl Iterator<Item = (&str, &mut SceneBuilder)> {
+        std::iter::once(("", &mut self.scene))
     }
 
     /// Average and worst GPU milliseconds per frame since the last call.

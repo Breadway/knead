@@ -116,6 +116,16 @@ impl Shell {
         self.papers.tone = Tone::named(all.get("tone").and_then(Value::as_str).unwrap_or(""));
         self.papers.day = all.get("day").and_then(Value::as_bool).unwrap_or(false);
         self.sunset();
+        self.asked_to_recolour();
+    }
+
+    /// BOS Settings can change the wallpaper too, and leaves the colours to us.
+    pub(super) fn asked_to_recolour(&mut self) {
+        let all = saved();
+        if all.get("recolour") == Some(&json!(true)) {
+            let path = all.get("wallpaper").and_then(Value::as_str);
+            self.recolour(path.map(PathBuf::from));
+        }
     }
 
     /// Change tone if it follows the sun and the sun has moved.
@@ -205,6 +215,7 @@ impl Shell {
             let work = || {
                 let mut all = saved();
                 all.extend(colours::from_picture(&path, day)?);
+                all.remove("recolour");
                 all.insert("wallpaper".into(), json!(path));
                 all.insert("tone".into(), json!(tone.name()));
                 all.insert("day".into(), json!(day));

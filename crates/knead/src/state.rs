@@ -34,7 +34,7 @@ use smithay::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{
             Display, DisplayHandle,
-            backend::{ClientData, ClientId, DisconnectReason},
+            backend::{ClientData, ClientId, DisconnectReason, GlobalId},
             protocol::wl_surface::WlSurface,
         },
     },
@@ -67,8 +67,20 @@ use smithay::{
 use tracing::{info, warn};
 
 use crate::{
-    capture::Capture, focus::Focus, input::Held, ipc::IpcServer, layers::Layers, lock::Lock,
-    monitors, scenes::Restoring, scripts::Scripts, tty::Tty, wallpaper::Wall, x11::X11,
+    away::Away,
+    capture::Capture,
+    desk::{Frames, Monitor},
+    focus::Focus,
+    input::Held,
+    ipc::IpcServer,
+    layers::Layers,
+    lock::Lock,
+    monitors,
+    scenes::Restoring,
+    scripts::Scripts,
+    tty::Tty,
+    wallpaper::Wall,
+    x11::X11,
 };
 
 /// How long to wait before telling apps to carry on when there was nothing
@@ -120,6 +132,7 @@ pub struct Knead {
     pub carrying: Option<Option<WlSurface>>,
     pub restoring: Option<Restoring>,
     pub capture: Capture,
+    pub away: Away,
     pub subscribers: Vec<std::os::unix::net::UnixStream>,
     pub last_told: serde_json::Value,
 
@@ -129,11 +142,17 @@ pub struct Knead {
     /// What the pointer looks like.
     pub cursor: CursorImageStatus,
     pub output: Output,
-    pub redraw_queued: bool,
+    pub global: GlobalId,
+    /// The screens that are not the current one.
+    pub others: Vec<Monitor>,
+    /// The screen the user is on, while something is done on another.
+    pub active: Option<String>,
+    pub refocus_later: bool,
+    pub repoint_later: bool,
+    /// Where the current screen is on the desk.
+    pub place: Rect,
+    pub frames: Frames,
     pub lid_closed: bool,
-    frame_timer: bool,
-    layout_dirty: bool,
-    last_frame: Option<Instant>,
 
     pub seat: Seat<Knead>,
     pub held: Held,
@@ -178,6 +197,12 @@ impl ClientData for Client {
     fn disconnected(&self, _: ClientId, _: DisconnectReason) {}
 }
 
+pub fn tell_scale(surface: &WlSurface, states: &SurfaceData, scale: f64) {
+    // For apps that only know whole numbers: too many, and never too few.
+    send_surface_state(surface, states, scale.ceil() as i32, Transform::Normal);
+    with_fractional_scale(states, |f| f.set_preferred_scale(scale));
+}
+
 impl Knead {
     fn open_window(handle: &LoopHandle<'static, Self>) -> Result<(Canvas, Output)> {
         let output = Output::new(
@@ -208,15 +233,17 @@ impl Knead {
 
         let (tty, mut gfx, output) = if on_console {
             let settings = monitors::settings().unwrap_or_default();
-            let (tty, gfx, output) =
-                Tty::open(&handle, |found| monitors::plan(&settings, found, false))?;
+            let (tty, gfx, output) = Tty::open(&handle, |found| {
+                let placed = monitors::plans(&settings, found, false);
+                placed.into_iter().map(|(plan, _)| plan).collect()
+            })?;
             (Some(tty), gfx, output)
         } else {
             let (gfx, output) = Self::open_window(&handle)?;
             (None, gfx, output)
         };
         let primary = PrimarySelectionState::new::<Self>(&dh);
-        output.create_global::<Self>(&dh);
+        let global = output.create_global::<Self>(&dh);
 
         let shm = ShmState::new::<Self>(&dh, gfx.shm_formats());
         let mut dmabuf = DmabufState::new();
@@ -291,11 +318,18 @@ impl Knead {
             tty,
             cursor: CursorImageStatus::default_named(),
             output,
-            redraw_queued: false,
+            global,
+            others: Vec::new(),
+            active: None,
+            refocus_later: false,
+            repoint_later: false,
+            place: Rect::new(0.0, 0.0, 1.0, 1.0),
+            frames: Frames {
+                layout_dirty: true,
+                ..Frames::default()
+            },
             lid_closed: false,
-            frame_timer: false,
-            layout_dirty: true,
-            last_frame: None,
+            away: Away::new(&dh, &handle),
             seat,
             held: Held::default(),
             pointer_at: (0.0, 0.0).into(),
@@ -340,6 +374,7 @@ impl Knead {
         state.apply_effects();
         state.resized();
         state.start_config();
+        state.use_monitors();
         info!(
             wayland = %state.socket.display(),
             control = %state.ipc.path().display(),
@@ -362,7 +397,7 @@ impl Knead {
                 passes: b.passes,
             }),
         });
-        self.queue_redraw();
+        self.on_each(Self::queue_redraw);
     }
 
     /// Blur goes off while the laptop is in its low power profile. The kernel
@@ -427,18 +462,20 @@ impl Knead {
     }
 
     pub fn resized(&mut self) {
-        let mode = self.gfx.mode();
+        let main = self.output.name();
+        let mode = self.gfx.mode(&main);
         self.output.change_current_state(
             Some(mode),
             None,
-            Some(Scale::Fractional(self.gfx.scale())),
-            None,
+            Some(Scale::Fractional(self.gfx.scale(&main))),
+            Some(self.corner().to_i32_round()),
         );
         self.output.set_preferred(mode);
         self.scale_x11();
         self.tell_scale();
         let size = self.screen_size();
         self.world.set_screen(Rect::new(0.0, 0.0, size.w, size.h));
+        (self.place.w, self.place.h) = (size.w, size.h);
         self.arrange_layers();
         self.resize_lock();
         self.refit_wallpaper();
@@ -446,16 +483,26 @@ impl Knead {
 
     /// Tell a surface how many pixels to draw, so that none are stretched.
     pub fn suggest_scale(&self, surface: &WlSurface, states: &SurfaceData) {
-        let scale = self.scale();
-        // For apps that only know whole numbers: too many, and never too few.
-        send_surface_state(surface, states, scale.ceil() as i32, Transform::Normal);
-        with_fractional_scale(states, |f| f.set_preferred_scale(scale));
+        tell_scale(surface, states, self.scale());
     }
 
-    fn tell_scale(&self) {
+    /// Tell apps which screen they are on, and its scale.
+    pub fn tell_scale(&self) {
         let tell = |surface: &WlSurface, states: &SurfaceData| self.suggest_scale(surface, states);
-        for window in self.windows.values().chain(&self.waiting) {
-            window.with_surfaces(tell);
+        for (id, window) in &self.windows {
+            if self.world.contains(*id) {
+                window.with_surfaces(|surface, states| {
+                    self.output.enter(surface);
+                    tell(surface, states);
+                });
+            } else {
+                window.with_surfaces(|surface, _| self.output.leave(surface));
+            }
+        }
+        if self.is_active() {
+            for window in &self.waiting {
+                window.with_surfaces(tell);
+            }
         }
         for layer in layer_map_for_output(&self.output).layers() {
             layer.with_surfaces(tell);
@@ -497,10 +544,13 @@ impl Knead {
     }
 
     pub fn hide_window(&mut self, id: WindowId) -> Option<Window> {
+        let screen = self.screen_of(id);
         let window = self.windows.remove(&id)?;
-        self.world.close(id);
-        self.changed();
-        self.refocus();
+        self.on(&screen?, |state| {
+            state.world.close(id);
+            state.changed();
+            state.refocus();
+        });
         Some(window)
     }
 
@@ -520,13 +570,13 @@ impl Knead {
 
     /// Something about the layout changed: tell apps at the next frame.
     pub fn changed(&mut self) {
-        self.layout_dirty = true;
+        self.frames.layout_dirty = true;
         self.scripts.dirty = true;
         self.queue_redraw();
     }
 
     fn configure_windows(&mut self) {
-        let focused = self.world.focused();
+        let focused = self.world.focused().filter(|_| self.is_active());
         for (id, window) in &self.windows {
             let Some(rect) = self.world.app_size(*id) else {
                 continue;
@@ -553,6 +603,10 @@ impl Knead {
 
     /// Give the keyboard to the window the layout says is focused.
     pub fn refocus(&mut self) {
+        if self.active.is_some() {
+            self.refocus_later = true;
+            return;
+        }
         let window = self.world.focused().and_then(|id| self.windows.get(&id));
         let x11 = window.and_then(|w| w.x11_surface().cloned());
         let surface = if self.locked() {
@@ -575,6 +629,13 @@ impl Knead {
                 self.raise_x11(&x11);
             }
         }
+    }
+
+    fn lay_out(&mut self, action: &Action) -> Result<(), String> {
+        self.world.apply(action)?;
+        self.changed();
+        self.refocus();
+        Ok(())
     }
 
     pub fn act(&mut self, action: &Action) -> Result<(), String> {
@@ -621,11 +682,34 @@ impl Knead {
                     x11.close().map_err(|e| e.to_string())?;
                 }
             }
-            other => {
-                self.world.apply(other)?;
-                self.changed();
-                self.refocus();
+            Action::Show { window } => {
+                let screen = self.screen_of(*window).ok_or("no such window")?;
+                if screen != self.output.name() {
+                    self.jump_to(&screen);
+                }
+                self.lay_out(action)?;
             }
+            Action::Focus {
+                direction: Some(to),
+                workspace: None,
+            } => {
+                // Past the last window is the next screen.
+                if let Err(why) = self.lay_out(action) {
+                    let screen = self.screen_beside(*to).ok_or(why)?;
+                    self.jump_to(&screen);
+                }
+            }
+            Action::MoveDir { direction } => {
+                if let Err(why) = self.lay_out(action) {
+                    let screen = self.screen_beside(*direction).ok_or(why.clone())?;
+                    let id = self.world.focused().ok_or(why.clone())?;
+                    let luggage = self.world.send_away(id).ok_or(why)?;
+                    self.jump_to(&screen);
+                    self.world.receive(luggage);
+                    self.windows_moved();
+                }
+            }
+            other => self.lay_out(other)?,
         }
         Ok(())
     }
@@ -780,16 +864,19 @@ impl Knead {
 
     /// Ask for a frame. Nothing is drawn, and nothing wakes, without this.
     pub fn queue_redraw(&mut self) {
-        if !self.redraw_queued {
-            self.redraw_queued = true;
+        if !self.frames.queued {
+            self.frames.queued = true;
             match &mut self.gfx {
                 Canvas::Window(window) => window.request_redraw(),
                 // If it is not ready, its next answer brings the redraw.
-                Canvas::Screen(screen) if screen.ready() => {
-                    self.handle.insert_idle(|state| {
-                        if state.redraw_queued {
-                            state.redraw();
-                        }
+                Canvas::Screen(screen) if screen.ready(&self.output.name()) => {
+                    let main = self.output.name();
+                    self.handle.insert_idle(move |state| {
+                        state.on(&main, |state| {
+                            if state.frames.queued {
+                                state.redraw();
+                            }
+                        });
                     });
                 }
                 Canvas::Screen(_) => {}
@@ -798,14 +885,15 @@ impl Knead {
     }
 
     pub fn redraw(&mut self) {
-        if self.gfx.screen().is_some_and(|s| !s.ready()) {
-            self.redraw_queued = true;
+        let main = self.output.name();
+        if self.gfx.screen().is_some_and(|s| !s.ready(&main)) {
+            self.frames.queued = true;
             return;
         }
         let begun = Instant::now();
-        self.redraw_queued = false;
+        self.frames.queued = false;
         // After a rest, start with one ordinary frame instead of a big jump.
-        let dt = self.last_frame.map_or(FRAME, |t| {
+        let dt = self.frames.last.map_or(FRAME, |t| {
             begun.duration_since(t).min(Duration::from_millis(50))
         });
         self.aim_bars();
@@ -814,13 +902,19 @@ impl Knead {
         let spring = self.world.look.spring;
         let moving = self.world.step(dt.as_secs_f64()) | self.layers.step(spring, dt.as_secs_f64());
         if self.wall.step(spring, dt.as_secs_f64()) {
-            self.gfx.drop_old_wallpaper();
+            self.gfx.drop_old_wallpaper(&main);
         }
         let covering = self.lock.animating();
-        self.lock.step(spring, dt.as_secs_f64());
+        // Every screen shows the same moment of it.
+        if covering && self.is_active() {
+            self.lock.step(spring, dt.as_secs_f64());
+            if !self.lock.animating() {
+                self.on_each(Self::queue_redraw);
+            }
+        }
         let moving = moving || fading || covering;
-        self.last_frame = moving.then_some(begun);
-        let relaid = std::mem::take(&mut self.layout_dirty);
+        self.frames.last = moving.then_some(begun);
+        let relaid = std::mem::take(&mut self.frames.layout_dirty);
         if relaid {
             self.configure_windows();
         }
@@ -834,18 +928,24 @@ impl Knead {
             self.scene()
         };
         let mut items = items;
-        items.splice(0..0, self.pointer_item());
+        if self.is_active() {
+            items.splice(0..0, self.pointer_item());
+        }
         let mut picture = None;
-        let wanted = !self.capture.frames.is_empty();
+        let wanted = self.capture.frames.iter().any(|(on, _)| *on == main);
         let scale = self.scale();
         let (drawn, draw_worked) =
-            match self.gfx.draw(&items, scale, wanted.then_some(&mut picture)) {
+            match self
+                .gfx
+                .draw(&main, &items, scale, wanted.then_some(&mut picture))
+            {
                 Ok(drawn) => (drawn, true),
                 Err(error) => {
                     warn!("{error:#}");
                     if self.gfx.draws_pointer() {
-                        self.timer(Duration::from_millis(200), |state| {
-                            state.queue_redraw();
+                        let main = main.clone();
+                        self.timer(Duration::from_millis(200), move |state| {
+                            state.on(&main, Self::queue_redraw);
                             TimeoutAction::Drop
                         });
                     }
@@ -856,8 +956,9 @@ impl Knead {
             self.deliver_captures(picture.as_deref());
         }
         // Not while a screen may still be showing the desktop.
-        let behind = self.gfx.screen().is_some_and(|s| s.behind());
-        if self.locked() && !covering && draw_worked && !behind {
+        let behind = self.gfx.screen().is_some_and(|s| s.behind(&main));
+        self.frames.covered = self.locked() && !covering && draw_worked && !behind;
+        if self.frames.covered && self.others.iter().all(|m| m.frames.covered) {
             self.lock_shown();
         }
         self.popups.cleanup();
@@ -919,24 +1020,27 @@ impl Knead {
     }
 
     fn start_frame_timer(&mut self) {
-        if self.frame_timer {
+        if self.frames.timer {
             return;
         }
+        let main = self.output.name();
         let timer = self
             .handle
-            .insert_source(Timer::from_duration(FRAME), |_, _, state| {
-                state.frame_timer = false;
-                state.release_apps();
-                if state.world.animating()
-                    || state.layers.animating()
-                    || state.wall.animating()
-                    || state.lock.animating()
-                {
-                    state.queue_redraw();
-                }
+            .insert_source(Timer::from_duration(FRAME), move |_, _, state| {
+                state.on(&main, |state| {
+                    state.frames.timer = false;
+                    state.release_apps();
+                    if state.world.animating()
+                        || state.layers.animating()
+                        || state.wall.animating()
+                        || state.lock.animating()
+                    {
+                        state.queue_redraw();
+                    }
+                });
                 TimeoutAction::Drop
             });
-        self.frame_timer = timer.is_ok();
+        self.frames.timer = timer.is_ok();
     }
 
     pub fn timer(

@@ -103,17 +103,23 @@ impl CompositorHandler for Knead {
             root = parent;
         }
         self.popups.commit(surface);
-        if let Some(PopupKind::Xdg(popup)) = self.popups.find_popup(&root) {
+        self.on_screen_of(&root.clone(), |state| state.committed(&root));
+    }
+}
+
+impl Knead {
+    fn committed(&mut self, root: &WlSurface) {
+        if let Some(PopupKind::Xdg(popup)) = self.popups.find_popup(root) {
             if !popup.is_initial_configure_sent() {
                 let _ = popup.send_configure();
             }
             self.queue_redraw();
             return;
         }
-        if let Some(id) = self.id_of(&root) {
+        if let Some(id) = self.id_of(root) {
             let window = self.windows[&id].clone();
             window.on_commit();
-            if has_content(&root) {
+            if has_content(root) {
                 let shown = |p: &knead_core::Placed| p.id == id;
                 if self.world.visible().iter().any(shown) || self.previewed().iter().any(shown) {
                     self.queue_redraw();
@@ -123,36 +129,34 @@ impl CompositorHandler for Knead {
             }
             return;
         }
-        if self.is_loose_x11(&root) {
+        if self.is_loose_x11(root) {
+            self.on_each(Self::queue_redraw);
+            return;
+        }
+        if matches!(&self.cursor, CursorImageStatus::Surface(s) if s == root) {
             self.queue_redraw();
             return;
         }
-        if matches!(&self.cursor, CursorImageStatus::Surface(s) if *s == root) {
+        if self.lock_surface().as_ref() == Some(root) {
             self.queue_redraw();
             return;
         }
-        if self.lock_surface().as_ref() == Some(&root) {
+        if self.carrying.as_ref().and_then(Option::as_ref) == Some(root) {
             self.queue_redraw();
             return;
         }
-        if self.carrying.as_ref().and_then(Option::as_ref) == Some(&root) {
-            self.queue_redraw();
-            return;
-        }
-        if self.commit_layer(&root) {
+        if self.commit_layer(root) {
             return;
         }
         let waiting = self
             .waiting
             .iter()
-            .position(|w| w.wl_surface().as_deref() == Some(&root));
+            .position(|w| w.wl_surface().as_deref() == Some(root));
         if let Some(at) = waiting {
-            self.prepare(at, &root);
+            self.prepare(at, root);
         }
     }
-}
 
-impl Knead {
     /// A window that is not on screen yet: suggest a size first, then show it
     /// once it has drawn something.
     fn prepare(&mut self, at: usize, root: &WlSurface) {
@@ -317,20 +321,27 @@ impl Knead {
     /// A window has a new title, which its tab or the overview may show.
     pub fn retitled(&mut self, id: knead_core::WindowId) {
         self.scripts.dirty = true;
-        let spaces = self.world.state();
-        let mut windows = spaces.iter().flat_map(|s| &s.windows);
-        if self.world.zoomed() || windows.any(|w| w.stack.contains(&id)) {
-            self.queue_redraw();
-        }
+        let Some(screen) = self.screen_of(id) else {
+            return;
+        };
+        self.on(&screen, |state| {
+            let spaces = state.world.state();
+            let mut windows = spaces.iter().flat_map(|s| &s.windows);
+            if state.world.zoomed() || windows.any(|w| w.stack.contains(&id)) {
+                state.queue_redraw();
+            }
+        });
     }
 
     fn set_fullscreen(&mut self, surface: &ToplevelSurface, on: bool) {
         let Some(id) = self.id_of(surface.wl_surface()) else {
             return;
         };
-        if self.world.is_fullscreen(id) != on && self.world.focused() == Some(id) {
-            let _ = self.act(&Action::Fullscreen);
-        }
+        self.on_screen_of(surface.wl_surface(), |state| {
+            if state.world.is_fullscreen(id) != on && state.world.focused() == Some(id) {
+                let _ = state.act(&Action::Fullscreen);
+            }
+        });
     }
 
     /// An app asked to be moved or resized. Only believe it if it is replying
@@ -374,14 +385,17 @@ impl Knead {
         }
     }
 
-    pub fn keep_on_screen(&self, popup: &PopupSurface) {
+    pub fn keep_on_screen(&mut self, popup: &PopupSurface) {
         let kind = PopupKind::Xdg(popup.clone());
-        let Ok(root) = find_popup_root_surface(&kind) else {
-            return;
-        };
-        let window = self.id_of(&root).and_then(|id| self.world.target(id));
+        if let Ok(root) = find_popup_root_surface(&kind) {
+            self.on_screen_of(&root, |state| state.fit_popup(popup, &kind, &root));
+        }
+    }
+
+    fn fit_popup(&self, popup: &PopupSurface, kind: &PopupKind, root: &WlSurface) {
+        let window = self.id_of(root).and_then(|id| self.world.target(id));
         let Some(origin) = self
-            .layer_origin(&root)
+            .layer_origin(root)
             .or_else(|| window.map(|r| (r.x.round() as i32, r.y.round() as i32).into()))
         else {
             return;
@@ -391,7 +405,7 @@ impl Knead {
         };
         let size = mode.size.to_f64().to_logical(self.scale()).to_i32_round();
         let mut screen = Rectangle::from_size(size);
-        screen.loc -= get_popup_toplevel_coords(&kind);
+        screen.loc -= get_popup_toplevel_coords(kind);
         screen.loc -= origin;
         popup.with_pending_state(|state| {
             state.geometry = state.positioner.get_unconstrained_geometry(screen);

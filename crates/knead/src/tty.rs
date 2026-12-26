@@ -16,7 +16,7 @@ use smithay::{
     reexports::{
         calloop::LoopHandle,
         drm::control::crtc,
-        input::{Device, DeviceCapability, Libinput},
+        input::{ClickMethod, Device, DeviceCapability, Libinput},
         rustix::fs::OFlags,
     },
 };
@@ -31,7 +31,7 @@ pub struct Tty {
     session: LibSeatSession,
     libinput: Libinput,
     devices: Vec<Device>,
-    inputs: Inputs,
+    pub inputs: Inputs,
 }
 
 /// The number of the console a key asks for.
@@ -43,7 +43,7 @@ pub fn console(key: u32) -> Option<i32> {
 impl Tty {
     pub fn open(
         handle: &LoopHandle<'static, Knead>,
-        plan: impl FnOnce(&[Found]) -> Option<Plan>,
+        plans: impl FnOnce(&[Found]) -> Vec<Plan>,
     ) -> Result<(Self, Display, Output)> {
         let (mut session, notifier) = LibSeatSession::new()
             .map_err(|e| anyhow!("{e}"))
@@ -57,7 +57,9 @@ impl Tty {
             .open(&card, flags)
             .map_err(|e| anyhow!("{e}"))
             .with_context(|| format!("could not open {}", card.display()))?;
-        let (screen, output, frames) = Screen::open(fd, plan)?;
+        let (screen, frames) = Screen::open(fd, plans)?;
+        let main = screen.pictures().into_iter().next();
+        let output = screen.output(&main.context("no screen is on")?);
 
         let cards = UdevBackend::new(&seat)?;
         handle
@@ -115,7 +117,15 @@ fn set_up(device: &mut Device, inputs: &Inputs) {
         let _ = device.config_accel_set_speed(inputs.sensitivity);
     }
     if device.config_dwt_is_available() {
-        let _ = device.config_dwt_set_enabled(true);
+        let _ = device.config_dwt_set_enabled(inputs.quiet_typing);
+    }
+    let click = if inputs.click_corners {
+        ClickMethod::ButtonAreas
+    } else {
+        ClickMethod::Clickfinger
+    };
+    if device.config_click_methods().contains(&click) {
+        let _ = device.config_click_set_method(click);
     }
 }
 
@@ -203,20 +213,23 @@ impl Knead {
         }
         // Screens may have come or gone in the meantime.
         self.use_monitors();
-        self.redraw_queued = false;
-        self.queue_redraw();
+        self.on_each(|state| {
+            state.frames.queued = false;
+            state.queue_redraw();
+        });
     }
 
     /// The last frame is on the screen, so the next one can be drawn.
     fn presented(&mut self, crtc: crtc::Handle) {
-        let mut behind = false;
-        if let Some(screen) = self.gfx.screen() {
-            screen.presented(crtc);
-            behind = screen.behind();
-        }
-        if self.redraw_queued || behind {
-            self.redraw();
-        }
+        let Some(main) = self.gfx.screen().and_then(|s| s.presented(crtc)) else {
+            return;
+        };
+        self.on(&main, |state| {
+            let behind = state.gfx.screen().is_some_and(|s| s.behind(&main));
+            if state.frames.queued || behind {
+                state.redraw();
+            }
+        });
     }
 }
 

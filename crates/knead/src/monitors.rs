@@ -1,12 +1,16 @@
 //! Decides what each screen shows, from `monitors.json` and what is plugged
-//! in. For now every screen shows the same picture.
+//! in, and moves windows when screens come and go.
 
-use knead_core::mirror::{common_area, shared_size};
+use knead_core::{
+    Rect, World, desk,
+    mirror::{common_area, shared_size},
+};
 use knead_render::{Found, PixelSize, Plan, Wanted};
-use serde_json::Value;
+use serde_json::{Value, json};
+use smithay::desktop::layer_map_for_output;
 use tracing::{info, warn};
 
-use crate::{scripts::json_dir, state::Knead};
+use crate::{desk::Monitor, scripts::json_dir, state::Knead};
 
 /// What `monitors.json` says about one screen.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -14,6 +18,9 @@ struct Entry {
     size: Option<PixelSize>,
     rate: Option<f64>,
     scale: Option<f64>,
+    position: Option<(f64, f64)>,
+    /// The screen it copies.
+    mirror: Option<String>,
     disabled: bool,
 }
 
@@ -41,12 +48,18 @@ fn entry(all: &Value, name: &str) -> Entry {
         size: mode.map(|m| m.0),
         rate: mode.and_then(|m| m.1),
         scale: scale.map(|s: f64| s.clamp(0.5, 4.0)),
+        position: entry["position"].as_str().and_then(desk::position),
+        mirror: entry["mirror"].as_str().map(str::to_owned),
         disabled: entry["disabled"] == true || entry["mode"] == "disable",
     }
 }
 
-/// What to show on the screens that are plugged in. Nothing if there are none.
-pub fn plan(all: &Value, found: &[Found], lid_closed: bool) -> Option<Plan> {
+/// A picture, and where on the desk it was asked to be.
+pub type Placed = (Plan, Option<(f64, f64)>);
+
+/// What to show on the screens that are plugged in: one picture for each, but
+/// only one for screens that mirror each other. The first is the main one.
+pub fn plans(all: &Value, found: &[Found], lid_closed: bool) -> Vec<Placed> {
     let known = |f: &Found| (f.clone(), entry(all, &f.name));
     let everything: Vec<(Found, Entry)> = found.iter().map(known).collect();
     let on = |(f, e): &&(Found, Entry)| !e.disabled && !(lid_closed && f.built_in);
@@ -56,6 +69,26 @@ pub fn plan(all: &Value, found: &[Found], lid_closed: bool) -> Option<Plan> {
         used = everything.into_iter().take(1).collect();
     }
     used.sort_by_key(|(f, _)| !f.built_in);
+    // A mirror of a screen that is not there is a screen of its own.
+    let source = |(f, e): &(Found, Entry)| {
+        let named = |name: &&String| {
+            used.iter()
+                .any(|(o, _)| o.name == **name && o.name != f.name)
+        };
+        e.mirror.as_ref().filter(named).cloned()
+    };
+    let mut plans = Vec::new();
+    for main in used.iter().filter(|u| source(u).is_none()) {
+        let same = |u: &&(Found, Entry)| source(u).as_ref() == Some(&main.0.name);
+        let mut group = vec![main.clone()];
+        group.extend(used.iter().filter(same).cloned());
+        plans.extend(plan(&group).map(|p| (p, main.1.position)));
+    }
+    plans
+}
+
+/// One picture for a group of screens. The first is the one it belongs to.
+fn plan(used: &[(Found, Entry)]) -> Option<Plan> {
     let (main, settings) = used.first()?;
     let own_size = |f: &Found, e: &Entry| {
         let wish = e.size.filter(|s| f.sizes.contains(s));
@@ -68,7 +101,7 @@ pub fn plan(all: &Value, found: &[Found], lid_closed: bool) -> Option<Plan> {
         f.sizes.iter().filter(fits).copied().collect()
     };
     let sizes: Vec<_> = used.iter().zip(&own).map(real).collect();
-    let shared = match &used[..] {
+    let shared = match used {
         [(f, e)] => Some(own_size(f, e)),
         _ => shared_size(&sizes),
     };
@@ -99,7 +132,45 @@ pub fn settings() -> Option<Value> {
     }
 }
 
+/// The size of a picture as apps count it.
+fn seen(plan: &Plan) -> (f64, f64) {
+    let (w, h) = plan.picture;
+    (f64::from(w) / plan.scale, f64::from(h) / plan.scale)
+}
+
 impl Knead {
+    /// Like `hyprctl monitors all -j`, so that one program can use both.
+    pub fn describe_monitors(&mut self) -> Value {
+        let all = settings().unwrap_or_default();
+        let mut places: Vec<_> = self
+            .others
+            .iter()
+            .map(|m| (m.output.name(), m.place))
+            .collect();
+        places.push((self.output.name(), self.place));
+        let Some(screen) = self.gfx.screen() else {
+            return json!([]);
+        };
+        let found = screen.found().unwrap_or_default();
+        let mode = |(size, rate): &(PixelSize, f64)| format!("{}x{}@{rate:.2}Hz", size.0, size.1);
+        let one = |f: &Found| {
+            let entry = entry(&all, &f.name);
+            let now = screen.now(&f.name);
+            let (size, rate, main) = now.unwrap_or((f.best, 60.0, &f.name));
+            let place = places.iter().find(|(name, _)| name == main);
+            let (x, y) = place.map_or((0.0, 0.0), |(_, r)| (r.x, r.y));
+            json!({
+                "name": f.name, "width": size.0, "height": size.1, "refreshRate": rate,
+                "x": x.round(), "y": y.round(),
+                "scale": entry.scale.unwrap_or(1.0),
+                "mirrorOf": if main == f.name { "none" } else { main },
+                "disabled": now.is_none(),
+                "availableModes": f.modes.iter().map(mode).collect::<Vec<_>>(),
+            })
+        };
+        found.iter().map(one).collect()
+    }
+
     /// Screens, the lid or `monitors.json` may have changed.
     pub fn use_monitors(&mut self) {
         let lid_closed = self.lid_closed;
@@ -113,27 +184,91 @@ impl Knead {
             Ok(found) => found,
             Err(error) => return warn!("could not look for screens: {error:#}"),
         };
-        let Some(plan) = plan(&all, &found, lid_closed) else {
+        let placed = plans(&all, &found, lid_closed);
+        if placed.is_empty() {
             info!("no screen is plugged in");
             return screen.unplug_all();
-        };
-        match screen.use_plan(plan) {
-            Ok(false) => return,
-            Ok(true) => {}
-            Err(error) => return warn!("could not change the screens: {error:#}"),
         }
-        self.resized();
-        self.changed();
-        // The answer that was being waited for may have gone with a screen.
-        self.redraw_queued = false;
-        self.queue_redraw();
+        let wishes: Vec<_> = placed.iter().map(|(p, at)| (seen(p), *at)).collect();
+        let names: Vec<_> = placed.iter().map(|(p, _)| p.main.clone()).collect();
+        let changed = match screen.use_plans(placed.into_iter().map(|(p, _)| p).collect()) {
+            Ok(changed) => changed,
+            Err(error) => return warn!("could not change the screens: {error:#}"),
+        };
+        let shown = screen.pictures();
+        let mut places = desk::arrange(&wishes);
+        // X11 has nothing left of or above zero.
+        let least = |f: fn(&Rect) -> f64| places.iter().map(f).fold(f64::MAX, f64::min);
+        let (left, top) = (least(|r| r.x), least(|r| r.y));
+        for r in &mut places {
+            (r.x, r.y) = (r.x - left, r.y - top);
+        }
+        let places: Vec<_> = names.into_iter().zip(places).collect();
+        let place = |name: &str| places.iter().find(|(n, _)| n == name).map(|(_, r)| *r);
+        let moved = |m: &str, now: Rect| place(m).is_some_and(|r| r != now);
+        let stays = !moved(&self.output.name(), self.place)
+            && !self.others.iter().any(|m| moved(&m.output.name(), m.place));
+        if !changed && stays || shown.is_empty() {
+            return;
+        }
+        self.match_screens(&shown);
+        for (name, place) in &places {
+            self.on(name, |state| {
+                state.place = *place;
+                state.resized();
+                state.changed();
+                // The answer that was being waited for may have gone.
+                state.frames.queued = false;
+                state.queue_redraw();
+            });
+        }
+        self.pointer_at = self.travel(self.corner() + self.pointer_at);
+        self.repoint();
+    }
+
+    /// Have one [`Monitor`] for each picture. Windows on a screen that has
+    /// gone move to another, and go back when it returns.
+    fn match_screens(&mut self, shown: &[String]) {
+        for name in shown {
+            if self.screens().contains(name) {
+                continue;
+            }
+            let Some(output) = self.gfx.screen().map(|s| s.output(name)) else {
+                return;
+            };
+            info!("{name} was plugged in");
+            let global = output.create_global::<Self>(&self.display);
+            let mut world =
+                World::new(Rect::new(0.0, 0.0, 1920.0, 1080.0), self.world.look.clone());
+            let mut back = vec![self.world.pack_for(name)];
+            back.extend(self.others.iter_mut().map(|m| m.world.pack_for(name)));
+            for luggage in back {
+                world.move_in(luggage);
+            }
+            self.others.push(Monitor::new(output, global, world));
+        }
+        if !shown.contains(&self.output.name()) {
+            self.go_to(&shown[0]);
+        }
+        let gone = |m: &mut Monitor| !shown.contains(&m.output.name());
+        for mut monitor in self.others.extract_if(.., gone).collect::<Vec<_>>() {
+            let name = monitor.output.name();
+            info!("{name} was unplugged");
+            let luggage = monitor.world.pack_all();
+            self.world.unpack(luggage, Some(&name));
+            for layer in layer_map_for_output(&monitor.output).layers() {
+                layer.layer_surface().send_close();
+            }
+            self.display.remove_global::<Self>(monitor.global);
+        }
+        self.scripts.dirty = true;
+        self.refocus();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn laptop() -> Found {
         Found {
@@ -141,6 +276,7 @@ mod tests {
             built_in: true,
             best: (1920, 1200),
             sizes: vec![(1280, 720), (1600, 1200), (1920, 1080), (1920, 1200)],
+            modes: Vec::new(),
         }
     }
 
@@ -150,7 +286,34 @@ mod tests {
             built_in: false,
             best,
             sizes: vec![(1280, 720), best],
+            modes: Vec::new(),
         }
+    }
+
+    /// The only picture, where everything mirrors the laptop.
+    fn plan(all: &Value, found: &[Found], lid: bool) -> Option<Plan> {
+        let mut all = all.clone();
+        if all.is_null() {
+            all = json!({ "monitors": [{ "output": "HDMI-A-1", "mirror": "eDP-1" }] });
+        }
+        let mut made = plans(&all, found, lid);
+        assert!(made.len() < 2);
+        made.pop().map(|(p, _)| p)
+    }
+
+    #[test]
+    fn screens_that_do_not_mirror_get_a_picture_each() {
+        let all = json!({ "monitors": [
+            { "output": "HDMI-A-1", "mode": "3840x2160@60", "scale": 2, "position": "-1920x0" },
+        ]});
+        let made = plans(&all, &[monitor((3840, 2160)), laptop()], false);
+        assert_eq!(made.len(), 2);
+        let (main, beside) = (&made[0], &made[1]);
+        assert_eq!((main.0.main.as_str(), main.1), ("eDP-1", None));
+        assert_eq!(main.0.picture, (1920, 1200), "nothing is shared");
+        assert_eq!(beside.0.picture, (3840, 2160));
+        assert_eq!((beside.0.scale, beside.1), (2.0, Some((-1920.0, 0.0))));
+        assert_eq!(seen(&beside.0), (1920.0, 1080.0));
     }
 
     fn sizes(plan: &Plan) -> Vec<(&str, PixelSize)> {

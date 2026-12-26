@@ -5,6 +5,7 @@
 
 pub mod action;
 pub mod config;
+pub mod desk;
 pub mod geom;
 pub mod layout;
 pub mod mirror;

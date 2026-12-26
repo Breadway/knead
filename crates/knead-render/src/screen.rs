@@ -55,9 +55,11 @@ pub struct Found {
     /// The mode it is made for.
     pub best: PixelSize,
     pub sizes: Vec<PixelSize>,
+    /// Every size and rate, best first.
+    pub modes: Vec<(PixelSize, f64)>,
 }
 
-/// What to show, and where. Every screen shows the same picture.
+/// One picture, and the screens that show it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Plan {
     /// The screen the picture belongs to.
@@ -78,6 +80,8 @@ pub struct Wanted {
 /// One screen, and the frames on their way to it.
 struct Head {
     name: String,
+    /// The main screen of the picture it shows.
+    main: String,
     mode: DrmMode,
     compositor: Compositor,
     pending: bool,
@@ -94,17 +98,25 @@ struct Placed {
     commit: CommitCounter,
 }
 
+/// A picture, and what is kept from one frame of it to the next.
+struct Shown {
+    plan: Plan,
+    scene: SceneBuilder,
+}
+
 pub struct Screen {
     device: DrmDevice,
     gbm: GbmDevice<DrmDeviceFd>,
     /// Before the renderer, which their buffers belong to.
     heads: Vec<Head>,
-    plan: Plan,
+    shown: Vec<Shown>,
+    effects: Effects,
     renderer: GlesRenderer,
-    scene: SceneBuilder,
     timer: Option<GpuTimer>,
     node: Option<DrmNode>,
     active: bool,
+    /// Nobody is there, so nothing is shown.
+    dark: bool,
 }
 
 /// The first row of these framebuffers is the top of the screen.
@@ -154,6 +166,14 @@ fn describe(info: &connector::Info) -> Found {
     let best = preferred.map_or(sizes[0], DrmMode::size);
     sizes.sort_unstable();
     sizes.dedup();
+    let mut modes: Vec<_> = usable(info).map(|m| (m.size(), rate_of(m))).collect();
+    let area = |(w, h): PixelSize| u32::from(w) * u32::from(h);
+    modes.sort_by(|a, b| {
+        let first = (b.0 == best).cmp(&(a.0 == best));
+        let larger = area(b.0).cmp(&area(a.0));
+        first.then(larger).then(b.1.total_cmp(&a.1))
+    });
+    modes.dedup();
     Found {
         name: name_of(info),
         built_in: matches!(
@@ -162,6 +182,7 @@ fn describe(info: &connector::Info) -> Found {
         ),
         best,
         sizes,
+        modes,
     }
 }
 
@@ -170,8 +191,8 @@ impl Screen {
     /// asked what to do with the screens that are plugged in.
     pub fn open(
         fd: OwnedFd,
-        plan: impl FnOnce(&[Found]) -> Option<Plan>,
-    ) -> Result<(Self, Output, DrmDeviceNotifier)> {
+        plans: impl FnOnce(&[Found]) -> Vec<Plan>,
+    ) -> Result<(Self, DrmDeviceNotifier)> {
         let fd = DrmDeviceFd::new(DeviceFd::from(fd));
         let (device, notifier) =
             DrmDevice::new(fd.clone(), true).context("could not use the graphics card")?;
@@ -186,17 +207,37 @@ impl Screen {
         let context = EGLContext::new(&display)?;
         // SAFETY: the context is new, and only used on this thread.
         let mut renderer = unsafe { GlesRenderer::new(context) }?;
+        let timer = GpuTimer::new(&mut renderer);
+        let mut screen = Self {
+            device,
+            gbm,
+            heads: Vec::new(),
+            shown: Vec::new(),
+            effects: Effects::default(),
+            renderer,
+            timer,
+            node,
+            active: true,
+            dark: false,
+        };
+        let plans = plans(&screen.found()?);
+        if plans.is_empty() {
+            bail!("no screen is plugged in");
+        }
+        screen.use_plans(plans)?;
+        if screen.heads.is_empty() {
+            bail!("no screen could be set up");
+        }
+        Ok((screen, notifier))
+    }
 
-        let infos = plugged_in(&device)?;
-        let found: Vec<Found> = infos.iter().map(describe).collect();
-        let plan = plan(&found).context("no screen is plugged in")?;
-        let (w, h) = infos
-            .iter()
-            .find(|i| name_of(i) == plan.main)
-            .and_then(connector::Info::size)
-            .unwrap_or((0, 0));
+    /// Describes a picture's main screen to apps.
+    pub fn output(&self, main: &str) -> Output {
+        let infos = plugged_in(&self.device).unwrap_or_default();
+        let info = infos.iter().find(|i| name_of(i) == main);
+        let (w, h) = info.and_then(connector::Info::size).unwrap_or((0, 0));
         let output = Output::new(
-            plan.main.clone(),
+            main.to_owned(),
             PhysicalProperties {
                 size: (w as i32, h as i32).into(),
                 subpixel: Subpixel::Unknown,
@@ -205,30 +246,13 @@ impl Screen {
                 serial_number: "Unknown".into(),
             },
         );
-        let scene = SceneBuilder::new(&mut renderer).context("a shader did not compile")?;
-        let timer = GpuTimer::new(&mut renderer);
-        let mut screen = Self {
-            device,
-            gbm,
-            heads: Vec::new(),
-            plan,
-            renderer,
-            scene,
-            timer,
-            node,
-            active: true,
-        };
-        screen.arrange(&infos);
-        if screen.heads.is_empty() {
-            bail!("no screen could be set up");
-        }
         output.change_current_state(
-            Some(screen.mode()),
+            Some(self.mode(main)),
             Some(Transform::Normal),
-            Some(smithay::output::Scale::Fractional(screen.scale())),
-            Some((0, 0).into()),
+            Some(smithay::output::Scale::Fractional(self.scale(main))),
+            None,
         );
-        Ok((screen, output, notifier))
+        output
     }
 
     /// The screens that are plugged in now.
@@ -236,13 +260,35 @@ impl Screen {
         Ok(plugged_in(&self.device)?.iter().map(describe).collect())
     }
 
+    /// The main screen of every picture that is on at least one screen.
+    pub fn pictures(&self) -> Vec<String> {
+        let mains = self.shown.iter().map(|s| s.plan.main.clone());
+        mains
+            .filter(|main| self.heads.iter().any(|h| h.main == *main))
+            .collect()
+    }
+
     /// Change what is shown where. Returns false if that is how it already is.
-    pub fn use_plan(&mut self, plan: Plan) -> Result<bool> {
-        let shown = |w: &Wanted| self.heads.iter().any(|h| h.name == w.name);
-        if !self.active || (self.plan == plan && plan.screens.iter().all(shown)) {
+    pub fn use_plans(&mut self, plans: Vec<Plan>) -> Result<bool> {
+        let on = |w: &Wanted| self.heads.iter().any(|h| h.name == w.name);
+        let same = plans.iter().eq(self.shown.iter().map(|s| &s.plan));
+        if !self.active || (same && plans.iter().flat_map(|p| &p.screens).all(on)) {
             return Ok(false);
         }
-        self.plan = plan;
+        let mut old = std::mem::take(&mut self.shown);
+        for plan in plans {
+            let known = old.iter().position(|s| s.plan.main == plan.main);
+            let scene = match known {
+                Some(at) => old.swap_remove(at).scene,
+                None => {
+                    let mut scene = SceneBuilder::new(&mut self.renderer)
+                        .context("a shader did not compile")?;
+                    scene.effects = self.effects;
+                    scene
+                }
+            };
+            self.shown.push(Shown { plan, scene });
+        }
         let infos = plugged_in(&self.device)?;
         self.arrange(&infos);
         Ok(true)
@@ -253,37 +299,47 @@ impl Screen {
         self.heads.clear();
     }
 
-    /// Make the heads match the plan. One screen failing leaves the others.
+    /// Make the heads match the plans. One screen failing leaves the others.
     fn arrange(&mut self, infos: &[connector::Info]) {
-        let plan = self.plan.clone();
-        self.heads
-            .retain(|h| plan.screens.iter().any(|w| w.name == h.name));
-        for wanted in &plan.screens {
-            let Some(info) = infos.iter().find(|i| name_of(i) == wanted.name) else {
-                self.heads.retain(|h| h.name != wanted.name);
-                continue;
-            };
-            if let Err(error) = self.set_up(info, wanted) {
-                warn!("{} cannot be used: {error:#}", wanted.name);
-                self.heads.retain(|h| h.name != wanted.name);
+        let plans: Vec<Plan> = self.shown.iter().map(|s| s.plan.clone()).collect();
+        let named = |name: &str| infos.iter().find(|i| name_of(i) == name);
+        let wanted = |h: &Head| {
+            let mut all = plans.iter().flat_map(|p| &p.screens);
+            all.any(|w| w.name == h.name) && named(&h.name).is_some()
+        };
+        self.heads.retain(wanted);
+        for plan in &plans {
+            for wanted in &plan.screens {
+                let Some(info) = named(&wanted.name) else {
+                    continue;
+                };
+                if let Err(error) = self.set_up(info, wanted, plan) {
+                    warn!("{} cannot be used: {error:#}", wanted.name);
+                    self.heads.retain(|h| h.name != wanted.name);
+                }
             }
         }
-        // The one the picture belongs to is drawn, and timed, first.
-        self.heads.sort_by_key(|h| h.name != plan.main);
+        // The one a picture belongs to is drawn, and timed, first.
+        self.heads.sort_by_key(|h| h.name != h.main);
     }
 
-    fn set_up(&mut self, info: &connector::Info, wanted: &Wanted) -> Result<()> {
+    fn plan(&self, main: &str) -> Option<&Plan> {
+        let plans = self.shown.iter().map(|s| &s.plan);
+        plans.into_iter().find(|p| p.main == main)
+    }
+
+    fn set_up(&mut self, info: &connector::Info, wanted: &Wanted, plan: &Plan) -> Result<()> {
         let mode = mode_for(info, wanted).context("it does not support the size")?;
         let (w, h) = mode.size();
         let source = OutputModeSource::Static {
             size: (i32::from(w), i32::from(h)).into(),
-            scale: Scale::from(self.plan.scale),
+            scale: Scale::from(plan.scale),
             transform: Transform::Normal,
         };
-        let placed = if mode.size() == self.plan.picture {
+        let placed = if mode.size() == plan.picture {
             None
         } else {
-            Some(self.place()?)
+            Some(self.place(plan)?)
         };
         if let Some(head) = self.heads.iter_mut().find(|h| h.name == wanted.name) {
             if head.mode != mode {
@@ -295,12 +351,14 @@ impl Screen {
             head.compositor.set_output_mode_source(source);
             head.compositor.reset_buffers();
             head.placed = placed;
+            head.main.clone_from(&plan.main);
             head.stale = true;
         } else {
             let crtc = self.free_crtc(info)?;
             let compositor = self.compositor(info, crtc, mode, source)?;
             self.heads.push(Head {
                 name: wanted.name.clone(),
+                main: plan.main.clone(),
                 mode,
                 compositor,
                 pending: false,
@@ -312,14 +370,14 @@ impl Screen {
         Ok(())
     }
 
-    fn place(&mut self) -> Result<Placed> {
-        let (w, h) = self.plan.picture;
+    fn place(&mut self, plan: &Plan) -> Result<Placed> {
+        let (w, h) = plan.picture;
         let (w, h) = (i32::from(w), i32::from(h));
         Ok(Placed {
             texture: self
                 .renderer
                 .create_buffer(Fourcc::Abgr8888, (w, h).into())?,
-            damage: OutputDamageTracker::new((w, h), self.plan.scale, Transform::Normal),
+            damage: OutputDamageTracker::new((w, h), plan.scale, Transform::Normal),
             id: Id::new(),
             commit: CommitCounter::default(),
         })
@@ -374,26 +432,28 @@ impl Screen {
         .map_err(|e| anyhow!("could not set up the screen: {e}"))
     }
 
-    /// The size of the picture, and how often the main screen shows a new one.
-    pub fn mode(&self) -> Mode {
-        let (w, h) = self.plan.picture;
+    /// The size of a picture, and how often its main screen shows a new one.
+    pub fn mode(&self, main: &str) -> Mode {
+        let (w, h) = self.plan(main).map_or((1, 1), |p| p.picture);
         Mode {
             size: (i32::from(w), i32::from(h)).into(),
             refresh: self
                 .heads
-                .first()
+                .iter()
+                .find(|h| h.main == main)
                 .map_or(60_000, |h| Mode::from(h.mode).refresh),
         }
     }
 
-    pub fn scale(&self) -> f64 {
-        self.plan.scale
+    pub fn scale(&self, main: &str) -> f64 {
+        self.plan(main).map_or(1.0, |p| p.scale)
     }
 
-    /// Whether a frame can be drawn now, on any screen. If not,
+    /// Whether a frame of a picture can be drawn now, on any screen. If not,
     /// [`Self::presented`] or [`Self::resume`] will come first.
-    pub fn ready(&self) -> bool {
-        self.active && self.heads.iter().any(|h| !h.pending)
+    pub fn ready(&self, main: &str) -> bool {
+        let free = |h: &Head| h.main == main && !h.pending;
+        self.active && !self.dark && self.heads.iter().any(free)
     }
 
     /// A frame is on its way, so another will be asked for.
@@ -401,16 +461,38 @@ impl Screen {
         self.active && self.heads.iter().any(|h| h.pending)
     }
 
-    /// A screen still shows an older picture than the others.
-    pub fn behind(&self) -> bool {
-        self.active && self.heads.iter().any(|h| h.stale)
+    /// A screen still shows an older picture than others that mirror it.
+    pub fn behind(&self, main: &str) -> bool {
+        let late = |h: &Head| h.main == main && h.stale;
+        self.active && !self.dark && self.heads.iter().any(late)
     }
 
-    /// The last frame is on the screen.
-    pub fn presented(&mut self, crtc: crtc::Handle) {
+    /// The last frame is on the screen. Says which picture it was.
+    pub fn presented(&mut self, crtc: crtc::Handle) -> Option<String> {
         let mut heads = self.heads.iter_mut();
-        if let Some(head) = heads.find(|h| h.compositor.crtc() == crtc) {
-            head.presented();
+        let head = heads.find(|h| h.compositor.crtc() == crtc)?;
+        head.presented();
+        Some(head.main.clone())
+    }
+
+    /// What a screen shows now: its size and rate, and the picture's screen.
+    pub fn now(&self, name: &str) -> Option<(PixelSize, f64, &str)> {
+        let head = self.heads.iter().find(|h| h.name == name)?;
+        Some((head.mode.size(), rate_of(&head.mode), &head.main))
+    }
+
+    /// Turn the screens themselves off. The next frame turns them on again.
+    pub fn set_dark(&mut self, dark: bool) {
+        self.dark = dark;
+        for head in &mut self.heads {
+            if dark && self.active {
+                if let Err(error) = head.compositor.clear() {
+                    warn!("{} did not turn off: {error}", head.name);
+                }
+                head.pending = false;
+            }
+            head.compositor.reset_buffers();
+            head.stale = true;
         }
     }
 
@@ -435,16 +517,20 @@ impl Screen {
     }
 
     pub fn set_effects(&mut self, effects: Effects) {
-        if self.scene.effects != effects {
-            self.scene.effects = effects;
+        if self.effects != effects {
+            self.effects = effects;
+            for shown in &mut self.shown {
+                shown.scene.effects = effects;
+            }
             for head in &mut self.heads {
                 head.compositor.reset_buffers();
             }
         }
     }
 
-    pub(crate) fn scene(&mut self) -> (&mut SceneBuilder, &mut GlesRenderer) {
-        (&mut self.scene, &mut self.renderer)
+    pub(crate) fn scenes(&mut self) -> impl Iterator<Item = (&str, &mut SceneBuilder)> {
+        let shown = self.shown.iter_mut();
+        shown.map(|s| (s.plan.main.as_str(), &mut s.scene))
     }
 
     pub fn take_gpu_times(&mut self) -> Option<(f64, f64)> {
@@ -476,22 +562,30 @@ impl Screen {
 
     pub fn draw(
         &mut self,
+        main: &str,
         items: &[Item],
         scale: f64,
         picture: Option<&mut Option<Vec<u8>>>,
     ) -> Result<bool> {
-        if !self.ready() {
+        if !self.ready(main) {
             return Ok(false);
         }
-        let size = self.mode().size;
+        let size = self.mode(main).size;
         if let Some(picture) = picture {
-            *picture = Some(self.photograph(items, scale, size)?);
+            *picture = Some(self.photograph(main, items, scale, size)?);
         }
-        let elements = self
+        let mut shown = self.shown.iter_mut();
+        let Some(shown) = shown.find(|s| s.plan.main == main) else {
+            return Ok(false);
+        };
+        let elements = shown
             .scene
             .build(&mut self.renderer, items, scale, size, ROWS);
         let (mut any, mut failed) = (false, None);
         for (index, head) in self.heads.iter_mut().enumerate() {
+            if head.main != main {
+                continue;
+            }
             if head.pending {
                 head.stale = true;
                 continue;
@@ -509,6 +603,7 @@ impl Screen {
     /// from the top, blue first.
     fn photograph(
         &mut self,
+        main: &str,
         items: &[Item],
         scale: f64,
         size: Size<i32, Physical>,
@@ -519,7 +614,11 @@ impl Screen {
             .cloned()
             .collect();
         let renderer = &mut self.renderer;
-        let elements = self.scene.build(renderer, &items, scale, size, ROWS);
+        let mut shown = self.shown.iter_mut();
+        let shown = shown
+            .find(|s| s.plan.main == main)
+            .context("that screen is gone")?;
+        let elements = shown.scene.build(renderer, &items, scale, size, ROWS);
         let area = (size.w, size.h).into();
         let mut texture: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, area)?;
         let mut target = renderer.bind(&mut texture)?;

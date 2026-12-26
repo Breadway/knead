@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use knead_core::spring::{Spring, SpringConfig};
 use knead_render::{Align, Item, Label, Panel, Window};
 use smithay::{
+    output::Output,
     reexports::{
         calloop::timer::TimeoutAction,
         wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::ExtSessionLockV1,
@@ -43,7 +44,7 @@ pub struct Lock {
     owner: Option<ExtSessionLockV1>,
     /// Told that the screen is locked once it really is.
     waiting: Option<SessionLocker>,
-    surface: Option<LockSurface>,
+    pub surface: Option<LockSurface>,
     /// When a locker was last started.
     started: Option<Instant>,
     restarting: bool,
@@ -110,7 +111,7 @@ impl SessionLockHandler for Knead {
         }
         self.lock.locked = true;
         self.lock.owner = Some(confirmation.ext_session_lock().clone());
-        self.lock.surface = None;
+        self.drop_lock_surfaces();
         self.lock.waiting = Some(confirmation);
         self.stop_repeat();
         self.end_hint();
@@ -120,12 +121,16 @@ impl SessionLockHandler for Knead {
         self.drop_grabs();
         self.refocus();
         self.repoint();
-        self.queue_redraw();
+        self.on_each(|state| {
+            state.frames.covered = false;
+            state.queue_redraw();
+        });
     }
 
     fn unlock(&mut self) {
         info!("unlocked");
         let shade = self.lock.shade;
+        self.drop_lock_surfaces();
         self.lock = Lock {
             shade,
             ..Lock::default()
@@ -133,21 +138,26 @@ impl SessionLockHandler for Knead {
         self.lock.cover(0.0);
         self.refocus();
         self.repoint();
-        self.changed();
+        self.on_each(Self::changed);
     }
 
-    fn new_surface(&mut self, surface: LockSurface, _: WlOutput) {
+    fn new_surface(&mut self, surface: LockSurface, output: WlOutput) {
         if self.lock.owner.as_ref() != Some(surface.ext_session_lock()) {
             return;
         }
-        let size = self.screen_size().to_i32_round::<i32>();
-        surface.with_pending_state(|state| {
-            state.size = Some((size.w.max(1) as u32, size.h.max(1) as u32).into());
+        let output = Output::from_resource(&output).map(|o| o.name());
+        let name = output.unwrap_or_else(|| self.output.name());
+        self.on(&name, |state| {
+            let size = state.screen_size().to_i32_round::<i32>();
+            surface.with_pending_state(|state| {
+                state.size = Some((size.w.max(1) as u32, size.h.max(1) as u32).into());
+            });
+            state.output.enter(surface.wl_surface());
+            state.lock.surface = Some(surface);
+            state.tell_scale();
+            state.refocus();
+            state.repoint();
         });
-        self.output.enter(surface.wl_surface());
-        self.lock.surface = Some(surface);
-        self.refocus();
-        self.repoint();
     }
 
     /// The locker gave up before the screen was locked.
@@ -159,6 +169,13 @@ impl SessionLockHandler for Knead {
 }
 
 impl Knead {
+    fn drop_lock_surfaces(&mut self) {
+        self.lock.surface = None;
+        for monitor in &mut self.others {
+            monitor.lock_surface = None;
+        }
+    }
+
     pub fn locked(&self) -> bool {
         self.lock.locked
     }
@@ -184,7 +201,7 @@ impl Knead {
             self.lock.shade = None;
             // A frame on its way out is followed by one that shows the lock.
             let busy = self.gfx.screen().is_some_and(|s| s.busy());
-            self.redraw();
+            self.on_each(Self::redraw);
             if !busy {
                 self.lock_shown();
             }
@@ -283,9 +300,9 @@ impl Knead {
             return;
         }
         warn!("the lock screen went away, so it is being started again");
-        self.lock.surface = None;
+        self.drop_lock_surfaces();
         self.lock.restarting = true;
-        self.queue_redraw();
+        self.on_each(Self::queue_redraw);
         self.refocus();
         let recent = self
             .lock

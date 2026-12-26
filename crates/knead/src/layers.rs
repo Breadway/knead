@@ -9,6 +9,7 @@ use knead_render::{Border, Item, Join, Panel, Window};
 use smithay::{
     backend::renderer::utils::with_renderer_surface_state,
     desktop::{LayerSurface, PopupKind, WindowSurfaceType, layer_map_for_output},
+    output::Output,
     reexports::wayland_server::protocol::{wl_output::WlOutput, wl_surface::WlSurface},
     utils::{Logical, Point, Rectangle},
     wayland::{
@@ -24,7 +25,7 @@ use smithay::{
     },
 };
 
-use crate::state::{Hit, Knead};
+use crate::state::{Hit, Knead, tell_scale};
 
 const PANEL: &str = "bread-shell";
 /// A notification. It stays when the bar leaves, and moves up in its place.
@@ -109,12 +110,16 @@ impl WlrLayerShellHandler for Knead {
     fn new_layer_surface(
         &mut self,
         surface: WlrLayer,
-        _: Option<WlOutput>,
+        output: Option<WlOutput>,
         _: Layer,
         namespace: String,
     ) {
         let layer = LayerSurface::new(surface, namespace);
-        let _ = layer_map_for_output(&self.output).map_layer(&layer);
+        let output = output.and_then(|o| Output::from_resource(&o));
+        let output = output.as_ref().unwrap_or(&self.output);
+        let _ = layer_map_for_output(output).map_layer(&layer);
+        let scale = output.current_scale().fractional_scale();
+        layer.with_surfaces(|surface, states| tell_scale(surface, states, scale));
     }
 
     fn new_popup(&mut self, _: WlrLayer, popup: PopupSurface) {
@@ -123,12 +128,16 @@ impl WlrLayerShellHandler for Knead {
     }
 
     fn layer_destroyed(&mut self, surface: WlrLayer) {
+        let root = surface.wl_surface().clone();
+        self.on_screen_of(&root, |state| state.forget_layer(&surface));
+    }
+}
+
+impl Knead {
+    fn forget_layer(&mut self, surface: &WlrLayer) {
         let found = {
             let mut map = layer_map_for_output(&self.output);
-            let found = map
-                .layers()
-                .find(|l| *l.layer_surface() == surface)
-                .cloned();
+            let found = map.layers().find(|l| l.layer_surface() == surface).cloned();
             if let Some(layer) = &found {
                 map.unmap_layer(layer);
             }

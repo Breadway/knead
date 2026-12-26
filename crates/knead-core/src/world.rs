@@ -1607,6 +1607,10 @@ impl World {
         self.relayout();
     }
 
+    pub fn dragging(&self) -> Option<WindowId> {
+        self.drag.map(|d| d.id)
+    }
+
     pub fn drag_move(&mut self, pointer: Point) {
         let Some(mut d) = self.drag else {
             return;

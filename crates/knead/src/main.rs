@@ -1,6 +1,8 @@
 //! Knead, the Bread OS compositor.
 
+mod away;
 mod capture;
+mod desk;
 mod focus;
 mod handlers;
 mod input;
@@ -36,7 +38,8 @@ const USAGE: &str = "Usage:
                        Run, and start COMMAND inside. This opens a window on a
                        desktop, and uses the whole screen on a console, where
                        Ctrl+Alt+Backspace quits
-  knead msg JSON       Send one request to a running Knead";
+  knead msg JSON       Send one request to a running Knead
+  knead screen on|off  Turn every screen on or off";
 
 /// By default the allocator holds on to big blocks once it has seen a few, so
 /// reading one wallpaper would cost tens of megabytes for good.
@@ -57,6 +60,12 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Some("msg") => message(&args[1..]),
+        // Short enough for hypridle's config, which has trouble with braces.
+        Some("screen") => match args.get(1).map(String::as_str) {
+            Some("on") => message(&[r#"{"request":"screens","on":true}"#.into()]),
+            Some("off") => message(&[r#"{"request":"screens","on":false}"#.into()]),
+            _ => Err(anyhow!("{USAGE}")),
+        },
         Some("--quit-after") => match args.get(1).and_then(|n| n.parse().ok()) {
             Some(seconds) => run(&args[2..], Some(Duration::from_secs(seconds))),
             None => Err(anyhow!("{USAGE}")),
