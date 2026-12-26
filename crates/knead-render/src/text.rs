@@ -23,16 +23,16 @@ struct Entry {
 }
 
 pub(crate) struct TextCache {
+    family: String,
     loading: Option<JoinHandle<Option<FontVec>>>,
     font: Option<FontVec>,
     entries: HashMap<Key, Entry>,
 }
 
-/// The desktop's own font if there is one, or whatever stands in for it.
-fn load() -> Option<FontVec> {
-    let wanted = std::env::var("KNEAD_FONT").unwrap_or_else(|_| "Varela Round,sans-serif".into());
+/// The family's font, or whatever stands in for it.
+fn load(family: &str) -> Option<FontVec> {
     let found = Command::new("fc-match")
-        .args(["--format=%{file}", &wanted])
+        .args(["--format=%{file}", family])
         .output()
         .ok()?;
     let path = String::from_utf8(found.stdout).ok()?;
@@ -40,10 +40,13 @@ fn load() -> Option<FontVec> {
 }
 
 impl TextCache {
-    pub fn new() -> Self {
+    pub fn new(family: &str) -> Self {
+        let family = family.to_owned();
+        let wanted = family.clone();
         Self {
             // Finding a font takes a while, so do it out of the way.
-            loading: Some(std::thread::spawn(load)),
+            loading: Some(std::thread::spawn(move || load(&wanted))),
+            family,
             font: None,
             entries: HashMap::new(),
         }
@@ -59,15 +62,19 @@ impl TextCache {
     pub fn get(
         &mut self,
         renderer: &mut GlesRenderer,
+        family: &str,
         text: &str,
         size: f32,
         width: f32,
         colour: [f32; 4],
     ) -> Option<GlesTexture> {
+        if self.family != family {
+            *self = Self::new(family);
+        }
         if let Some(loading) = self.loading.take() {
             self.font = loading.join().ok().flatten();
             if self.font.is_none() {
-                warn!("no font was found, so there will be no text");
+                warn!("no font was found for {family}, so there will be no text");
             }
         }
         let key = Key {

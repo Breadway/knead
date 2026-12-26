@@ -162,16 +162,6 @@ fn colour(text: &str) -> Option<Color> {
     Some(Color::from_argb_u8(a, r, g, b))
 }
 
-/// Dark or light, whichever can be read on top.
-fn on(c: Color) -> Color {
-    let light = 0.3 * f32::from(c.red()) + 0.59 * f32::from(c.green()) + 0.11 * f32::from(c.blue());
-    if light > 115.0 {
-        Color::from_rgb_u8(6, 32, 27)
-    } else {
-        Color::from_rgb_u8(255, 255, 255)
-    }
-}
-
 fn item(id: impl Into<SharedString>, icon: &str, title: &str) -> Item {
     Item {
         id: id.into(),
@@ -345,7 +335,7 @@ impl Shell {
         };
         shell.match_screens(host)?;
         if let Ok(Some(settings)) = knead::ask(&json!({ "request": "settings" })) {
-            shell.settings(&settings);
+            shell.settings(host, &settings);
         }
         for topic in [
             Topic::Sound,
@@ -365,8 +355,9 @@ impl Shell {
         Ok(shell)
     }
 
-    fn settings(&mut self, all: &Value) {
+    fn settings(&mut self, host: &mut HostOf, all: &Value) {
         self.look = all.clone();
+        host.set_bar_height(self.bar_height());
         for (_, bar) in &self.bars {
             Self::paint(&bar.global::<Theme>(), all);
         }
@@ -380,20 +371,106 @@ impl Shell {
         self.paint_shots();
     }
 
+    fn bar_height(&self) -> u32 {
+        self.look["bar_height"].as_f64().unwrap_or(40.0).round() as u32
+    }
+
     fn paint(theme: &Theme, all: &Value) {
-        let get = |name: &str| all[name].as_str().and_then(colour);
-        {
-            if let Some(c) = get("panel_colour") {
-                theme.set_bg(c);
-                theme.set_day(on(c) != Color::from_rgb_u8(255, 255, 255));
-            }
-            if let Some(c) = get("text_colour") {
-                theme.set_fg(c);
-            }
-            if let Some(c) = get("active_border") {
-                theme.set_accent(c);
-                theme.set_on(on(c));
-            }
+        // Each is called what Knead calls it.
+        macro_rules! take {
+            ($read:expr; $($set:ident,)*) => {
+                $(if let Some(value) = $read(&all[&stringify!($set)[4..]]) {
+                    theme.$set(value);
+                })*
+            };
+        }
+        let paint = |v: &Value| v.as_str().and_then(colour);
+        if let Some(value) = paint(&all["panel_colour"]) {
+            theme.set_bg(value);
+        }
+        if let Some(value) = paint(&all["text_colour"]) {
+            theme.set_fg(value);
+        }
+        if let Some(value) = paint(&all["active_border"]) {
+            theme.set_accent(value);
+        }
+        if let Some(value) = paint(&all["on_accent"]) {
+            theme.set_on(value);
+        }
+        take! { paint;
+            set_raise,
+            set_raise2,
+            set_mute,
+            set_red,
+            set_amber,
+            set_green,
+            set_blue,
+            set_pink,
+            set_teal,
+            set_shade,
+            set_backdrop,
+            set_bare,
+            set_mark_hide,
+            set_on_red,
+            set_button_hover,
+            set_scene_tile,
+            set_slider_fill,
+            set_line_rest,
+            set_line_hover,
+        }
+        take! { |v: &Value| v.as_f64().map(|n| n as f32);
+            set_text_badge,
+            set_text_note,
+            set_text_label,
+            set_text_body,
+            set_text_clock,
+            set_text_input,
+            set_text_heading,
+            set_text_display,
+            set_text_cursor,
+            set_radius_hairline,
+            set_radius_dot,
+            set_radius_bar,
+            set_radius_mark,
+            set_radius_key,
+            set_radius_tile,
+            set_radius_chip,
+            set_radius_control,
+            set_radius_circle,
+            set_radius_row,
+            set_radius_card,
+            set_radius_panel,
+            set_space_none,
+            set_space_adjacent,
+            set_space_tighter,
+            set_space_tight,
+            set_space_compact,
+            set_space_snug,
+            set_space_small,
+            set_space_base,
+            set_space_medium,
+            set_space_large,
+            set_space_wider,
+            set_space_wide,
+            set_space_section,
+            set_space_gutter,
+            set_space_hints,
+            set_space_hints_column,
+            set_space_note_action,
+            set_border_none,
+            set_border_thin,
+            set_border_card,
+            set_border_focus,
+            set_border_strong,
+            set_opacity_ring,
+            set_bar_height,
+        }
+        take! { |v: &Value| v.as_str().map(SharedString::from);
+            set_font,
+            set_mono,
+        }
+        take! { Value::as_bool;
+            set_day,
         }
     }
 
@@ -587,7 +664,7 @@ impl Shell {
         }
         // Away first, so that a text field on it starts empty and focused.
         self.panel.set_view("".into());
-        let room = (host.height - 60).max(200) as f32;
+        let room = (host.height - 20 - self.bar_height() as i32).max(200) as f32;
         // There can be very many pictures, and the desktop should stay in view.
         let part = if ["paper", "share"].contains(&view) {
             0.72
@@ -1818,7 +1895,7 @@ impl Shell {
         match event.event.as_str() {
             "state" => self.layout(host, event.data),
             "settings" => {
-                self.settings(&event.data);
+                self.settings(host, &event.data);
                 self.asked_to_recolour();
                 if ["paper", "control"].contains(&self.view.as_str()) {
                     self.refresh(host);
@@ -1893,7 +1970,13 @@ impl Shell {
                 continue;
             }
             let (bar, window) = crate::host::component(Bar::new)?;
-            host.open(bar_on(&screen), &window, Place::Bar, (0, 40), false)?;
+            host.open(
+                bar_on(&screen),
+                &window,
+                Place::Bar,
+                (0, self.bar_height()),
+                false,
+            )?;
             bar.show()?;
             let clicked = self.to.clone();
             bar.on_pressed(move |what, x| {

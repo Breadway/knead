@@ -151,6 +151,7 @@ impl Knead {
             return;
         };
         let look = &self.world.look;
+        let theme = &look.theme;
         for (id, r) in &tabs.tabs {
             let front = *id == tabs.active;
             let (class, title) = self.names(*id);
@@ -158,26 +159,26 @@ impl Knead {
             items.push(Item::Label(Label {
                 key: ("tab", id.0),
                 text: title.or(class).unwrap_or_default(),
-                at: (r.x + 12.0 * s, r.y + r.h / 2.0).into(),
+                at: (r.x + theme.tab_pad * s, r.y + r.h / 2.0).into(),
                 align: Align::Left,
-                size: 14.0,
-                width: r.w / s - 24.0,
+                size: theme.tab_text,
+                width: r.w / s - 2.0 * theme.tab_pad,
                 scale: s,
                 colour: if front {
                     look.on_accent()
                 } else {
-                    faded(look.text, 0.7)
+                    faded(look.text, theme.tab_label_alpha as f32)
                 },
                 alpha: placed.alpha,
             }));
             items.push(Item::Panel(Panel {
                 key: ("tab", id.0),
                 rect: area(*r),
-                radius: 10.0 * s,
+                radius: theme.tab_radius * s,
                 colour: if front {
                     look.active_border
                 } else {
-                    faded(look.panel, 0.82)
+                    faded(look.panel, theme.tab_plate_alpha as f32)
                 },
                 alpha: placed.alpha,
                 border: None,
@@ -191,6 +192,7 @@ impl Knead {
             return Vec::new();
         };
         let look = &self.world.look;
+        let theme = &look.theme;
         let (r, s) = (preview.rect, preview.scale);
         let mut items = Vec::new();
         if preview.stack {
@@ -200,7 +202,7 @@ impl Knead {
                 text: "Stack as tabs".into(),
                 at: (middle.x, middle.y).into(),
                 align: Align::Centre,
-                size: 17.0,
+                size: theme.drop_text,
                 width: 400.0,
                 scale: 1.0,
                 colour: look.on_accent(),
@@ -208,8 +210,13 @@ impl Knead {
             }));
             items.push(Item::Panel(Panel {
                 key: ("drop", 1),
-                rect: area(Rect::new(middle.x - 75.0, middle.y - 20.0, 150.0, 40.0)),
-                radius: 12.0,
+                rect: area(Rect::new(
+                    middle.x - theme.drop_width / 2.0,
+                    middle.y - theme.drop_height / 2.0,
+                    theme.drop_width,
+                    theme.drop_height,
+                )),
+                radius: theme.drop_radius,
                 colour: look.active_border,
                 alpha: preview.alpha,
                 border: None,
@@ -218,12 +225,12 @@ impl Knead {
         }
         items.push(Item::Panel(Panel {
             key: ("drop", 0),
-            rect: area(r.inset(2.0)),
+            rect: area(r.inset(theme.preview_border)),
             radius: look.rounding * s,
-            colour: faded(look.active_border, 0.28),
+            colour: faded(look.active_border, theme.preview_fill_alpha as f32),
             alpha: preview.alpha,
             border: Some(Border {
-                width: 2.0,
+                width: theme.preview_border,
                 colour: look.active_border,
             }),
             join: None,
@@ -233,6 +240,7 @@ impl Knead {
 
     fn plates(&self, items: &mut Vec<Item>) {
         let look = &self.world.look;
+        let theme = &look.theme;
         for plate in self.world.plates() {
             let (r, s, n) = (plate.rect, plate.scale, plate.number as u64);
             let mut apps: Vec<String> = Vec::new();
@@ -248,14 +256,15 @@ impl Knead {
             } else {
                 apps.join(", ")
             };
-            let (tall, wide) = (30.0, 34.0);
-            let y = r.y - 12.0 - tall / 2.0;
+            let (tall, wide) = (theme.overview_number_height, theme.overview_number_width);
+            let inset = theme.overview_number_inset;
+            let y = r.y - theme.overview_plate_gap - tall / 2.0;
             items.push(Item::Label(Label {
                 key: ("plate", n),
                 text: n.to_string(),
-                at: (r.x + wide / 2.0 + 4.0, y).into(),
+                at: (r.x + wide / 2.0 + inset, y).into(),
                 align: Align::Centre,
-                size: 18.0,
+                size: theme.overview_number_size,
                 width: 60.0,
                 scale: 1.0,
                 colour: if plate.lit {
@@ -267,8 +276,8 @@ impl Knead {
             }));
             items.push(Item::Panel(Panel {
                 key: ("plate number", n),
-                rect: area(Rect::new(r.x + 4.0, y - tall / 2.0, wide, tall)),
-                radius: 9.0,
+                rect: area(Rect::new(r.x + inset, y - tall / 2.0, wide, tall)),
+                radius: theme.overview_number_radius,
                 colour: if plate.lit {
                     look.active_border
                 } else {
@@ -281,10 +290,10 @@ impl Knead {
             items.push(Item::Label(Label {
                 key: ("plate names", n),
                 text: names,
-                at: (r.x + wide + 14.0, y).into(),
+                at: (r.x + wide + theme.overview_name_gap, y).into(),
                 align: Align::Left,
-                size: 16.0,
-                width: r.w - wide - 20.0,
+                size: theme.overview_name_size,
+                width: r.w - wide - theme.overview_name_pad,
                 scale: 1.0,
                 colour: look.text,
                 alpha: plate.alpha,
@@ -292,11 +301,11 @@ impl Knead {
             items.push(Item::Panel(Panel {
                 key: ("plate", n),
                 rect: area(r),
-                radius: 28.0 * s,
-                colour: faded(look.panel, 0.55),
+                radius: theme.overview_plate_radius * s,
+                colour: faded(look.panel, theme.overview_plate_alpha as f32),
                 alpha: plate.alpha,
                 border: plate.lit.then_some(Border {
-                    width: 3.0,
+                    width: theme.overview_border,
                     colour: look.active_border,
                 }),
                 join: None,

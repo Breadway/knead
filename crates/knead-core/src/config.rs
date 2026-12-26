@@ -1,9 +1,13 @@
 //! Reads the JSON files BOS Settings already writes. A bad entry is skipped
 //! and reported; it never takes the rest of the file down with it.
 
-use crate::{action::Action, spring::SpringConfig};
+use crate::{
+    action::Action,
+    spring::SpringConfig,
+    theme::{Theme, parse_rgba, rgba},
+};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Mods {
@@ -190,6 +194,10 @@ pub struct Look {
     pub wallpaper: String,
     /// Keep the bar away until the mouse reaches the top.
     pub bar_autohide: bool,
+    /// Everything else Knead and the shell draw with.
+    pub theme: Theme,
+    /// The theme file chosen, if any.
+    pub theme_name: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -207,7 +215,7 @@ pub struct Blur {
 
 impl Default for Look {
     fn default() -> Self {
-        Self {
+        let mut look = Self {
             gap_in: 5.0,
             gap_out: 10.0,
             border: 2.0,
@@ -229,7 +237,11 @@ impl Default for Look {
             spring: SpringConfig::default(),
             wallpaper: String::new(),
             bar_autohide: false,
-        }
+            theme: Theme::default(),
+            theme_name: String::new(),
+        };
+        look.sync_derived();
+        look
     }
 }
 
@@ -277,14 +289,29 @@ impl Look {
                     .ok_or("wallpaper must be the path of a picture")?
                     .to_owned();
             }
-            _ => return Ok(false),
+            "theme" => {
+                self.theme_name = value
+                    .as_str()
+                    .ok_or("theme must be the name of a theme file")?
+                    .to_owned();
+            }
+            _ => {
+                if !self.theme.set(key, value)? {
+                    return Ok(false);
+                }
+            }
         }
+        self.sync_derived();
         Ok(true)
+    }
+
+    fn sync_derived(&mut self) {
+        self.theme.sync(self.panel, self.text, self.active_border);
     }
 
     /// Every setting, by the name `set` takes.
     pub fn all(&self) -> Value {
-        serde_json::json!({
+        let mut all = serde_json::json!({
             "gaps_in": self.gap_in,
             "gaps_out": self.gap_out,
             "border_size": self.border,
@@ -302,17 +329,17 @@ impl Look {
             "spring": self.spring,
             "wallpaper": self.wallpaper,
             "bar_autohide": self.bar_autohide,
-        })
+            "theme": self.theme_name,
+        });
+        if let Some(all) = all.as_object_mut() {
+            all.extend(self.theme.all());
+        }
+        all
     }
 
     /// Dark or light, whichever can be read on top of the accent colour.
     pub fn on_accent(&self) -> [f32; 4] {
-        let [r, g, b, _] = self.active_border;
-        if 0.3 * r + 0.59 * g + 0.11 * b > 0.45 {
-            [0.024, 0.125, 0.106, 1.0]
-        } else {
-            [1.0; 4]
-        }
+        self.theme.on_accent
     }
 
     pub fn shadow(&self) -> Option<Shadow> {
@@ -418,28 +445,38 @@ pub fn add_look(look: &mut Look, text: &str) -> anyhow::Result<Vec<String>> {
         .collect())
 }
 
-/// The reverse of `parse_rgba`.
-fn rgba([r, g, b, a]: [f32; 4]) -> String {
-    let byte = |c: f32| (c * 255.0).round().clamp(0.0, 255.0) as u8;
-    let full = |c: f32| byte(if a > 0.0 { c / a } else { 0.0 });
-    format!(
-        "rgba({:02x}{:02x}{:02x}{:02x})",
-        full(r),
-        full(g),
-        full(b),
-        byte(a)
-    )
-}
+/// What the wallpaper picker works out from a picture.
+const PICKED: [&str; 4] = [
+    "active_border",
+    "inactive_border",
+    "panel_colour",
+    "text_colour",
+];
 
-/// Hyprland's `rgba(rrggbbaa)`, as premultiplied floats.
-fn parse_rgba(text: &str) -> Option<[f32; 4]> {
-    let hex = text.trim().strip_prefix("rgba(")?.strip_suffix(')')?;
-    if hex.len() != 8 {
-        return None;
+/// Put a theme on top of `settings.json`, and then what was chosen in the panel.
+/// Colours picked from the wallpaper give way to any the theme has of its own.
+/// Returns what was wrong with the theme.
+pub fn dress(
+    look: &mut Look,
+    theme: &Map<String, Value>,
+    chosen: &Map<String, Value>,
+) -> Vec<String> {
+    let mut wrong = Vec::new();
+    for (key, value) in theme {
+        match look.set(key, value) {
+            Ok(true) => {}
+            Ok(false) => wrong.push(format!("there is no setting called \"{key}\"")),
+            Err(why) => wrong.push(why),
+        }
     }
-    let n = u32::from_str_radix(hex, 16).ok()?;
-    let [r, g, b, a] = n.to_be_bytes().map(|c| f32::from(c) / 255.0);
-    Some([r * a, g * a, b * a, a])
+    for (key, value) in chosen {
+        // The picker's note of which kind it made. The colours say so too.
+        let note = key == "day";
+        if !note && !(PICKED.contains(&key.as_str()) && theme.contains_key(key)) {
+            let _ = look.set(key, value);
+        }
+    }
+    wrong
 }
 
 /// Programs whose work Knead or its panel does, and those that only make sense
@@ -551,6 +588,65 @@ mod tests {
             assert_eq!(copy.set(key, value), Ok(true), "{key}");
         }
         assert_eq!(copy.all(), all);
+    }
+
+    #[test]
+    fn the_default_theme_matches_what_was_drawn_before() {
+        let all = Look::default().all();
+        assert_eq!(all["panel_colour"], "rgba(0b1013ff)");
+        assert_eq!(all["text_colour"], "rgba(e8f1efff)");
+        assert_eq!(all["active_border"], "rgba(6ee0c7ff)");
+        assert_eq!(all["on_accent"], "rgba(06201bff)");
+        assert_eq!(all["red"], "rgba(ff8674ff)");
+        assert_eq!(all["day"], false);
+        assert_eq!(all["font"], "Varela Round");
+        assert_eq!(all["mono"], "JetBrainsMono Nerd Font");
+        assert_eq!(all["text_body"], 13.5);
+        assert_eq!(all["radius_card"], 14.0);
+        assert_eq!(all["space_base"], 8.0);
+        assert_eq!(all["border_focus"], 2.0);
+        assert_eq!(all["bar_height"], 40.0);
+        assert_eq!(all["panel_radius"], 20.0);
+        assert_eq!(all["shadow_colour"], "rgba(1a1a1aed)");
+    }
+
+    #[test]
+    fn theme_roles_follow_colours_and_keep_overrides() {
+        let mut look = Look::default();
+        look.set("panel_colour", &"rgba(eeeeeeff)".into()).unwrap();
+        assert_eq!(look.all()["day"], true);
+        assert_eq!(look.all()["red"], "rgba(b3261eff)");
+        look.set("red", &"rgba(123456ff)".into()).unwrap();
+        look.set("panel_colour", &"rgba(0b1013ff)".into()).unwrap();
+        assert_eq!(look.all()["day"], false);
+        assert_eq!(look.all()["red"], "rgba(123456ff)");
+        let before = look.all()["slider_fill"].clone();
+        look.set("opacity_slider_fill", &serde_json::json!(0.9))
+            .unwrap();
+        assert_ne!(look.all()["slider_fill"], before);
+        assert!(look.set("radius_card", &serde_json::json!("big")).is_err());
+        assert!(!look.set("not_a_token", &serde_json::json!(1)).unwrap());
+    }
+
+    #[test]
+    fn a_theme_wins_over_the_wallpaper_only_where_it_has_colours() {
+        let map = |v: Value| v.as_object().cloned().unwrap();
+        let picked = map(serde_json::json!({
+            "panel_colour": "rgba(eeeeeeff)", "text_colour": "rgba(111111ff)",
+            "day": false, "tone": "Light", "radius_card": 3,
+        }));
+        let theme = map(serde_json::json!({ "text_colour": "rgba(222222ff)", "radius_card": 9 }));
+        let mut look = Look::default();
+        assert!(dress(&mut look, &theme, &picked).is_empty());
+        let all = look.all();
+        assert_eq!(all["panel_colour"], "rgba(eeeeeeff)");
+        assert_eq!(all["text_colour"], "rgba(222222ff)");
+        assert_eq!(
+            (&all["radius_card"], &all["day"]),
+            (&3.0.into(), &true.into())
+        );
+        let wrong = map(serde_json::json!({ "radius_card": "big", "nonsense": 1 }));
+        assert_eq!(dress(&mut look, &wrong, &Map::new()).len(), 2);
     }
 
     #[test]

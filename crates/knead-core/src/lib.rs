@@ -11,6 +11,7 @@ pub mod layout;
 pub mod mirror;
 mod motion;
 pub mod spring;
+pub mod theme;
 pub mod tree;
 pub mod world;
 

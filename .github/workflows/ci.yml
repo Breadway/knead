@@ -24,6 +24,8 @@ jobs:
           rustup default 1.97.1
       - name: Graphics code stays in knead-render
         run: scripts/check-graphics.sh
+      - name: Theme tokens stay in ui/theme.slint
+        run: python3 scripts/check-theme.py
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked

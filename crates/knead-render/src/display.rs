@@ -150,8 +150,9 @@ impl Display {
         let (renderer, scene) = self.workshop(main).context("that screen is gone")?;
         let wanted = |i: &&Item| pointer || !matches!(i, Item::Pointer(_));
         let items: Vec<Item> = items.iter().filter(wanted).cloned().collect();
+        let clear = scene.effects.clear;
         let elements = scene.build(renderer, &items, scale, screen, Rows { sign: 1, offset: 0 });
-        copy(renderer, elements, scale, corner, size, target)
+        copy(renderer, elements, scale, corner, size, target, clear)
     }
 
     /// Copy a window by itself, with its menus, wherever it is.
@@ -167,8 +168,9 @@ impl Display {
         target: Target,
     ) -> Result<()> {
         let (renderer, scene) = self.workshop(main).context("no screen is on")?;
+        let clear = scene.effects.clear;
         let elements = scene.alone(renderer, surface, geometry, pointer, scale);
-        copy(renderer, elements, scale, (0, 0), size, target)
+        copy(renderer, elements, scale, (0, 0), size, target, clear)
     }
 
     pub fn import_dmabuf(&mut self, buffer: &Dmabuf) -> bool {

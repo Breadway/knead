@@ -35,7 +35,6 @@ const TOAST: &str = "bread-shell-toast";
 const PREVIEWER: &str = "bread-shell-panel";
 /// Added to a window's own render key for its small copy.
 const SMALL: u64 = 1 << 52;
-const PANEL_RADIUS: f64 = 20.0;
 /// Render keys for layers start here, well clear of window ids.
 const FIRST_KEY: u64 = 1 << 40;
 
@@ -490,15 +489,16 @@ impl Knead {
                     frame_scale: 1.0,
                     blur: false,
                 }));
+                let radius = self.world.look.theme.panel_radius;
                 if e.low {
                     // Reaches past the screen, so only its top is rounded.
-                    r.h += 40.0;
+                    r.h += 2.0 * radius;
                 }
                 if e.panel {
                     items.push(Item::Panel(Panel {
                         key: ("layer", e.key),
                         rect: Rectangle::new((r.x, r.y).into(), (r.w, r.h).into()),
-                        radius: PANEL_RADIUS,
+                        radius,
                         colour: self.world.look.panel,
                         alpha: 1.0,
                         border: None,

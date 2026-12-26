@@ -302,6 +302,19 @@ impl<A: App> Host<A> {
         Ok(())
     }
 
+    /// Change how tall the bars are, keeping their exclusive zone in step.
+    pub fn set_bar_height(&mut self, height: u32) {
+        for s in &mut self.surfaces {
+            if s.place == Place::Bar && s.size.1 != height {
+                s.size.1 = height;
+                s.layer.set_exclusive_zone(height as i32);
+                s.layer.set_size(0, height);
+                s.layer.commit();
+                s.window.request_redraw();
+            }
+        }
+    }
+
     /// Move or resize. Knead animates the change.
     pub fn arrange(&mut self, name: &str, place: Place, size: (u32, u32)) {
         if let Some(s) = self.surfaces.iter_mut().find(|s| s.name == name)

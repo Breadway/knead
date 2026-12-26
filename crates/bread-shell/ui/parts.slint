@@ -1,28 +1,5 @@
 import { Icons } from "icons.slint";
-
-// Colours are set from Knead's settings. Everything else follows from them.
-export global Theme {
-    in-out property <color> bg: #0b1013;
-    in-out property <color> fg: #e8f1ef;
-    in-out property <color> accent: #6ee1c8;
-    in-out property <color> on: #06201b;
-    out property <color> raise: bg.mix(accent, 93%);
-    out property <color> raise2: bg.mix(accent, 84%);
-    out property <color> mute: fg.mix(bg, 60%);
-    // Dark letters on a light background.
-    in-out property <bool> day;
-    out property <color> red: day ? #b3261e : #ff8674;
-    out property <color> amber: day ? #7a4e00 : #f0c36a;
-    // The names breadd's widgets use for colours.
-    public pure function named(name: string) -> color {
-        return name == "dim" ? mute : name == "accent" ? accent : name == "red" ? red
-            : name == "yellow" ? amber : name == "green" ? (day ? #1f6b35 : #8fd694)
-            : name == "blue" ? (day ? #1f5fa8 : #8ab8f0) : name == "pink" ? (day ? #a03672 : #f0a3cf)
-            : name == "teal" ? (day ? #0f6a66 : #7fd6d0) : fg;
-    }
-    out property <string> font: "Varela Round";
-    out property <string> mono: "JetBrainsMono Nerd Font";
-}
+import { Theme } from "theme.slint";
 
 export struct Item {
     id: string,
@@ -74,24 +51,24 @@ export component Glyph inherits Rectangle {
 export component Words inherits Text {
     color: Theme.fg;
     font-family: Theme.font;
-    font-size: 13.5px;
+    font-size: Theme.text-body;
     vertical-alignment: center;
 }
 
 export component Sub inherits Words {
     color: Theme.mute;
-    font-size: 12px;
+    font-size: Theme.text-note;
 }
 
 export component Heading inherits Words {
-    font-size: 17px;
+    font-size: Theme.text-heading;
 }
 
 export component Section inherits VerticalLayout {
     in property <string> text;
-    padding-top: 14px;
-    padding-bottom: 6px;
-    Sub { text: root.text; font-size: 12.5px; }
+    padding-top: Theme.space-wide;
+    padding-bottom: Theme.space-snug;
+    Sub { text: root.text; font-size: Theme.text-label; }
 }
 
 export component Press inherits TouchArea {
@@ -105,24 +82,24 @@ export component Button inherits Rectangle {
     in property <bool> alarm;
     in property <bool> small;
     callback clicked;
-    property <color> ink: primary ? Theme.on : alarm ? #2a0905 : Theme.fg;
-    border-radius: 10px;
-    background: alarm ? Theme.red : primary ? Theme.accent : press.has-hover ? Theme.raise2.mix(Theme.fg, 85%) : Theme.raise2;
+    property <color> ink: primary ? Theme.on : alarm ? Theme.on-red : Theme.fg;
+    border-radius: Theme.radius-control;
+    background: alarm ? Theme.red : primary ? Theme.accent : press.has-hover ? Theme.button-hover : Theme.raise2;
     height: small ? 28px : 34px;
     horizontal-stretch: 0;
     accessible-role: button;
     accessible-label: text;
     accessible-action-default => { root.clicked(); }
     row := HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
-        spacing: 7px;
+        padding-left: Theme.space-wider;
+        padding-right: Theme.space-wider;
+        spacing: Theme.space-small;
         alignment: center;
         if root.icon != "": VerticalLayout {
             alignment: center;
             Glyph { name: root.icon; tint: root.ink; }
         }
-        if root.text != "": Words { text: root.text; color: root.ink; font-size: root.small ? 12px : 13.5px; }
+        if root.text != "": Words { text: root.text; color: root.ink; font-size: root.small ? Theme.text-note : Theme.text-body; }
     }
     press := Press { clicked => { root.clicked(); } }
 }
@@ -132,7 +109,7 @@ export component Switch inherits Rectangle {
     callback clicked;
     width: 42px;
     height: 24px;
-    border-radius: 12px;
+    border-radius: Theme.radius-row;
     background: on ? Theme.accent : Theme.raise2;
     accessible-role: switch;
     accessible-checked: on;
@@ -142,7 +119,7 @@ export component Switch inherits Rectangle {
         y: 3px;
         width: 18px;
         height: 18px;
-        border-radius: 9px;
+        border-radius: Theme.radius-chip;
         background: root.on ? Theme.on : Theme.fg;
     }
     Press { clicked => { root.clicked(); } }
@@ -156,11 +133,11 @@ export component Toggle inherits HorizontalLayout {
     in property <bool> title;
     callback clicked;
     min-height: 38px;
-    spacing: 10px;
+    spacing: Theme.space-large;
     VerticalLayout {
         alignment: center;
         horizontal-stretch: 1;
-        Words { text: root.text; font-size: root.title ? 17px : 13.5px; }
+        Words { text: root.text; font-size: root.title ? Theme.text-heading : Theme.text-body; }
         if root.note != "": Sub { text: root.note; }
     }
     VerticalLayout {
@@ -174,17 +151,17 @@ export component Row inherits Rectangle {
     in property <bool> selected;
     callback clicked;
     min-height: 42px;
-    border-radius: 12px;
+    border-radius: Theme.radius-row;
     background: selected || press.has-hover ? Theme.raise2 : transparent;
     accessible-role: button;
     accessible-label: item.title;
     accessible-action-default => { root.clicked(); }
     HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
-        padding-top: 5px;
-        padding-bottom: 5px;
-        spacing: 12px;
+        padding-left: Theme.space-large;
+        padding-right: Theme.space-large;
+        padding-top: Theme.space-compact;
+        padding-bottom: Theme.space-compact;
+        spacing: Theme.space-wider;
         VerticalLayout {
             alignment: center;
             horizontal-stretch: 0;
@@ -219,15 +196,15 @@ export component Tile inherits Rectangle {
     callback clicked;
     property <color> ink: item.on ? Theme.on : Theme.fg;
     height: 54px;
-    border-radius: 14px;
+    border-radius: Theme.radius-card;
     background: item.on ? Theme.accent : press.has-hover ? Theme.raise2 : Theme.raise;
     accessible-role: button;
     accessible-label: item.title;
     accessible-action-default => { root.clicked(); }
     HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
-        spacing: 10px;
+        padding-left: Theme.space-wider;
+        padding-right: Theme.space-wider;
+        spacing: Theme.space-large;
         VerticalLayout {
             alignment: center;
             horizontal-stretch: 0;
@@ -253,7 +230,7 @@ export component Slide inherits Rectangle {
     property <float> shown: area.pressed ? held : value;
     property <float> held;
     height: 46px;
-    border-radius: 14px;
+    border-radius: Theme.radius-card;
     background: Theme.raise;
     clip: true;
     accessible-role: slider;
@@ -262,13 +239,13 @@ export component Slide inherits Rectangle {
     Rectangle {
         x: 0;
         width: parent.width * clamp(root.shown / root.maximum, 0, 1);
-        background: Theme.accent.mix(Theme.raise, 34%);
+        background: Theme.slider-fill;
         Rectangle { x: parent.width - 3px; width: 3px; background: Theme.accent; }
     }
     HorizontalLayout {
-        padding-left: 14px;
-        padding-right: 14px;
-        spacing: 10px;
+        padding-left: Theme.space-wide;
+        padding-right: Theme.space-wide;
+        spacing: Theme.space-large;
         if root.icon != "": VerticalLayout { alignment: center; Glyph { name: root.icon; } }
         Words { text: root.text; horizontal-stretch: 1; }
         Words { text: round(root.shown) + root.unit; }
@@ -296,20 +273,20 @@ export component Field inherits Rectangle {
     callback key(string, bool) -> bool;
     public function take-focus() { input.focus(); }
     height: 46px;
-    border-radius: 14px;
+    border-radius: Theme.radius-card;
     background: Theme.raise;
     input := TextInput {
         x: 14px;
         width: parent.width - 28px;
         color: Theme.fg;
         font-family: Theme.font;
-        font-size: 16px;
+        font-size: Theme.text-input;
         vertical-alignment: center;
         single-line: true;
         input-type: root.secret ? InputType.password : InputType.text;
         selection-background-color: Theme.accent;
         selection-foreground-color: Theme.on;
-        text-cursor-width: 2px;
+        text-cursor-width: Theme.text-cursor;
         edited => { root.edited(self.text); }
         accepted => { root.accepted(); }
         key-pressed(event) => {
@@ -320,7 +297,7 @@ export component Field inherits Rectangle {
         x: 14px;
         text: root.placeholder;
         color: Theme.mute;
-        font-size: 16px;
+        font-size: Theme.text-input;
     }
 }
 
@@ -329,7 +306,7 @@ export component Graph inherits Rectangle {
     in property <string> end;
     in property <[float]> values;
     height: 78px;
-    border-radius: 14px;
+    border-radius: Theme.radius-card;
     background: Theme.raise;
     Words { x: 12px; y: 10px; text: root.text; }
     Words { x: parent.width - self.width - 12px; y: 10px; text: root.end; }
@@ -338,12 +315,12 @@ export component Graph inherits Rectangle {
         y: 34px;
         width: parent.width - 24px;
         height: 34px;
-        spacing: 2px;
+        spacing: Theme.space-adjacent;
         for value in root.values: Rectangle {
             Rectangle {
                 y: parent.height - self.height;
                 height: max(2px, parent.height * clamp(value, 0, 1));
-                border-radius: 1px;
+                border-radius: Theme.radius-hairline;
                 background: Theme.accent;
             }
         }
@@ -377,12 +354,12 @@ export component WidgetRows inherits VerticalLayout {
     in property <Widget> widget;
     in property <int> most: 12;
     alignment: center;
-    spacing: 3px;
+    spacing: Theme.space-tighter;
     for row in min(root.most, widget.rows.length): HorizontalLayout {
-        spacing: 6px;
+        spacing: Theme.space-snug;
         alignment: start;
         for part in widget.rows[row].parts: HorizontalLayout {
-            spacing: 6px;
+            spacing: Theme.space-snug;
             if part.icon != "" || part.picture.width > 0: VerticalLayout {
                 alignment: center;
                 Glyph { name: part.icon; picture: part.picture; tint: Theme.named(part.tint); }
@@ -392,9 +369,9 @@ export component WidgetRows inherits VerticalLayout {
                 Rectangle {
                     width: 64px;
                     height: 6px;
-                    border-radius: 3px;
+                    border-radius: Theme.radius-bar;
                     background: Theme.raise2;
-                    Rectangle { x: 0; width: parent.width * part.value; border-radius: 3px; background: part.tint == "" ? Theme.accent : Theme.named(part.tint); }
+                    Rectangle { x: 0; width: parent.width * part.value; border-radius: Theme.radius-bar; background: part.tint == "" ? Theme.accent : Theme.named(part.tint); }
                 }
             }
             if part.text != "": Words {

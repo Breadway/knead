@@ -1,7 +1,8 @@
 import {
     Act, Button, Field, Glyph, Graph, Group, Heading, Item, Press, Row, Section, Slide, Sub, Switch,
-    Theme, Tile, Toggle, Widget, WidgetRows, Words
+    Tile, Toggle, Widget, WidgetRows, Words
 } from "parts.slint";
+import { Theme } from "theme.slint";
 
 export struct Note {
     id: string,
@@ -22,10 +23,10 @@ component Title inherits HorizontalLayout {
     in property <string> text;
     in property <string> note;
     min-height: 36px;
-    spacing: 10px;
+    spacing: Theme.space-large;
     Heading { text: root.text; horizontal-stretch: 1; }
     if root.note != "": Sub { text: root.note; }
-    VerticalLayout { alignment: center; spacing: 0; HorizontalLayout { spacing: 6px; @children } }
+    VerticalLayout { alignment: center; spacing: Theme.space-none; HorizontalLayout { spacing: Theme.space-snug; @children } }
 }
 
 component Rows inherits VerticalLayout {
@@ -38,7 +39,7 @@ component Rows inherits VerticalLayout {
 
 component Buttons inherits HorizontalLayout {
     in property <[Item]> items;
-    spacing: 8px;
+    spacing: Theme.space-base;
     alignment: start;
     for item in root.items: Button {
         text: item.title;
@@ -51,20 +52,20 @@ component Buttons inherits HorizontalLayout {
 export component NoteCard inherits Rectangle {
     in property <Note> note;
     in property <bool> bare;
-    border-radius: 14px;
+    border-radius: Theme.radius-card;
     background: bare ? transparent : Theme.raise;
-    border-width: note.urgent && !bare ? 1.5px : 0;
+    border-width: note.urgent && !bare ? Theme.border-card : Theme.border-none;
     border-color: Theme.red;
     VerticalLayout {
-        padding: bare ? 4px : 12px;
-        padding-right: 34px;
-        spacing: 2px;
+        padding: bare ? Theme.space-tight : Theme.space-wider;
+        padding-right: Theme.space-note-action;
+        spacing: Theme.space-adjacent;
         Sub { text: note.app + ", " + note.at; overflow: elide; }
         Words { text: note.title; color: note.urgent ? Theme.red : Theme.fg; wrap: word-wrap; }
         if note.body != "": Sub { text: note.body; wrap: word-wrap; }
         if note.acts.length > 0: HorizontalLayout {
-            padding-top: 8px;
-            spacing: 8px;
+            padding-top: Theme.space-base;
+            spacing: Theme.space-base;
             alignment: start;
             for act[i] in note.acts: Button {
                 small: true;
@@ -94,10 +95,10 @@ component Control inherits VerticalLayout {
     in property <[Item]> sinks;
     in property <[Item]> power;
     in property <[Widget]> widgets;
-    spacing: 8px;
+    spacing: Theme.space-base;
     Title { text: "Control panel"; Button { icon: "gear"; text: "Settings"; clicked => { Act.run("exec:bos-settings"); } } }
     for pair in 2: HorizontalLayout {
-        spacing: 8px;
+        spacing: Theme.space-base;
         for side in 2: Tile {
             width: (root.width - 8px) / 2;
             item: root.quick[pair * 2 + side];
@@ -111,15 +112,15 @@ component Control inherits VerticalLayout {
         Rows { items: root.sinks; }
     }
     for widget in root.widgets: Rectangle {
-        border-radius: 14px;
+        border-radius: Theme.radius-card;
         background: Theme.raise;
         accessible-role: text;
         accessible-label: widget.label;
-        VerticalLayout { padding: 12px; WidgetRows { widget: widget; } }
+        VerticalLayout { padding: Theme.space-wider; WidgetRows { widget: widget; } }
     }
     HorizontalLayout {
-        padding-top: 8px;
-        spacing: 8px;
+        padding-top: Theme.space-base;
+        spacing: Theme.space-base;
         for item in root.power: Button {
             horizontal-stretch: 1;
             text: item.title;
@@ -139,10 +140,10 @@ component Wifi inherits VerticalLayout {
     Toggle { title: true; text: "Wi-Fi"; on: root.on; clicked => { Act.run("wifi"); } }
     if !root.on: Sub { text: "Turn Wi-Fi on to see nearby networks."; }
     if root.on && root.name != "": Rectangle {
-        border-radius: 14px;
+        border-radius: Theme.radius-card;
         background: Theme.raise;
         VerticalLayout {
-            padding: 12px;
+            padding: Theme.space-wider;
             Words { text: root.name; }
             Sub { text: root.address != "" ? root.address : "Connecting"; }
         }
@@ -169,7 +170,7 @@ component Bluetooth inherits VerticalLayout {
     if root.on: Rows { items: root.devices; }
     if root.on && root.devices.length == 0: Sub { text: "No devices are paired yet."; }
     if root.on: HorizontalLayout {
-        padding-top: 10px;
+        padding-top: Theme.space-large;
         alignment: start;
         Button { text: "Pair a new device"; clicked => { Act.run("exec:bos-settings"); } }
     }
@@ -183,23 +184,23 @@ component System inherits VerticalLayout {
     in property <[float]> net-history;
     in property <string> memory;
     in property <float> memory-used;
-    spacing: 8px;
+    spacing: Theme.space-base;
     Title { text: "System"; note: root.power; }
     Graph { text: "Processor"; end: root.cpu; values: root.cpu-history; }
     Graph { text: "Network"; end: root.net; values: root.net-history; }
     Rectangle {
         height: 62px;
-        border-radius: 14px;
+        border-radius: Theme.radius-card;
         background: Theme.raise;
         VerticalLayout {
-            padding: 12px;
-            spacing: 8px;
+            padding: Theme.space-wider;
+            spacing: Theme.space-base;
             HorizontalLayout { Words { text: "Memory"; horizontal-stretch: 1; } Words { text: root.memory; } }
             Rectangle {
                 height: 6px;
-                border-radius: 3px;
+                border-radius: Theme.radius-bar;
                 background: Theme.raise2;
-                Rectangle { x: 0; width: parent.width * root.memory-used; border-radius: 3px; background: Theme.accent; }
+                Rectangle { x: 0; width: parent.width * root.memory-used; border-radius: Theme.radius-bar; background: Theme.accent; }
             }
         }
     }
@@ -211,14 +212,14 @@ component Media inherits VerticalLayout {
     in property <bool> playing;
     in property <float> position;
     in property <string> elapsed;
-    spacing: 12px;
+    spacing: Theme.space-wider;
     VerticalLayout {
-        padding-top: 6px;
+        padding-top: Theme.space-snug;
         Heading { text: root.title; overflow: elide; }
         Sub { text: root.artist; overflow: elide; }
     }
     HorizontalLayout {
-        spacing: 8px;
+        spacing: Theme.space-base;
         alignment: start;
         Button { icon: "prev"; clicked => { Act.run("media:previous"); } }
         Button { icon: root.playing ? "pause" : "play"; primary: true; clicked => { Act.run("media:play-pause"); } }
@@ -233,12 +234,12 @@ component Clock inherits HorizontalLayout {
     in property <string> month;
     in property <[Day]> days;
     in property <bool> quiet;
-    spacing: 24px;
+    spacing: Theme.space-gutter;
     VerticalLayout {
         horizontal-stretch: 1;
         width: root.width - 274px;
         alignment: start;
-        spacing: 8px;
+        spacing: Theme.space-base;
         Title { text: "Notifications"; if root.notes.length > 0: Button { text: "Clear all"; clicked => { Act.run("clear"); } } }
         for note in root.notes: NoteCard { note: note; }
         if root.notes.length == 0: Sub { text: "Nothing new. Notifications you miss will wait here."; wrap: word-wrap; }
@@ -252,11 +253,11 @@ component Clock inherits HorizontalLayout {
                 property <Day> day: root.days[week * 7 + column];
                 height: 31px;
                 width: 250px / 7;
-                border-radius: 10px;
+                border-radius: Theme.radius-control;
                 background: day.today ? Theme.accent : transparent;
                 Words {
                     text: day.text;
-                    font-size: 12.5px;
+                    font-size: Theme.text-label;
                     horizontal-alignment: center;
                     color: day.today ? Theme.on : week == 0 ? Theme.mute : Theme.fg;
                 }
@@ -271,7 +272,7 @@ component Find inherits VerticalLayout {
     in property <[Group]> groups;
     in property <int> selected;
     in property <string> query;
-    spacing: 4px;
+    spacing: Theme.space-tight;
     Field {
         placeholder: "Search apps, files, windows and settings";
         edited(text) => { Act.edit("find", text); }
@@ -300,7 +301,7 @@ component Find inherits VerticalLayout {
 component Clip inherits VerticalLayout {
     in property <[Item]> items;
     in property <[Item]> filters;
-    spacing: 8px;
+    spacing: Theme.space-base;
     Title { text: "Clipboard"; for f in root.filters: Button { text: f.title; primary: f.on; small: true; clicked => { Act.run(f.id); } } }
     Field {
         placeholder: "Search what you copied";
@@ -325,7 +326,7 @@ component Clip inherits VerticalLayout {
 component Pad inherits VerticalLayout {
     in property <[Item]> kinds;
     in property <string> hint;
-    spacing: 12px;
+    spacing: Theme.space-wider;
     Title { text: "New note"; }
     Field {
         placeholder: "Pack calculator at 7pm";
@@ -334,7 +335,7 @@ component Pad inherits VerticalLayout {
         init => { self.take-focus(); }
     }
     HorizontalLayout {
-        spacing: 8px;
+        spacing: Theme.space-base;
         alignment: start;
         for kind in root.kinds: Button { icon: kind.icon; text: kind.title; primary: kind.on; clicked => { Act.run(kind.id); } }
     }
@@ -358,16 +359,16 @@ component Scenes inherits VerticalLayout {
     in property <[SceneCard]> scenes;
     in property <bool> can-save;
     in property <string> trouble;
-    spacing: 8px;
+    spacing: Theme.space-base;
     Title { text: "Scenes"; note: "A workspace and its windows, ready to bring back"; }
     for line in ceil(root.scenes.length / 3): HorizontalLayout {
-        spacing: 10px;
+        spacing: Theme.space-large;
         alignment: start;
         for column in min(3, root.scenes.length - line * 3): Rectangle {
             property <SceneCard> card: root.scenes[line * 3 + column];
             width: 236px;
             height: 158px;
-            border-radius: 14px;
+            border-radius: Theme.radius-card;
             background: open.has-hover ? Theme.raise2 : Theme.raise;
             accessible-role: button;
             accessible-label: "Open " + card.name;
@@ -378,11 +379,11 @@ component Scenes inherits VerticalLayout {
                 y: 10px + 104px * tile.y + 2px;
                 width: 216px * tile.w - 4px;
                 height: 104px * tile.h - 4px;
-                border-radius: 8px;
-                background: Theme.raise2.mix(Theme.fg, 92%);
+                border-radius: Theme.radius-tile;
+                background: Theme.scene-tile;
                 Glyph { name: "panel"; picture: tile.icon; tint: Theme.accent; size: 22px; }
             }
-            Words { x: 12px; y: 122px; width: 180px; text: card.name; font-size: 15px; overflow: elide; }
+            Words { x: 12px; y: 122px; width: 180px; text: card.name; font-size: Theme.text-clock; overflow: elide; }
             bin := Press {
                 x: parent.width - 36px;
                 y: 118px;
@@ -412,7 +413,7 @@ component HeldRow inherits Rectangle {
     property <length> from-y;
     property <bool> gone;
     height: 46px;
-    border-radius: 12px;
+    border-radius: Theme.radius-row;
     background: area.has-hover ? Theme.raise2 : transparent;
     accessible-role: button;
     accessible-label: "Copy " + item.title;
@@ -469,15 +470,15 @@ export component Ghost inherits Window {
     background: transparent;
     default-font-family: Theme.font;
     Rectangle {
-        border-radius: 12px;
+        border-radius: Theme.radius-row;
         background: Theme.raise2;
-        border-width: 1px;
+        border-width: Theme.border-thin;
         border-color: Theme.accent;
         row := HorizontalLayout {
             x: 0;
-            padding-left: 12px;
-            padding-right: 14px;
-            spacing: 9px;
+            padding-left: Theme.space-wider;
+            padding-right: Theme.space-wide;
+            spacing: Theme.space-medium;
             VerticalLayout { alignment: center; Glyph { name: root.sign; tint: Theme.accent; } }
             Words { text: root.text; }
         }
@@ -487,7 +488,7 @@ export component Ghost inherits Window {
 component Tabs inherits HorizontalLayout {
     in property <string> view;
     min-height: 40px;
-    spacing: 6px;
+    spacing: Theme.space-snug;
     VerticalLayout { alignment: center; Button { text: "Automations"; primary: root.view == "auto"; clicked => { if (root.view != "auto") { Act.run("open:auto"); } } } }
     VerticalLayout { alignment: center; Button { text: "History"; primary: root.view == "log"; clicked => { if (root.view != "log") { Act.run("open:log"); } } } }
     Rectangle { horizontal-stretch: 1; }
@@ -498,11 +499,11 @@ component Automations inherits VerticalLayout {
     in property <[Item]> rules;
     in property <bool> learning;
     in property <string> trouble;
-    spacing: 4px;
+    spacing: Theme.space-tight;
     Tabs { view: "auto"; }
     for rule in root.rules: HorizontalLayout {
         min-height: 46px;
-        spacing: 8px;
+        spacing: Theme.space-base;
         Words { text: rule.title; wrap: word-wrap; horizontal-stretch: 1; color: rule.on ? Theme.fg : Theme.mute; }
         VerticalLayout { alignment: center; Button { text: "Try"; small: true; clicked => { Act.run("auto-try:" + rule.id); } } }
         VerticalLayout { alignment: center; Button { icon: "x"; small: true; clicked => { Act.run("auto-remove:" + rule.id); } } }
@@ -521,7 +522,7 @@ component Automations inherits VerticalLayout {
 component Past inherits VerticalLayout {
     in property <[Item]> past;
     in property <string> trouble;
-    spacing: 4px;
+    spacing: Theme.space-tight;
     Tabs { view: "log"; }
     Rows { items: root.past; }
     if root.past.length == 0 && root.trouble == "": Sub { min-height: 40px; text: "Nothing has run today."; }
@@ -530,9 +531,9 @@ component Past inherits VerticalLayout {
 
 component Choices inherits VerticalLayout {
     in property <[Item]> items;
-    spacing: 6px;
+    spacing: Theme.space-snug;
     for line in ceil(root.items.length / 3): HorizontalLayout {
-        spacing: 6px;
+        spacing: Theme.space-snug;
         alignment: start;
         for column in min(3, root.items.length - line * 3): Button {
             width: 198px;
@@ -558,18 +559,18 @@ component Build inherits VerticalLayout {
     Choices { items: root.conditions; }
     Section { text: "Then"; }
     Choices { items: root.deeds; }
-    Words { min-height: 52px; text: root.sentence; font-size: 16px; wrap: word-wrap; }
+    Words { min-height: 52px; text: root.sentence; font-size: Theme.text-input; wrap: word-wrap; }
     Rectangle {
-        border-radius: 12px;
+        border-radius: Theme.radius-row;
         background: Theme.raise;
         VerticalLayout {
-            padding: 12px;
-            Text { text: root.code; color: Theme.mute; font-family: Theme.mono; font-size: 12px; wrap: word-wrap; }
+            padding: Theme.space-wider;
+            Text { text: root.code; color: Theme.mute; font-family: Theme.mono; font-size: Theme.text-note; wrap: word-wrap; }
         }
     }
     HorizontalLayout {
-        padding-top: 14px;
-        spacing: 8px;
+        padding-top: Theme.space-wide;
+        spacing: Theme.space-base;
         alignment: start;
         Button { text: "Save"; primary: true; clicked => { Act.run("auto-save"); } }
         Button { text: "Try it"; clicked => { Act.run("auto-try"); } }
@@ -587,7 +588,7 @@ component Peek inherits VerticalLayout {
     // Knead draws the windows here, so its place is known there too.
     Rectangle {
         height: 248px * root.shape;
-        border-radius: 8px;
+        border-radius: Theme.radius-tile;
         background: Theme.raise;
     }
 }
@@ -605,7 +606,7 @@ component Papers inherits VerticalLayout {
     in property <string> trouble;
     // How tall the whole panel may be.
     in property <length> most;
-    spacing: 8px;
+    spacing: Theme.space-base;
     Title {
         text: "Wallpaper";
         note: "Colours follow your choice";
@@ -622,18 +623,18 @@ component Papers inherits VerticalLayout {
         content-height: rows.preferred-height;
         interactive: rows.preferred-height > self.height;
         rows := VerticalLayout {
-            spacing: 8px;
+            spacing: Theme.space-base;
             alignment: start;
             for line in ceil(root.walls.length / 3): HorizontalLayout {
-                spacing: 10px;
+                spacing: Theme.space-large;
                 alignment: start;
                 for column in min(3, root.walls.length - line * 3): Rectangle {
                     property <Wall> wall: root.walls[line * 3 + column];
                     width: 222px;
                     height: 154px;
-                    border-radius: 14px;
+                    border-radius: Theme.radius-card;
                     background: touch.has-hover ? Theme.raise2 : Theme.raise;
-                    border-width: wall.on ? 2px : 0;
+                    border-width: wall.on ? Theme.border-focus : Theme.border-none;
                     border-color: Theme.accent;
                     accessible-role: button;
                     accessible-label: "Use " + wall.name;
@@ -643,11 +644,11 @@ component Papers inherits VerticalLayout {
                         y: 7px;
                         width: 208px;
                         height: 116px;
-                        border-radius: 9px;
+                        border-radius: Theme.radius-chip;
                         clip: true;
                         Image { width: 100%; height: 100%; source: wall.picture; image-fit: cover; }
                     }
-                    Words { x: 11px; y: 129px; width: 200px; text: wall.name; font-size: 12.5px; overflow: elide; }
+                    Words { x: 11px; y: 129px; width: 200px; text: wall.name; font-size: Theme.text-label; overflow: elide; }
                     touch := Press { clicked => { Act.run("paper:" + wall.path); } }
                 }
             }
@@ -669,17 +670,17 @@ component Offered inherits VerticalLayout {
     in property <int> selected;
     Section { text: root.title; }
     for line in ceil(root.choices.length / 3): HorizontalLayout {
-        spacing: 10px;
-        padding-bottom: 8px;
+        spacing: Theme.space-large;
+        padding-bottom: Theme.space-base;
         alignment: start;
         for column in min(3, root.choices.length - line * 3): Rectangle {
             property <Choice> choice: root.choices[line * 3 + column];
             property <bool> on: choice.number == root.selected;
             width: 222px;
             height: 160px;
-            border-radius: 14px;
+            border-radius: Theme.radius-card;
             background: touch.has-hover || on ? Theme.raise2 : Theme.raise;
-            border-width: on ? 2px : 0;
+            border-width: on ? Theme.border-focus : Theme.border-none;
             border-color: Theme.accent;
             accessible-role: button;
             accessible-label: "Share " + choice.name;
@@ -689,7 +690,7 @@ component Offered inherits VerticalLayout {
                 y: 8px;
                 width: 206px;
                 height: 116px;
-                border-radius: 9px;
+                border-radius: Theme.radius-chip;
                 background: Theme.bg;
                 clip: true;
                 Image { width: 100%; height: 100%; source: choice.picture; image-fit: contain; }
@@ -699,12 +700,12 @@ component Offered inherits VerticalLayout {
                 y: 129px;
                 width: 200px;
                 height: 24px;
-                spacing: 8px;
+                spacing: Theme.space-base;
                 if choice.icon.width > 0: VerticalLayout {
                     alignment: center;
                     Glyph { picture: choice.icon; size: 18px; }
                 }
-                Words { text: choice.name; font-size: 12.5px; overflow: elide; horizontal-stretch: 1; }
+                Words { text: choice.name; font-size: Theme.text-label; overflow: elide; horizontal-stretch: 1; }
             }
             touch := Press { clicked => { Act.run("share:" + choice.number); } }
         }
@@ -758,9 +759,9 @@ export component Hints inherits Window {
     all := HorizontalLayout {
         x: 0;
         width: root.width;
-        padding: 26px;
-        padding-top: 6px;
-        spacing: 30px;
+        padding: Theme.space-hints;
+        padding-top: Theme.space-snug;
+        spacing: Theme.space-hints-column;
         for column in root.columns: VerticalLayout {
             width: (root.width - 142px) / 4;
             alignment: start;
@@ -768,16 +769,16 @@ export component Hints inherits Window {
                 Section { text: group.title; }
                 for item in group.items: HorizontalLayout {
                     height: 27px;
-                    spacing: 10px;
-                    Words { text: item.title; font-size: 12.5px; overflow: elide; horizontal-stretch: 1; }
+                    spacing: Theme.space-large;
+                    Words { text: item.title; font-size: Theme.text-label; overflow: elide; horizontal-stretch: 1; }
                     VerticalLayout {
                         alignment: center;
                         Rectangle {
                             height: 21px;
                             width: keys.preferred-width + 16px;
-                            border-radius: 7px;
+                            border-radius: Theme.radius-key;
                             background: Theme.raise2;
-                            keys := Words { text: item.end; font-size: 12px; }
+                            keys := Words { text: item.end; font-size: Theme.text-note; }
                         }
                     }
                 }
@@ -791,14 +792,14 @@ component Live inherits VerticalLayout {
     in property <string> big;
     in property <float> part;
     in property <[Item]> buttons;
-    padding-top: 6px;
+    padding-top: Theme.space-snug;
     Sub { text: root.what; }
-    Words { text: root.big; font-size: 48px; }
+    Words { text: root.big; font-size: Theme.text-display; }
     Rectangle {
         height: 6px;
-        border-radius: 3px;
+        border-radius: Theme.radius-bar;
         background: Theme.raise2;
-        Rectangle { x: 0; width: parent.width * clamp(root.part, 0, 1); border-radius: 3px; background: Theme.accent; }
+        Rectangle { x: 0; width: parent.width * clamp(root.part, 0, 1); border-radius: Theme.radius-bar; background: Theme.accent; }
     }
     Rectangle { height: 14px; }
     Buttons { items: root.buttons; }
@@ -896,10 +897,10 @@ export component Panel inherits Window {
         interactive: contents.preferred-height > root.most;
         contents := VerticalLayout {
             width: root.width;
-            padding: 8px;
-            padding-left: 16px;
-            padding-right: 16px;
-            padding-bottom: 16px;
+            padding: Theme.space-base;
+            padding-left: Theme.space-section;
+            padding-right: Theme.space-section;
+            padding-bottom: Theme.space-section;
             if root.view == "control": Control { quick: root.quick; volume: root.volume; muted: root.muted; brightness: root.brightness; sinks: root.sinks; power: root.power; widgets: root.widgets; }
             if root.view == "wifi": Wifi { on: root.wifi-on; name: root.wifi-name; address: root.wifi-address; networks: root.networks; asking: root.wifi-asking; trouble: root.wifi-trouble; }
             if root.view == "bt": Bluetooth { on: root.bt-on; devices: root.devices; }
@@ -930,7 +931,7 @@ export component Toast inherits Window {
     default-font-family: Theme.font;
     card := VerticalLayout {
         width: root.width;
-        padding: 12px;
+        padding: Theme.space-wider;
         NoteCard { note: root.note; bare: true; }
     }
 }
