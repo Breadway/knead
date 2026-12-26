@@ -21,6 +21,8 @@ use slint::{
     platform::{WindowEvent, software_renderer::MinimalSoftwareWindow},
 };
 
+use knead_core::tree::Side;
+
 use crate::{
     Act, Bar, Day, Group, Hints, Item, Message, Note, Panel, SceneCard, SceneTile, Sender, Sheet,
     Showing, Space, Theme, Toast,
@@ -397,8 +399,15 @@ impl Shell {
             self.icons.clear();
         }
         self.look = all.clone();
-        host.set_bar(self.bar_height(), all["bar_position"] == "bottom");
+        let side = match all["bar_position"].as_str() {
+            Some("bottom") => Side::Bottom,
+            Some("left") => Side::Left,
+            Some("right") => Side::Right,
+            _ => Side::Top,
+        };
+        host.set_bar(self.bar_depth(), side);
         for (_, bar) in &self.bars {
+            bar.set_upright(self.upright());
             Self::paint(&bar.global::<Theme>(), dressed(all, "bar"));
         }
         for (theme, part) in [
@@ -411,8 +420,26 @@ impl Shell {
         self.paint_shots();
     }
 
-    fn bar_height(&self) -> u32 {
-        self.look["bar_height"].as_f64().unwrap_or(40.0).round() as u32
+    /// The bar is on the left or right.
+    fn upright(&self) -> bool {
+        self.look["bar_position"] == "left" || self.look["bar_position"] == "right"
+    }
+
+    fn bar_depth(&self) -> u32 {
+        let (name, usual) = match self.upright() {
+            true => ("bar_width", 56.0),
+            false => ("bar_height", 40.0),
+        };
+        self.look[name].as_f64().unwrap_or(usual).round() as u32
+    }
+
+    /// How long the bar is.
+    fn bar_length(&self, host: &HostOf) -> i32 {
+        if self.upright() {
+            host.height
+        } else {
+            host.width
+        }
     }
 
     fn paint(theme: &Theme, all: &Value) {
@@ -504,6 +531,7 @@ impl Shell {
             set_border_strong,
             set_opacity_ring,
             set_bar_height,
+            set_bar_width,
             set_size_button,
             set_size_button_small,
             set_size_row,
@@ -684,10 +712,12 @@ impl Shell {
         self.open_on = active_screen(&self.state);
         // Opened by a key: rise from where its part of the bar is.
         self.anchor = anchor.unwrap_or(match view {
-            "control" | "wifi" | "bt" | "system" => host.width as f32,
+            "control" | "wifi" | "bt" | "system" => self.bar_length(host) as f32,
             "hold" => 180.0,
-            "auto" | "log" | "build" => host.width as f32 - 420.0,
-            _ => host.width as f32 / 2.0,
+            "auto" | "log" | "build" => self.bar_length(host) as f32 - 420.0,
+            // High enough to have room for what is in it.
+            "find" | "clip" | "pad" | "paper" if self.upright() => host.height as f32 / 5.0,
+            _ => self.bar_length(host) as f32 / 2.0,
         });
         self.armed.clear();
         self.selected = 0;
@@ -729,7 +759,12 @@ impl Shell {
         }
         // Away first, so that a text field on it starts empty and focused.
         self.panel.set_view("".into());
-        let room = (host.height - 20 - self.bar_height() as i32).max(200) as f32;
+        let bar = if self.upright() {
+            0
+        } else {
+            self.bar_depth() as i32
+        };
+        let room = (host.height - 20 - bar).max(200) as f32;
         // There can be very many pictures, and the desktop should stay in view.
         let part = if ["paper", "share"].contains(&view) {
             0.72
@@ -776,17 +811,23 @@ impl Shell {
         // until then they have no height to measure.
         let _ = self.panel.show();
         let h = (self.panel.get_tall().ceil() as u32).max(40);
-        let (wide, x) = (host.width, self.anchor as i32 - w as i32 / 2);
-        let place = if x > wide - w as i32 - 36 {
-            Place::Right
-        } else if x < 36 {
-            Place::Left(0)
+        let whole = self.bar_length(host);
+        // Beside the bar its top stays where it is while it grows.
+        let (long, before) = match self.upright() {
+            true => (h as i32, 28),
+            false => (w as i32, w as i32 / 2),
+        };
+        let from = self.anchor as i32 - before;
+        let place = if from > whole - long - 36 {
+            Place::End
+        } else if from < 36 {
+            Place::Along(0)
         } else {
-            Place::Left(x)
+            Place::Along(from)
         };
         self.panel_at = match place {
-            Place::Left(x) => (x, w as i32),
-            _ => (wide - w as i32, w as i32),
+            Place::Along(from) => (from, long),
+            _ => (whole - long, long),
         };
         if host.is_open(PANEL) {
             host.arrange(PANEL, place, (w, h));
@@ -1527,7 +1568,7 @@ impl Shell {
         self.bar.set_quiet(self.quiet);
     }
 
-    /// On the right, or beside the panel if that is there.
+    /// At the end of the bar, or beside the panel if that is there.
     fn place_toast(&mut self, host: &mut HostOf) {
         if self.showing.is_none() {
             return host.close(TOAST);
@@ -1535,13 +1576,13 @@ impl Shell {
         widen(&self.toast_window, TOAST_WIDTH);
         let _ = self.toast.show();
         let size = (TOAST_WIDTH, (self.toast.get_tall().ceil() as u32).max(40));
-        let wide = TOAST_WIDTH as i32;
-        let (x, w) = self.panel_at;
-        let in_the_way = !self.view.is_empty() && x + w > host.width - wide - 36;
+        let long = if self.upright() { size.1 } else { size.0 } as i32;
+        let (from, panel) = self.panel_at;
+        let in_the_way = !self.view.is_empty() && from + panel > self.bar_length(host) - long - 36;
         let place = match in_the_way {
-            true if x > wide + 36 => Place::Left(x - wide - 36),
-            true => Place::Left(0),
-            false => Place::Right,
+            true if from > long + 36 => Place::Along(from - long - 36),
+            true => Place::Along(0),
+            false => Place::End,
         };
         if host.is_open(TOAST) {
             host.arrange(TOAST, place, size);
@@ -2088,7 +2129,7 @@ impl Shell {
                 bar_on(&screen),
                 &window,
                 Place::Bar,
-                (0, self.bar_height()),
+                (0, self.bar_depth()),
                 false,
             )?;
             bar.show()?;
@@ -2098,6 +2139,7 @@ impl Shell {
             });
             wire(&bar.global::<Act>(), &self.to);
             Self::paint(&bar.global::<Theme>(), dressed(&self.look, "bar"));
+            bar.set_upright(self.upright());
             self.bars.push((screen, bar));
         }
         let screens = self.state["screens"].as_array().cloned();
@@ -2254,18 +2296,20 @@ impl Shell {
                 let side = self.look[side].as_array();
                 side.is_some_and(|s| s.iter().any(|n| n == "shelf"))
             };
-            let x = if holds("bar_right") {
-                host.width - 200
+            let long = self.bar_length(host);
+            let along = if holds("bar_right") {
+                long - 200
             } else if holds("bar_middle") {
-                host.width / 2
+                long / 2
             } else {
                 (80 + 32 * count + 40 * shelf.len()) as i32
             };
-            let half = self.bar_height() as i32 / 2;
-            let y = if self.look["bar_position"] == "bottom" {
-                host.height - half
-            } else {
-                half
+            let half = self.bar_depth() as i32 / 2;
+            let (x, y) = match self.look["bar_position"].as_str() {
+                Some("bottom") => (along, host.height - half),
+                Some("left") => (half, along),
+                Some("right") => (host.width - half, along),
+                _ => (along, half),
             };
             let _ = knead::ask(&json!({ "request": "shelf_spot", "x": x, "y": y }));
         }

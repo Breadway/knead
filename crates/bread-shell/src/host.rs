@@ -12,6 +12,7 @@ use calloop::{
     timer::{TimeoutAction, Timer},
 };
 use calloop_wayland_source::WaylandSource;
+use knead_core::tree::Side;
 use slint::{
     LogicalPosition, LogicalSize, PhysicalSize, PlatformError, SharedString,
     platform::{
@@ -81,15 +82,15 @@ pub fn component<T>(
     Ok((made, window))
 }
 
-/// Where a surface goes, measured from the top of the screen.
+/// Where a surface goes, measured from the edge that the bar is on.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Place {
-    /// Across the top, keeping other windows out.
+    /// Along the whole edge, keeping other windows out.
     Bar,
-    /// This far from the left.
-    Left(i32),
-    /// Against the right edge.
-    Right,
+    /// Next to the bar, this far from its left or top end.
+    Along(i32),
+    /// Next to its other end.
+    End,
     /// In the middle of the bottom edge.
     Bottom,
     /// Over everything, the bar too.
@@ -139,8 +140,8 @@ pub struct Host<A: App> {
     /// The size of the screen being used, which panels open on.
     pub width: i32,
     pub height: i32,
-    /// The bar is at the bottom.
-    low: bool,
+    /// The edge that the bar is on.
+    side: Side,
 }
 
 pub fn run<A: App>(
@@ -174,7 +175,7 @@ pub fn run<A: App>(
         held: Modifiers::default(),
         width: 1920,
         height: 1080,
-        low: false,
+        side: Side::Top,
     };
     // The screens have to be known before the first bar is made.
     let mut queue = queue;
@@ -256,6 +257,11 @@ impl<A: App> Host<A> {
         keyboard: bool,
     ) -> Result<()> {
         let name = name.into();
+        let size = match place {
+            // Its length is up to the screen.
+            Place::Bar if self.upright() => (size.1, 0),
+            _ => size,
+        };
         let level = match place {
             Place::Whole | Place::At(..) => Layer::Overlay,
             _ => Layer::Top,
@@ -281,7 +287,7 @@ impl<A: App> Host<A> {
             layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         }
         match place {
-            Place::Bar => layer.set_exclusive_zone(size.1 as i32),
+            Place::Bar => layer.set_exclusive_zone(size.0.max(size.1) as i32),
             // Measured from the edges of the screen, not of the bar.
             Place::Whole | Place::At(..) => layer.set_exclusive_zone(-1),
             _ => {}
@@ -298,25 +304,38 @@ impl<A: App> Host<A> {
             configured: false,
         };
         use_scale(window, self.scale);
-        surface.arrange(self.low);
+        surface.arrange(self.side);
         surface.layer.commit();
         self.surfaces.push(surface);
         window.request_redraw();
         Ok(())
     }
 
-    /// Change how tall the bars are and which edge everything hangs from.
-    pub fn set_bar(&mut self, height: u32, low: bool) {
-        let turned = self.low != low;
-        self.low = low;
+    pub fn upright(&self) -> bool {
+        matches!(self.side, Side::Left | Side::Right)
+    }
+
+    /// Change how deep the bars are and which edge everything hangs from.
+    pub fn set_bar(&mut self, depth: u32, side: Side) {
+        let was = self.upright();
+        let turned = self.side != side;
+        self.side = side;
+        let upright = self.upright();
         for s in &mut self.surfaces {
-            let taller = s.place == Place::Bar && s.size.1 != height;
-            if taller {
-                s.size.1 = height;
-                s.layer.set_exclusive_zone(height as i32);
+            let old = if was { s.size.0 } else { s.size.1 };
+            let deeper = s.place == Place::Bar && (old != depth || was != upright);
+            if deeper {
+                s.size = match (upright, was == upright) {
+                    (true, true) => (depth, s.size.1),
+                    (false, true) => (s.size.0, depth),
+                    // Not drawn before the screen says how long it is.
+                    (true, false) => (depth, 0),
+                    (false, false) => (0, depth),
+                };
+                s.layer.set_exclusive_zone(depth as i32);
             }
-            if taller || turned {
-                s.arrange(low);
+            if deeper || turned {
+                s.arrange(side);
                 s.layer.commit();
                 s.window.request_redraw();
             }
@@ -330,7 +349,7 @@ impl<A: App> Host<A> {
         {
             let moved = s.size == size;
             (s.place, s.size) = (place, size);
-            s.arrange(self.low);
+            s.arrange(self.side);
             if moved && s.configured {
                 s.layer.commit();
             } else {
@@ -392,23 +411,31 @@ impl<A: App> Host<A> {
 }
 
 impl Surface {
-    fn arrange(&self, low: bool) {
-        let edge = if low { Anchor::BOTTOM } else { Anchor::TOP };
-        let (anchor, left) = match self.place {
-            Place::Whole => (Anchor::all(), 0),
-            Place::At(x, _) => (Anchor::TOP | Anchor::LEFT, x),
-            Place::Bar => (edge | Anchor::LEFT | Anchor::RIGHT, 0),
-            Place::Left(x) => (edge | Anchor::LEFT, x),
-            Place::Right => (edge | Anchor::RIGHT, 0),
-            Place::Bottom => (Anchor::BOTTOM, 0),
+    fn arrange(&self, side: Side) {
+        let upright = matches!(side, Side::Left | Side::Right);
+        let edge = match side {
+            Side::Top => Anchor::TOP,
+            Side::Bottom => Anchor::BOTTOM,
+            Side::Left => Anchor::LEFT,
+            Side::Right => Anchor::RIGHT,
+        };
+        let (start, end) = match upright {
+            true => (Anchor::TOP, Anchor::BOTTOM),
+            false => (Anchor::LEFT, Anchor::RIGHT),
+        };
+        let (anchor, (left, top)) = match self.place {
+            Place::Whole => (Anchor::all(), (0, 0)),
+            Place::At(x, y) => (Anchor::TOP | Anchor::LEFT, (x, y)),
+            Place::Bar => (edge | start | end, (0, 0)),
+            Place::Along(far) if upright => (edge | start, (0, far)),
+            Place::Along(far) => (edge | start, (far, 0)),
+            Place::End => (edge | end, (0, 0)),
+            Place::Bottom => (Anchor::BOTTOM, (0, 0)),
         };
         self.layer.set_anchor(anchor);
-        let top = match self.place {
-            Place::At(_, y) => y,
-            _ => 0,
-        };
         self.layer.set_margin(top, 0, 0, left);
         let (w, h) = match self.place {
+            Place::Bar if upright => (self.size.0, 0),
             Place::Bar => (0, self.size.1),
             Place::Whole => (0, 0),
             _ => self.size,
@@ -557,8 +584,9 @@ impl<A: App> LayerShellHandler for Host<A> {
             return;
         };
         let (w, h) = configure.new_size;
-        if s.place == Place::Bar && w > 0 {
-            s.size = (w, if h > 0 { h } else { s.size.1 });
+        if s.place == Place::Bar {
+            let or = |new, old| if new > 0 { new } else { old };
+            s.size = (or(w, s.size.0), or(h, s.size.1));
         }
         if s.place == Place::Whole && w > 0 && h > 0 {
             s.size = (w, h);

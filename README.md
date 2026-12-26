@@ -204,7 +204,9 @@ wallpaper. To try a theme until the config is next loaded, use
 These work in a theme, in `look.json`, over the socket and from Lua. What is in
 `look.json` wins over the theme:
 
-- `bar_position` is `"top"` or `"bottom"`. Panels and notifications follow it.
+- `bar_position` is `"top"`, `"bottom"`, `"left"` or `"right"`. Panels and
+  notifications follow it. At the sides `bar_left` is at the top, and
+  `bar_width` says how wide the bar is.
 - `bar_left`, `bar_middle` and `bar_right` list what is in the bar, in order.
   `bar_hidden` lists what to leave out, whatever the theme's order is, such as
   `["system", "automations"]`. The names are `workspaces`, `search`, `media`,

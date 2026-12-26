@@ -77,7 +77,9 @@ export global Showing {
     in-out property <bool> automations;
     // Something that can be dropped here is above.
     in-out property <bool> catching;
-    // What was clicked, and where its middle is.
+    // The bar is on the left or right.
+    in-out property <bool> upright;
+    // What was clicked, and where its middle is along the bar.
     callback pressed(string, length);
 }
 
@@ -220,6 +222,207 @@ component Thing inherits HorizontalLayout {
     if root.name == "control": Cell { icon: "panel"; label: "Control panel"; open: Showing.open == "control"; clicked(x) => { Showing.pressed("control", x); } }
 }
 
+// The same in a bar on the left or right, where there is no room for long words.
+component Stack inherits Rectangle {
+    in property <string> icon;
+    in property <image> picture;
+    in property <string> text;
+    in property <string> label;
+    in property <color> tint: Theme.fg;
+    in property <bool> open;
+    in property <bool> filled;
+    callback clicked(length);
+    x: Theme.space-tight;
+    width: Theme.bar-width - 2 * Theme.space-tight;
+    border-radius: Theme.radius-control;
+    background: open || press.has-hover ? Theme.raise2 : filled ? Theme.raise : transparent;
+    accessible-role: button;
+    accessible-label: label != "" ? label : text;
+    accessible-action-default => { root.clicked(root.absolute-position.y + root.height / 2); }
+    VerticalLayout {
+        padding-top: Theme.space-snug;
+        padding-bottom: Theme.space-snug;
+        spacing: Theme.space-tight;
+        if root.icon != "": HorizontalLayout { alignment: center; Glyph { name: root.icon; picture: root.picture; tint: root.tint; } }
+        if root.text != "": Words {
+            text: root.text;
+            color: root.tint;
+            font-size: Theme.text-note;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+    press := Press { clicked => { root.clicked(root.absolute-position.y + root.height / 2); } }
+}
+
+component StandingWidgets inherits VerticalLayout {
+    in property <[Widget]> widgets;
+    spacing: Theme.space-snug;
+    for widget in root.widgets: VerticalLayout {
+        accessible-role: text;
+        accessible-label: widget.label;
+        for row in min(1, widget.rows.length): VerticalLayout {
+            spacing: Theme.space-tight;
+            for part in widget.rows[row].parts: VerticalLayout {
+                spacing: Theme.space-tight;
+                if part.icon != "" || part.picture.width > 0: HorizontalLayout {
+                    alignment: center;
+                    Glyph { name: part.icon; picture: part.picture; tint: Theme.named(part.tint); }
+                }
+                if part.value >= 0: HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: Theme.bar-width - 2 * Theme.space-large;
+                        height: 6px;
+                        border-radius: Theme.radius-bar;
+                        background: Theme.raise2;
+                        Rectangle { x: 0; width: parent.width * clamp(part.value, 0, 1); border-radius: Theme.radius-bar; background: part.tint == "" ? Theme.accent : Theme.named(part.tint); }
+                    }
+                }
+                if part.text != "": Words {
+                    width: Theme.bar-width;
+                    text: part.text;
+                    color: Theme.named(part.tint);
+                    font-size: Theme.text-note;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                    Press { enabled: part.act != ""; clicked => { Act.run("widget:" + widget.id + " " + part.act); } }
+                }
+            }
+        }
+    }
+}
+
+component Standing inherits VerticalLayout {
+    in property <string> name;
+    spacing: Theme.space-tight;
+    if root.name == "workspaces": VerticalLayout {
+        spacing: Theme.space-adjacent;
+        for item in Showing.spaces: Rectangle {
+            height: item.active ? 40px : 30px;
+            accessible-role: button;
+            accessible-label: "Workspace " + item.number + (item.name == "" ? "" : ", " + item.name);
+            accessible-action-default => { Act.run("space:" + item.number); }
+            Rectangle {
+                width: Theme.size-bar-item + 6px;
+                border-radius: Theme.radius-control;
+                background: item.active ? Theme.accent : touch.has-hover ? Theme.raise2 : transparent;
+                Words {
+                    x: 0;
+                    width: parent.width - 5px;
+                    horizontal-alignment: center;
+                    text: item.number;
+                    color: item.active ? Theme.on : Theme.mute;
+                }
+                VerticalLayout {
+                    x: parent.width - 8px;
+                    width: 3px;
+                    spacing: Theme.space-adjacent;
+                    alignment: center;
+                    for _ in min(item.windows, 5): Rectangle {
+                        height: 3px;
+                        border-radius: Theme.radius-dot;
+                        background: item.active ? Theme.on : Theme.mute;
+                    }
+                }
+            }
+            touch := Press {
+                clicked => { Act.run("space:" + item.number); }
+                changed has-hover => { Act.run(self.has-hover ? "peek:" + item.number : "peek:"); }
+            }
+        }
+    }
+    if root.name == "search": Stack { icon: "search"; label: "Search"; open: Showing.open == "find"; clicked(y) => { Showing.pressed("find", y); } }
+    if root.name == "right_of_workspaces": StandingWidgets { widgets: Showing.by-spaces; }
+    if root.name == "media" && Showing.media != "": Stack {
+        icon: Showing.playing ? "music" : "play";
+        label: Showing.media;
+        open: Showing.open == "media";
+        clicked(y) => { Showing.pressed("media", y); }
+    }
+    for item in root.name == "shelf" ? Showing.shelf : []: Stack {
+        icon: item.icon;
+        picture: item.picture;
+        label: "Bring back " + item.title;
+        tint: Theme.accent;
+        filled: true;
+        clicked => { Act.run("show:" + item.id); }
+    }
+    if root.name == "held" && (Showing.held > 0 || Showing.catching): Stack {
+        icon: "tray";
+        text: Showing.catching ? "Drop here" : Showing.held;
+        tint: Showing.catching ? Theme.accent : Theme.fg;
+        label: "Drop shelf";
+        filled: true;
+        open: Showing.open == "hold" || Showing.catching;
+        clicked(y) => { Showing.pressed("hold", y); }
+    }
+    for item in root.name == "live" ? Showing.live : []: Stack {
+        icon: item.icon;
+        text: item.title;
+        filled: true;
+        open: Showing.open == "live:" + item.id;
+        clicked(y) => { Showing.pressed("live:" + item.id, y); }
+    }
+    if root.name == "left_of_clock": StandingWidgets { widgets: Showing.before-clock; }
+    if root.name == "clock" && Showing.leveling: VerticalLayout {
+        spacing: Theme.space-snug;
+        HorizontalLayout { alignment: center; Glyph { name: Showing.level-icon; } }
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 6px;
+                height: 110px;
+                border-radius: Theme.radius-bar;
+                background: Theme.raise2;
+                Rectangle {
+                    y: parent.height - self.height;
+                    height: parent.height * clamp(Showing.level, 0, 1);
+                    border-radius: Theme.radius-bar;
+                    background: Theme.accent;
+                }
+            }
+        }
+        Words { text: Showing.level-text; font-size: Theme.text-note; horizontal-alignment: center; }
+    }
+    if root.name == "clock" && !Showing.leveling: clock-stack := Rectangle {
+        x: Theme.space-tight;
+        width: Theme.bar-width - 2 * Theme.space-tight;
+        border-radius: Theme.radius-control;
+        background: Showing.open == "clock" || stack-press.has-hover ? Theme.raise2 : transparent;
+        accessible-role: button;
+        accessible-label: Showing.clock + ", " + Showing.date + ", " + Showing.count + " notifications";
+        accessible-action-default => { Showing.pressed("clock", clock-stack.absolute-position.y + clock-stack.height / 2); }
+        VerticalLayout {
+            padding-top: Theme.space-snug;
+            padding-bottom: Theme.space-snug;
+            spacing: Theme.space-tight;
+            Words { text: Showing.clock; font-size: Theme.text-clock; horizontal-alignment: center; }
+            Words { text: Showing.date; color: Theme.mute; font-size: Theme.text-note; horizontal-alignment: center; wrap: word-wrap; }
+            if Showing.quiet: HorizontalLayout { alignment: center; Glyph { name: "moon"; } }
+            if Showing.count > 0: HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 18px;
+                    width: max(18px, badge.preferred-width + 10px);
+                    border-radius: Theme.radius-chip;
+                    background: Theme.accent;
+                    badge := Words { text: Showing.count; color: Theme.on; font-size: Theme.text-badge; horizontal-alignment: center; }
+                }
+            }
+        }
+        stack-press := Press { clicked => { Showing.pressed("clock", clock-stack.absolute-position.y + clock-stack.height / 2); } }
+    }
+    if root.name == "right_of_clock": StandingWidgets { widgets: Showing.after-clock; }
+    if root.name == "automations" && Showing.automations: Stack { icon: "bolt"; label: "Automations"; open: Showing.open == "auto" || Showing.open == "log" || Showing.open == "build"; clicked(y) => { Showing.pressed("auto", y); } }
+    if root.name == "left_of_stats": StandingWidgets { widgets: Showing.by-stats; }
+    if root.name == "system": Stack { icon: "cpu"; text: Showing.vitals; label: "System, " + Showing.vitals; open: Showing.open == "system"; clicked(y) => { Showing.pressed("system", y); } }
+    if root.name == "bluetooth": Stack { icon: "bt"; label: "Bluetooth"; tint: Showing.bluetooth ? Theme.fg : Theme.mute; open: Showing.open == "bt"; clicked(y) => { Showing.pressed("bt", y); } }
+    if root.name == "wifi": Stack { icon: Showing.wifi; label: "Wi-Fi"; open: Showing.open == "wifi"; clicked(y) => { Showing.pressed("wifi", y); } }
+    if root.name == "battery" && Showing.battery != "": Stack { text: Showing.battery; label: "Battery, " + Showing.battery; tint: Showing.low ? Theme.red : Theme.fg; open: Showing.open == "power"; clicked(y) => { Showing.pressed("system", y); } }
+    if root.name == "control": Stack { icon: "panel"; label: "Control panel"; open: Showing.open == "control"; clicked(y) => { Showing.pressed("control", y); } }
+}
+
 export component Bar inherits Window {
     // The names of what is on each side.
     in-out property <[string]> left;
@@ -252,6 +455,7 @@ export component Bar inherits Window {
     in-out property <string> open <=> Showing.open;
     in-out property <bool> automations <=> Showing.automations;
     in-out property <bool> catching <=> Showing.catching;
+    in-out property <bool> upright <=> Showing.upright;
 
     title: "Bar";
     background: transparent;
@@ -260,7 +464,7 @@ export component Bar inherits Window {
     // Over and under everything in it.
     property <length> above: max(0px, (Theme.bar-height - Theme.size-bar-item) / 2);
 
-    HorizontalLayout {
+    if !root.upright: HorizontalLayout {
         padding-top: root.above;
         padding-bottom: root.above;
         padding-left: Theme.space-large;
@@ -270,7 +474,7 @@ export component Bar inherits Window {
         for name in root.left: Thing { name: name; }
     }
 
-    HorizontalLayout {
+    if !root.upright: HorizontalLayout {
         x: (parent.width - self.width) / 2;
         width: self.preferred-width;
         padding-top: root.above;
@@ -279,7 +483,7 @@ export component Bar inherits Window {
         for name in root.middle: Thing { name: name; }
     }
 
-    HorizontalLayout {
+    if !root.upright: HorizontalLayout {
         padding-top: root.above;
         padding-bottom: root.above;
         padding-left: Theme.space-compact;
@@ -287,5 +491,26 @@ export component Bar inherits Window {
         spacing: Theme.space-tight;
         alignment: end;
         for name in root.right: Thing { name: name; }
+    }
+
+    if root.upright: VerticalLayout {
+        padding-top: Theme.space-large;
+        spacing: Theme.space-snug;
+        alignment: start;
+        for name in root.left: Standing { name: name; }
+    }
+
+    if root.upright: VerticalLayout {
+        y: (parent.height - self.height) / 2;
+        height: self.preferred-height;
+        spacing: Theme.space-snug;
+        for name in root.middle: Standing { name: name; }
+    }
+
+    if root.upright: VerticalLayout {
+        padding-bottom: Theme.space-large;
+        spacing: Theme.space-snug;
+        alignment: end;
+        for name in root.right: Standing { name: name; }
     }
 }

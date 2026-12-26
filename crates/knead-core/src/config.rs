@@ -5,6 +5,7 @@ use crate::{
     action::Action,
     spring::{MOTIONS, SpringConfig},
     theme::{Theme, parse_rgba, readable, rgba},
+    tree::Side,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -247,8 +248,8 @@ pub struct Look {
     pub follow_mouse: Follow,
     /// Windows can be resized by their borders.
     pub resize_on_border: bool,
-    /// The bar is along the bottom of the screen.
-    pub bar_low: bool,
+    /// The edge of the screen that the bar is on.
+    pub bar_side: Side,
     /// Everything else Knead and the shell draw with.
     pub theme: Theme,
     /// The theme file chosen, if any.
@@ -315,7 +316,7 @@ impl Default for Look {
             bar_autohide: false,
             follow_mouse: Follow::Moves,
             resize_on_border: true,
-            bar_low: false,
+            bar_side: Side::Top,
             theme: Theme::default(),
             theme_name: String::new(),
             day_side: false,
@@ -384,10 +385,12 @@ impl Look {
             "layout" if value == "dwindle" => {}
             "layout" => return Err(format!("the layout {value} is not supported")),
             "bar_position" => {
-                self.bar_low = match value.as_str() {
-                    Some("top") => false,
-                    Some("bottom") => true,
-                    _ => return Err("bar_position must be top or bottom".into()),
+                self.bar_side = match value.as_str() {
+                    Some("top") => Side::Top,
+                    Some("bottom") => Side::Bottom,
+                    Some("left") => Side::Left,
+                    Some("right") => Side::Right,
+                    _ => return Err("bar_position must be top, bottom, left or right".into()),
                 }
             }
             "blur_size" => self.blur.size = number(0.0, 20.0)?,
@@ -546,7 +549,12 @@ impl Look {
             "bar_autohide": self.bar_autohide,
             "follow_mouse": self.follow_mouse as u8,
             "resize_on_border": self.resize_on_border,
-            "bar_position": if self.bar_low { "bottom" } else { "top" },
+            "bar_position": match self.bar_side {
+                Side::Top => "top",
+                Side::Bottom => "bottom",
+                Side::Left => "left",
+                Side::Right => "right",
+            },
             "theme": self.theme_name,
             "tone": if self.day_side { "light" } else { "dark" },
             "icon_theme": self.icon_theme,
@@ -565,6 +573,14 @@ impl Look {
             all.extend(self.theme.all());
         }
         all
+    }
+
+    /// How far the bar reaches into the screen.
+    pub fn bar_depth(&self) -> f64 {
+        match self.bar_side {
+            Side::Top | Side::Bottom => self.theme.bar_height,
+            Side::Left | Side::Right => self.theme.bar_width,
+        }
     }
 
     /// Dark or light, whichever can be read on top of the accent colour.
@@ -1068,7 +1084,7 @@ mod tests {
             look.all()["bar_right"],
             serde_json::json!(["system", "wifi"])
         );
-        assert!(look.bar_low);
+        assert_eq!(look.bar_side, Side::Bottom);
         look.set("motion", &"none".into()).unwrap();
         assert!(look.spring.instant);
         look.set("spring", &serde_json::json!({ "stiffness": 99 }))

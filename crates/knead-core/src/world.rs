@@ -490,20 +490,22 @@ impl World {
         let (side, between, below) = (60.0, 30.0, 54.0);
         let top = self.reserved[0] + 66.0;
         // The bar shows here even if it usually hides.
-        let bar = if self.look.bar_low {
-            self.look.theme.bar_height
-        } else {
-            0.0
+        let bar = |side: Side, reserved: f64| match self.look.bar_side == side {
+            true => self.look.bar_depth().max(reserved),
+            false => reserved,
         };
-        let room = s.h - top - 24.0 - bar.max(self.reserved[2]);
-        let scale = ((s.w - 2.0 * side - (c - 1.0) * between) / c / s.w)
+        let room = s.h - top - 24.0 - bar(Side::Bottom, self.reserved[2]);
+        let left = bar(Side::Left, self.reserved[3]);
+        let across = s.w - left - bar(Side::Right, self.reserved[1]);
+        let scale = ((across - 2.0 * side - (c - 1.0) * between) / c / s.w)
             .min((room - (r - 1.0) * below) / r / s.h)
             .clamp(0.05, 0.62);
         let row = index / columns;
         let here = columns.min(count - row * columns) as f64;
         let (w, h) = (s.w * scale, s.h * scale);
         let grid = Pose {
-            x: (s.w - here * w - (here - 1.0) * between) / 2.0
+            x: left
+                + (across - here * w - (here - 1.0) * between) / 2.0
                 + (index % columns) as f64 * (w + between),
             y: top + (room - r * h - (r - 1.0) * below) / 2.0 + row as f64 * (h + below),
             scale,
@@ -1409,9 +1411,9 @@ impl World {
             let (w, h) = (w * k, h * k);
             let used = &mut stacked[usize::from(corner.right)][usize::from(corner.bottom)];
             let x = if corner.right {
-                screen.w - w - 20.0
+                screen.w - self.reserved[1] - w - 20.0
             } else {
-                20.0
+                self.reserved[3] + 20.0
             };
             let y = if corner.bottom {
                 screen.h - self.reserved[2] - h - 20.0 - *used
@@ -1966,18 +1968,31 @@ impl World {
         self.relayout();
     }
 
-    /// How far down the screen something is, or up it if the bar is there.
-    pub fn from_bar_edge(&self, y: f64) -> f64 {
-        if self.look.bar_low {
-            self.screen.h - y
-        } else {
-            y
+    /// How far something is from the edge of the screen that the bar is on.
+    pub fn from_bar_edge(&self, p: Point) -> f64 {
+        match self.look.bar_side {
+            Side::Top => p.y,
+            Side::Bottom => self.screen.h - p.y,
+            Side::Left => p.x,
+            Side::Right => self.screen.w - p.x,
         }
     }
 
+    /// The middle of the bar, on this screen.
+    pub fn bar_middle(&self) -> Point {
+        let (s, half) = (self.screen, self.look.bar_depth() / 2.0);
+        let (x, y) = match self.look.bar_side {
+            Side::Top => (s.w / 2.0, half),
+            Side::Bottom => (s.w / 2.0, s.h - half),
+            Side::Left => (half, s.h / 2.0),
+            Side::Right => (s.w - half, s.h / 2.0),
+        };
+        Point { x, y }
+    }
+
     fn to_bar(&self, d: &Drag) -> bool {
-        let from_edge = self.from_bar_edge(d.pointer.y);
-        !self.over_open && !self.is_pip(d.id) && from_edge < self.look.theme.bar_height + BAR_EDGE
+        let from_edge = self.from_bar_edge(d.pointer);
+        !self.over_open && !self.is_pip(d.id) && from_edge < self.look.bar_depth() + BAR_EDGE
     }
 
     /// What dropping at a point would do: the workspace, how, and the space

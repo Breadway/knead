@@ -571,6 +571,45 @@ def arranged(keys):
     do("overview")
     time.sleep(0.7)
 
+    # On the sides
+    for side in ("left", "right"):
+        reply = put(bar_position=side)
+        # The room that all windows leave at the left and right.
+        room = lambda: (min(w["rect"]["x"] for w in smoke.placed_rects()), 1920 - max(w["rect"]["x"] + w["rect"]["w"] for w in smoke.placed_rects()))
+        wanted = (66, 10) if side == "left" else (10, 66)
+        check(f"the bar goes to the {side}, and windows make room", reply["ok"] and room() == wanted and rect()["y"] == 10 and rect()["h"] == 1180, (reply, room(), rect()))
+        # In a window if the bar is not there.
+        inside = 30 if side == "left" else 1890
+        behind = lambda: [at(inside, y) for y in (420, 780)]
+        with_bar = behind()
+        shot(side)
+        for name in ("control", "find", "clock", "system"):
+            do("panel", open=name)
+            time.sleep(0.9)
+            shot(f"{side}-{name}")
+            layer = next(l for l in ask({"request": "state"})["data"]["screens"][0]["layers"] if l["name"] == "bread-shell-panel")["rect"]
+            touches = layer["x"] == 56 if side == "left" else layer["x"] + layer["w"] == 1864
+            check(f"{name} comes out of its side", touches and layer["y"] >= 0 and layer["y"] + layer["h"] <= 1200, layer)
+            do("panel", open=name)
+            time.sleep(0.6)
+        notify("-t", "1500", "Over here", "Beside the bar")
+        time.sleep(0.9)
+        shot(f"{side}-notice")
+        check("notifications are there too", at(200 if side == "left" else 1720, 1170) != under)
+        time.sleep(1.5)
+        put(bar_autohide=True)
+        check("it can hide there", room() == (10, 10) and all(a != b for a, b in zip(behind(), with_bar)), (room(), behind(), with_bar))
+        keys.move(0 if side == "left" else 1919, 600)
+        time.sleep(0.8)
+        check("its edge brings it", behind() == with_bar, (behind(), with_bar))
+        keys.move(960, 600)
+        put(bar_autohide=False)
+        do("overview")
+        time.sleep(0.9)
+        shot(f"{side}-overview")
+        do("overview")
+        time.sleep(0.7)
+
     put(bar_position="top", bar_left=["clock"], bar_middle=["workspaces"], bar_right=["control", "battery"])
     shot("rearranged")
     put(bar_position="top", bar_right=["control", "battery"], bar_hidden=["control", "clock"])
