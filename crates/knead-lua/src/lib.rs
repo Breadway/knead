@@ -3,25 +3,22 @@
 //! Scripts never touch the compositor directly. They read a copy of its state
 //! and leave [`Effect`]s, which Knead carries out once the script has
 //! finished. A script that fails while loading therefore changes nothing.
+//!
+//! What scripts in breadd have as well comes from `bread_lua`.
 
 mod limit;
 
-use std::{
-    cell::RefCell,
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-    rc::Rc,
-    time::Duration,
-};
+use std::{cell::RefCell, collections::BTreeMap, path::Path, rc::Rc, time::Duration};
 
+use bread_lua::{matches_pattern, to_lua};
 use knead_core::{
     Action,
     config::{self, Bind, Look, Mods, Trigger},
 };
 use limit::Limit;
 use mlua::{
-    Error, Function, Lua, LuaOptions, LuaSerdeExt, RegistryKey, SerializeOptions, StdLib, Table,
-    Value as LuaValue, Variadic,
+    Error, Function, Lua, LuaOptions, LuaSerdeExt, RegistryKey, StdLib, Table, Value as LuaValue,
+    Variadic,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -31,9 +28,6 @@ const LOAD_TIME: Duration = Duration::from_millis(500);
 const CALL_TIME: Duration = Duration::from_millis(50);
 const MEMORY: usize = 64 * 1024 * 1024;
 const MAX_FILE: u64 = 1024 * 1024;
-/// Repeating faster than this would only waste battery.
-const MIN_INTERVAL: u64 = 10;
-
 /// Something a script asked for.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
@@ -124,7 +118,7 @@ impl Runtime {
         self.shared.borrow().callbacks.values().any(|c| {
             c.pattern
                 .as_deref()
-                .is_some_and(|pattern| matches(pattern, event))
+                .is_some_and(|pattern| matches_pattern(pattern, event))
         })
     }
 
@@ -135,11 +129,18 @@ impl Runtime {
             .borrow()
             .callbacks
             .iter()
-            .filter(|(_, c)| c.pattern.as_deref().is_some_and(|p| matches(p, event)))
+            .filter(|(_, c)| {
+                c.pattern
+                    .as_deref()
+                    .is_some_and(|p| matches_pattern(p, event))
+            })
             .map(|(id, _)| *id)
             .collect();
         self.shared.borrow_mut().state = state;
-        let message = serde_json::json!({ "event": event, "data": data, "source": "Knead" });
+        let message = serde_json::json!({
+            "event": event, "data": data, "source": "Knead",
+            "timestamp": bread_lua::now_unix_ms(),
+        });
         ids.into_iter()
             .filter_map(|id| self.run(id, &message).err())
             .collect()
@@ -192,8 +193,18 @@ impl Runtime {
 
 /// The first line of the real cause, without Lua's stack trace.
 fn explain(error: &Error) -> String {
+    let why = first_line(error);
+    match bread_lua::only_in_breadd(&why) {
+        Some(name) => {
+            format!("{why}. bread.{name} is only in breadd, so this belongs in ~/.config/bread")
+        }
+        None => why,
+    }
+}
+
+fn first_line(error: &Error) -> String {
     match error {
-        Error::CallbackError { cause, .. } => explain(cause),
+        Error::CallbackError { cause, .. } => first_line(cause),
         Error::MemoryError(_) => "used too much memory".into(),
         other => {
             let text = other.to_string();
@@ -203,36 +214,8 @@ fn explain(error: &Error) -> String {
     }
 }
 
-fn to_lua<'lua>(lua: &'lua Lua, value: &Value) -> mlua::Result<LuaValue<'lua>> {
-    // Missing things are nil in Lua, not a special null value.
-    let options = SerializeOptions::new()
-        .serialize_none_to_null(false)
-        .serialize_unit_to_null(false)
-        .set_array_metatable(false);
-    lua.to_value_with(value, options)
-}
-
 fn fail(message: impl std::fmt::Display) -> Error {
     Error::RuntimeError(message.to_string())
-}
-
-fn expand(path: &str) -> PathBuf {
-    match (path.strip_prefix('~'), std::env::var_os("HOME")) {
-        (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {
-            Path::new(&home).join(rest.trim_start_matches('/'))
-        }
-        _ => path.into(),
-    }
-}
-
-fn read(path: &str) -> Option<String> {
-    let path = expand(path);
-    // Reading a pipe or device could wait for ever.
-    let info = std::fs::metadata(&path).ok()?;
-    if !info.is_file() || info.len() > MAX_FILE {
-        return None;
-    }
-    std::fs::read_to_string(path).ok()
 }
 
 fn prepare(dir: &Path, shared: &Handle) -> mlua::Result<(Lua, Limit)> {
@@ -252,6 +235,11 @@ fn prepare(dir: &Path, shared: &Handle) -> mlua::Result<(Lua, Limit)> {
         let bread = lua.create_table()?;
         events(&lua, &bread, shared)?;
         tools(&lua, &bread, shared)?;
+        bread_lua::install_helpers(&lua, &bread)?;
+        bread_lua::install_logging(&lua, &bread, |level, text| match level {
+            "log" => tracing::info!("script: {text}"),
+            _ => tracing::warn!("script: {text}"),
+        })?;
         bread.set("knead", knead(&lua, shared)?)?;
         lua.globals().set("bread", bread.clone())?;
         lua.load(include_str!("prelude.lua"))
@@ -274,18 +262,11 @@ fn events(lua: &Lua, bread: &Table, shared: &Handle) -> mlua::Result<()> {
     for (name, repeat) in [("after", false), ("every", true)] {
         let handle = shared.clone();
         let start = move |lua: &Lua, (delay, function): (f64, Function)| {
-            if !(0.0..=1e10).contains(&delay) {
-                return Err(fail("the delay must be a number of milliseconds"));
-            }
-            let least = if repeat { MIN_INTERVAL } else { 0 };
+            let delay = bread_lua::delay(delay, repeat)?;
             let key = lua.create_registry_value(function)?;
             let mut shared = handle.borrow_mut();
             let id = shared.add(key, None, !repeat);
-            shared.effects.push(Effect::Timer {
-                id,
-                delay: Duration::from_millis((delay as u64).max(least)),
-                repeat,
-            });
+            shared.effects.push(Effect::Timer { id, delay, repeat });
             Ok(id)
         };
         bread.set(name, lua.create_function(start)?)?;
@@ -304,7 +285,7 @@ fn events(lua: &Lua, bread: &Table, shared: &Handle) -> mlua::Result<()> {
 
     let handle = shared.clone();
     let emit = move |lua: &Lua, (event, data): (String, LuaValue)| {
-        let data = lua.from_value(data)?;
+        let data = bread_lua::event_data(lua, data);
         let mut shared = handle.borrow_mut();
         shared.effects.push(Effect::Emit { event, data });
         Ok(())
@@ -320,27 +301,6 @@ struct NotifyOptions {
 }
 
 fn tools(lua: &Lua, bread: &Table, shared: &Handle) -> mlua::Result<()> {
-    let text = |lua: &Lua, value: LuaValue| -> mlua::Result<String> {
-        Ok(lua.coerce_string(value.clone())?.map_or_else(
-            || format!("{value:?}"),
-            |s| s.to_string_lossy().into_owned(),
-        ))
-    };
-    bread.set(
-        "log",
-        lua.create_function(move |lua, v| {
-            tracing::info!("script: {}", text(lua, v)?);
-            Ok(())
-        })?,
-    )?;
-    for name in ["warn", "error"] {
-        let log = lua.create_function(move |lua, v| {
-            tracing::warn!("script: {}", text(lua, v)?);
-            Ok(())
-        })?;
-        bread.set(name, log)?;
-    }
-
     let handle = shared.clone();
     let exec = move |_: &Lua, command: String| {
         let action = Action::Exec { command };
@@ -369,9 +329,7 @@ fn tools(lua: &Lua, bread: &Table, shared: &Handle) -> mlua::Result<()> {
     let handle = shared.clone();
     let get = lua.create_function(move |lua, path: String| {
         let shared = handle.borrow();
-        let found = path
-            .split('.')
-            .try_fold(&shared.state, |value, part| value.get(part));
+        let found = bread_lua::lookup(&shared.state, &path);
         to_lua(lua, found.unwrap_or(&Value::Null))
     })?;
     state.set("get", get)?;
@@ -384,33 +342,8 @@ fn tools(lua: &Lua, bread: &Table, shared: &Handle) -> mlua::Result<()> {
     }
     bread.set("state", state)?;
 
-    let fs = lua.create_table()?;
-    fs.set("read", lua.create_function(|_, p: String| Ok(read(&p)))?)?;
-    fs.set(
-        "exists",
-        lua.create_function(|_, p: String| Ok(expand(&p).exists()))?,
-    )?;
-    fs.set(
-        "expand",
-        lua.create_function(|_, p: String| Ok(expand(&p).display().to_string()))?,
-    )?;
-    bread.set("fs", fs)?;
-
-    let json = lua.create_table()?;
-    let decode = lua.create_function(|lua, text: String| {
-        let value = serde_json::from_str(&text).unwrap_or(Value::Null);
-        to_lua(lua, &value)
-    })?;
-    json.set("decode", decode)?;
-    bread.set("json", json)?;
-
-    let machine = lua.create_table()?;
-    let name = |_: &Lua, (): ()| {
-        let name = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
-        Ok(name.trim().to_owned())
-    };
-    machine.set("name", lua.create_function(name)?)?;
-    bread.set("machine", machine)
+    bread.set("fs", bread_lua::reading(lua, MAX_FILE)?)?;
+    bread.set("machine", bread_lua::machine(lua)?)
 }
 
 /// The parts that only Knead has.
@@ -498,38 +431,6 @@ fn knead<'lua>(lua: &'lua Lua, shared: &Handle) -> mlua::Result<Table<'lua>> {
     };
     knead.set("act", lua.create_function(act)?)?;
     Ok(knead)
-}
-
-/// bread's event patterns: `*` stays within one part of a name, `**` does not,
-/// and `?` is any single character.
-fn matches(pattern: &str, event: &str) -> bool {
-    let (pattern, event) = (pattern.as_bytes(), event.as_bytes());
-    // `reached[i]` means the pattern so far can match the first `i` bytes.
-    let mut reached = vec![false; event.len() + 1];
-    reached[0] = true;
-    let mut at = 0;
-    while at < pattern.len() {
-        let mut next = vec![false; event.len() + 1];
-        if pattern[at] == b'*' {
-            let deep = pattern.get(at + 1) == Some(&b'*');
-            at += usize::from(deep);
-            next[0] = reached[0];
-            for i in 0..event.len() {
-                next[i + 1] = reached[i + 1] || (next[i] && (deep || event[i] != b'.'));
-            }
-        } else {
-            for i in 0..event.len() {
-                let same = match pattern[at] {
-                    b'?' => event[i] != b'.',
-                    byte => event[i] == byte,
-                };
-                next[i + 1] = reached[i] && same;
-            }
-        }
-        reached = next;
-        at += 1;
-    }
-    reached[event.len()]
 }
 
 #[cfg(test)]
@@ -691,13 +592,49 @@ mod tests {
         assert!(!runtime.listens("never"));
     }
 
+    /// The script that breadd and its module host have to pass as well.
     #[test]
-    fn patterns_match_as_in_breadd() {
-        assert!(matches("bread.device.*", "bread.device.dock"));
-        assert!(!matches("bread.device.*", "bread.device.dock.connected"));
-        assert!(matches("bread.device.**", "bread.device.dock.connected"));
-        assert!(matches("bread.monitor.?", "bread.monitor.1"));
-        assert!(!matches("bread.monitor.?", "bread.monitor.12"));
-        assert!(!matches("bread", "bread.monitor"));
+    fn the_shared_api_is_the_same_as_in_breadd() {
+        let runtime = load(bread_lua::SAME).unwrap();
+        // Timers by when they are due, in a time of our own.
+        let mut timers: Vec<(Duration, u64, Option<Duration>)> = Vec::new();
+        let mut now = Duration::ZERO;
+        for _ in 0..500 {
+            for effect in runtime.take() {
+                match effect {
+                    Effect::Timer { id, delay, repeat } => {
+                        timers.push((now + delay, id, repeat.then_some(delay)));
+                    }
+                    Effect::Cancel(id) => timers.retain(|t| t.1 != id),
+                    Effect::Emit { event, data } if event == "bread.same.done" => {
+                        assert_eq!(data["count"], 0, "{}", data["failed"]);
+                        return;
+                    }
+                    Effect::Emit { event, data } => {
+                        let errors = runtime.fire(&event, &data, Value::Null);
+                        assert!(errors.is_empty(), "{errors:?}");
+                    }
+                    other => panic!("{other:?}"),
+                }
+            }
+            timers.sort();
+            if timers.is_empty() {
+                continue;
+            }
+            let (due, id, again) = timers.remove(0);
+            now = due;
+            if let Some(delay) = again {
+                timers.push((now + delay, id, again));
+            }
+            runtime.call(id, Value::Null).unwrap();
+        }
+        panic!("it never finished");
+    }
+
+    #[test]
+    fn what_belongs_in_breadd_is_said_so() {
+        let error = load("bread.widget.register({})").err().unwrap();
+        assert!(error.contains("init.lua:1:"), "{error}");
+        assert!(error.ends_with("belongs in ~/.config/bread"), "{error}");
     }
 }

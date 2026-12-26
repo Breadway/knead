@@ -175,6 +175,8 @@ pub struct Knead {
 
     pub seat: Seat<Knead>,
     pub held: Held,
+    /// This is only the login screen: see `main::login`.
+    pub login: bool,
     pub pointer_at: Point<f64, Logical>,
     pub stats: Stats,
     timed_frames: u32,
@@ -248,6 +250,7 @@ impl Knead {
         events: &EventLoop<'static, Self>,
         display: Display<Self>,
         on_console: bool,
+        login: bool,
     ) -> Result<Self> {
         let dh = display.handle();
         let handle = events.handle();
@@ -370,6 +373,7 @@ impl Knead {
             typing: Typing::new(&dh),
             seat,
             held: Held::default(),
+            login: false,
             pointer_at: (0.0, 0.0).into(),
             stats: Stats::default(),
             timed_frames: 0,
@@ -411,6 +415,7 @@ impl Knead {
         state.watch_battery_saver();
         state.apply_effects();
         state.resized();
+        state.login = login;
         state.start_config();
         state.use_monitors();
         info!(
@@ -861,7 +866,27 @@ impl Knead {
         theme.into_iter().chain(size).collect()
     }
 
+    /// The program that asks who it is. It speaks to greetd itself.
+    pub fn start_login(&self, command: &[String]) -> Result<std::process::Child> {
+        let mut program = Command::new(&command[0]);
+        program
+            .args(&command[1..])
+            .envs(self.pointer_for_apps())
+            .env("WAYLAND_DISPLAY", &self.socket)
+            .env("XDG_SESSION_TYPE", "wayland")
+            .env_remove("DISPLAY")
+            .stdin(Stdio::null());
+        program
+            .spawn()
+            .with_context(|| format!("could not start {}", command[0]))
+    }
+
     pub fn spawn(&self, command: &[String]) {
+        if self.login {
+            warn!("not started before logging in: {command:?}");
+            return;
+        }
+
         // The outer shell exits at once, so nothing is left for us to reap.
         let result = crate::keeper::without_ours(&mut Command::new("sh"))
             .args(["-c", "\"$@\" &", "sh"])

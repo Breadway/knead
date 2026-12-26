@@ -223,6 +223,14 @@ fn load(state: Value) -> Loaded {
 impl Knead {
     /// The first load uses whatever works, since there is nothing to go back to.
     pub fn start_config(&mut self) {
+        if self.login {
+            // Only how things look, and how the keyboard and mouse work.
+            let mut loaded = load(self.script_state());
+            loaded.runtime = None;
+            self.use_config(loaded);
+            self.binds.clear();
+            return;
+        }
         let loaded = load(self.script_state());
         self.scripts.error = join(&loaded.problems);
         self.use_config(loaded);

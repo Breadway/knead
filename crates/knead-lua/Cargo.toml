@@ -8,6 +8,8 @@ publish.workspace = true
 description = "Runs the user's Lua inside Knead, with limits"
 
 [dependencies]
+# By commit until a release of bread has it.
+bread-lua = { git = "https://git.breadway.dev/Breadway/bread", rev = "42b200dbe60ee9cbd822be8760500718e89422c4" }
 knead-core.workspace = true
 mlua = { version = "0.9", features = ["lua54", "vendored", "serialize"] }
 serde.workspace = true

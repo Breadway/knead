@@ -50,6 +50,9 @@ const USAGE: &str = "Usage:
                        Run, and start COMMAND inside. This opens a window on a
                        desktop, and uses the whole screen on a console, where
                        Ctrl+Alt+Backspace quits
+  knead --login COMMAND...
+                       Show only the login screen that COMMAND opens, and end
+                       when it does. For greetd: see data/knead-greeter
   knead msg JSON       Send one request to a running Knead
   knead screen on|off  Turn every screen on or off";
 
@@ -78,6 +81,8 @@ fn main() -> ExitCode {
             Some("off") => message(&[r#"{"request":"screens","on":false}"#.into()]),
             _ => Err(anyhow!("{USAGE}")),
         },
+        // greetd starts it again if it crashes.
+        Some("--login") if args.len() > 1 => login(&args[1..]),
         first if keeper::pid().is_none() && wants_keeper() => {
             let limited = first == Some("--quit-after");
             keeper::keep(
@@ -132,7 +137,7 @@ fn wants_keeper() -> bool {
     }
 }
 
-fn run(command: &[String], limit: Option<Duration>) -> Result<ExitCode> {
+fn logging() {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("KNEAD_LOG")
@@ -140,12 +145,16 @@ fn run(command: &[String], limit: Option<Duration>) -> Result<ExitCode> {
         )
         .with_writer(std::io::stderr)
         .init();
+}
+
+fn run(command: &[String], limit: Option<Duration>) -> Result<ExitCode> {
+    logging();
     let on_console = on_console();
     let mut events: EventLoop<Knead> = EventLoop::try_new()?;
     if let Some(wait) = limit {
         quit_after(wait, events.get_signal());
     }
-    let mut state = Knead::new(&events, Display::new()?, on_console)?;
+    let mut state = Knead::new(&events, Display::new()?, on_console, false)?;
     state.listen_for_x11();
     if on_console {
         sleep::listen(&events.handle());
@@ -167,6 +176,28 @@ fn run(command: &[String], limit: Option<Duration>) -> Result<ExitCode> {
     state.hand_back();
     ended?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Whoever is there has not logged in, so nothing but the login screen may run:
+/// no keys of ours, no scripts and no bar.
+fn login(command: &[String]) -> Result<ExitCode> {
+    logging();
+    let mut events: EventLoop<Knead> = EventLoop::try_new()?;
+    let mut state = Knead::new(&events, Display::new()?, on_console(), true)?;
+    let mut child = state.start_login(command)?;
+    let signal = events.get_signal();
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tell.send(child.wait());
+        signal.stop();
+        signal.wakeup();
+    });
+    events.run(None, &mut state, Knead::after_events)?;
+    // Nothing if Knead was stopped first.
+    match told.try_recv() {
+        Ok(Ok(status)) if !status.success() => bail!("the login screen failed: {status}"),
+        _ => Ok(ExitCode::SUCCESS),
+    }
 }
 
 /// The Knead this was started in, or else any that is running: breadd runs

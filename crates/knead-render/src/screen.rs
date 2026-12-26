@@ -27,7 +27,9 @@ use smithay::{
     },
     output::{Mode, Output, OutputModeSource, PhysicalProperties, Subpixel},
     reexports::{
-        drm::control::{Device as _, Mode as DrmMode, ModeFlags, ModeTypeFlags, connector, crtc},
+        drm::control::{
+            Device as ControlDevice, Mode as DrmMode, ModeFlags, ModeTypeFlags, connector, crtc,
+        },
         wayland_server::protocol::wl_shm,
     },
     utils::{DeviceFd, Physical, Rectangle, Scale, Size, Transform},
@@ -171,13 +173,35 @@ fn mode_for(info: &connector::Info, wanted: &Wanted) -> Option<DrmMode> {
     asked.or_else(preferred).or_else(fastest).map(|m| **m)
 }
 
-fn plugged_in(device: &DrmDevice) -> Result<Vec<connector::Info>> {
+fn plugged_in(device: &impl ControlDevice) -> Result<Vec<connector::Info>> {
     let all = device.resource_handles()?;
     let read = |c: &connector::Handle| device.get_connector(*c, true).ok();
     let found = all.connectors().iter().filter_map(read);
     Ok(found
         .filter(|c| c.state() == connector::State::Connected && usable(c).next().is_some())
         .collect())
+}
+
+/// Whether every screen already shows what is planned, and no other one is on.
+/// Then none has to go dark for a moment, such as after logging in.
+fn is_set_up(device: &impl ControlDevice, infos: &[connector::Info], plans: &[Plan]) -> bool {
+    let Ok(all) = device.resource_handles() else {
+        return false;
+    };
+    let shows = |crtc: &crtc::Handle| device.get_crtc(*crtc).ok()?.mode();
+    let on = all.crtcs().iter().filter(|c| shows(c).is_some()).count();
+    let mut used = Vec::new();
+    let mut wanted = plans.iter().flat_map(|p| &p.screens);
+    wanted.all(|wanted| {
+        let info = infos.iter().find(|i| name_of(i) == wanted.name);
+        let crtc = info.and_then(|i| device.get_encoder(i.current_encoder()?).ok()?.crtc());
+        let (Some(info), Some(crtc)) = (info, crtc) else {
+            return false;
+        };
+        let new = !used.contains(&crtc);
+        used.push(crtc);
+        new && shows(&crtc).is_some() && shows(&crtc) == mode_for(info, wanted)
+    }) && on == used.len()
 }
 
 fn describe(info: &connector::Info) -> Found {
@@ -215,8 +239,12 @@ impl Screen {
         plans: impl FnOnce(&[Found]) -> Vec<Plan>,
     ) -> Result<(Self, DrmDeviceNotifier)> {
         let fd = DrmDeviceFd::new(DeviceFd::from(fd));
+        let infos = plugged_in(&fd)?;
+        let plans = plans(&infos.iter().map(describe).collect::<Vec<_>>());
+        let keep = is_set_up(&fd, &infos, &plans);
+        info!(keep, "opening the screens");
         let (device, notifier) =
-            DrmDevice::new(fd.clone(), true).context("could not use the graphics card")?;
+            DrmDevice::new(fd.clone(), !keep).context("could not use the graphics card")?;
         let gbm = GbmDevice::new(fd)?;
         // SAFETY: the card stays open for as long as `gbm` and its copies.
         let display = unsafe { EGLDisplay::new(gbm.clone()) }?;
@@ -243,7 +271,6 @@ impl Screen {
             drawn_tints: HashMap::new(),
             dark: false,
         };
-        let plans = plans(&screen.found()?);
         if plans.is_empty() {
             bail!("no screen is plugged in");
         }
