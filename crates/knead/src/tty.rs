@@ -205,20 +205,23 @@ impl Knead {
         }
         // Screens may have come or gone in the meantime.
         self.use_monitors();
-        self.redraw_queued = false;
-        self.queue_redraw();
+        self.on_each(|state| {
+            state.frames.queued = false;
+            state.queue_redraw();
+        });
     }
 
     /// The last frame is on the screen, so the next one can be drawn.
     fn presented(&mut self, crtc: crtc::Handle) {
-        let mut behind = false;
-        if let Some(screen) = self.gfx.screen() {
-            screen.presented(crtc);
-            behind = screen.behind();
-        }
-        if self.redraw_queued || behind {
-            self.redraw();
-        }
+        let Some(main) = self.gfx.screen().and_then(|s| s.presented(crtc)) else {
+            return;
+        };
+        self.on(&main, |state| {
+            let behind = state.gfx.screen().is_some_and(|s| s.behind(&main));
+            if state.frames.queued || behind {
+                state.redraw();
+            }
+        });
     }
 }
 

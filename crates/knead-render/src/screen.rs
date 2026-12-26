@@ -446,9 +446,9 @@ impl Screen {
         self.active && self.heads.iter().any(|h| h.pending)
     }
 
-    /// A screen still shows an older picture than the others.
-    pub fn behind(&self) -> bool {
-        self.active && self.heads.iter().any(|h| h.stale)
+    /// A screen still shows an older picture than others that mirror it.
+    pub fn behind(&self, main: &str) -> bool {
+        self.active && self.heads.iter().any(|h| h.main == main && h.stale)
     }
 
     /// The last frame is on the screen. Says which picture it was.

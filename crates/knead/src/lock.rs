@@ -43,7 +43,7 @@ pub struct Lock {
     owner: Option<ExtSessionLockV1>,
     /// Told that the screen is locked once it really is.
     waiting: Option<SessionLocker>,
-    surface: Option<LockSurface>,
+    pub surface: Option<LockSurface>,
     /// When a locker was last started.
     started: Option<Instant>,
     restarting: bool,

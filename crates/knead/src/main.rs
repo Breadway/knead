@@ -1,6 +1,7 @@
 //! Knead, the Bread OS compositor.
 
 mod capture;
+mod desk;
 mod focus;
 mod handlers;
 mod input;
