@@ -161,6 +161,8 @@ pub struct Effects {
     pub clear: [f32; 4],
     /// The family Knead's own text is drawn in.
     pub font: String,
+    /// The pointer's theme and size. Empty and 0 are what the environment says.
+    pub pointer: (String, u32),
     /// Size of the curves where a joined shape meets its neighbours.
     pub curve: f64,
 }
@@ -172,6 +174,7 @@ impl Default for Effects {
             shadow: None,
             blur: None,
             clear: [0.043, 0.063, 0.075, 1.0],
+            pointer: (String::new(), 0),
             font: "Varela Round".into(),
             curve: 16.0,
         }
@@ -543,7 +546,13 @@ impl SceneBuilder {
             ));
             return;
         }
-        let pointers = self.pointers.get_or_insert_with(Pointers::new);
+        let wanted = &self.effects.pointer;
+        if self.pointers.as_ref().is_some_and(|p| p.asked != *wanted) {
+            self.pointers = None;
+        }
+        let pointers = self
+            .pointers
+            .get_or_insert_with(|| Pointers::new(wanted.clone()));
         let shape = pointers.get(pointer.shape, scale);
         let made = MemoryRenderBufferRenderElement::from_buffer(
             renderer,

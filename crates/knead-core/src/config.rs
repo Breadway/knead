@@ -4,7 +4,7 @@
 use crate::{
     action::Action,
     spring::{MOTIONS, SpringConfig},
-    theme::{Theme, parse_rgba, rgba},
+    theme::{Theme, parse_rgba, readable, rgba},
 };
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -177,8 +177,12 @@ pub fn parse_binds(text: &str) -> anyhow::Result<(Vec<Bind>, Vec<String>)> {
 
 /// The parts of the shell that can look different from the rest.
 const PARTS: [&str; 5] = ["bar", "panel", "notices", "hints", "capture"];
+/// What can make a sound.
+const SOUNDS: [&str; 5] = ["notice", "urgent", "timer", "shot", "volume"];
 /// How values start that are not drawn by any part of the shell.
-const WHOLE: [&str; 7] = [
+const WHOLE: [&str; 9] = [
+    "pointer_",
+    "sound_",
     "bar_",
     "tab_",
     "drop_",
@@ -236,6 +240,20 @@ pub struct Look {
     pub theme: Theme,
     /// The theme file chosen, if any.
     pub theme_name: String,
+    /// The light side of the theme is used.
+    pub day_side: bool,
+    /// The text colour as it was asked for, before it was made readable.
+    pub(crate) asked_text: [f32; 4],
+    /// The theme that app icons come from, or none in particular.
+    pub icon_theme: String,
+    /// The mouse pointer's theme, or what the environment says.
+    pub pointer_theme: String,
+    /// Where the sounds come from. No theme, no sounds.
+    pub sound_theme: String,
+    /// Other sounds than the usual ones, by what happened.
+    pub sounds: BTreeMap<String, String>,
+    /// Other drawings for the shell's own icons.
+    pub glyphs: BTreeMap<String, String>,
     /// What is at the left, in the middle and at the right of the bar.
     pub bar: [Vec<String>; 3],
     /// Values that are different in one part of the shell.
@@ -283,6 +301,13 @@ impl Default for Look {
             bar_low: false,
             theme: Theme::default(),
             theme_name: String::new(),
+            day_side: false,
+            asked_text: [0.91, 0.945, 0.937, 1.0],
+            icon_theme: String::new(),
+            pointer_theme: String::new(),
+            sound_theme: String::new(),
+            sounds: BTreeMap::new(),
+            glyphs: BTreeMap::new(),
             bar: BAR.map(|side| side.iter().map(|&name| name.into()).collect()),
             parts_set: Map::new(),
             parts: BTreeMap::new(),
@@ -320,7 +345,7 @@ impl Look {
             "active_border" => self.active_border = colour()?,
             "inactive_border" => self.inactive_border = colour()?,
             "panel_colour" => self.panel = colour()?,
-            "text_colour" => self.text = colour()?,
+            "text_colour" => self.asked_text = colour()?,
             "rounding" => self.rounding = number(0.0, 100.0)?,
             "shadow_enabled" => self.shadow_enabled = on()?,
             "shadow_range" => self.shadow.range = number(0.0, 100.0)?,
@@ -354,6 +379,30 @@ impl Look {
                 let parts = value.as_object().ok_or("parts must be a table")?;
                 self.parts_set = self.check_parts(parts)?;
             }
+            "tone" => match value.as_str().map(str::to_lowercase).as_deref() {
+                Some("light") => self.day_side = true,
+                Some("dark") => self.day_side = false,
+                _ => return Err("tone must be light or dark".into()),
+            },
+            "icon_theme" => self.icon_theme = parse_name(key, value)?,
+            "pointer_theme" => self.pointer_theme = parse_name(key, value)?,
+            "sound_theme" => self.sound_theme = parse_name(key, value)?,
+            "sounds" => {
+                let all = parse_words(key, value)?;
+                if let Some(name) = all.keys().find(|n| !SOUNDS.contains(&n.as_str())) {
+                    let known = SOUNDS.join(", ");
+                    return Err(format!("there is no sound for {name}: use {known}"));
+                }
+                self.sounds = all;
+            }
+            "glyphs" => {
+                let all = parse_words(key, value)?;
+                let path = |c: char| "MmLlHhVvCcSsQqTtAaZz0123456789eE+-., ".contains(c);
+                if let Some((name, _)) = all.iter().find(|(_, d)| !d.chars().all(path)) {
+                    return Err(format!("the glyph {name} is not the path of a drawing"));
+                }
+                self.glyphs = all;
+            }
             "wallpaper" => {
                 self.wallpaper = value
                     .as_str()
@@ -377,6 +426,7 @@ impl Look {
     }
 
     fn sync_derived(&mut self) {
+        self.text = readable(self.asked_text, self.panel, self.theme.contrast);
         self.theme.sync(self.panel, self.text, self.active_border);
         self.parts = self
             .parts_set
@@ -464,6 +514,12 @@ impl Look {
             "bar_autohide": self.bar_autohide,
             "bar_position": if self.bar_low { "bottom" } else { "top" },
             "theme": self.theme_name,
+            "tone": if self.day_side { "light" } else { "dark" },
+            "icon_theme": self.icon_theme,
+            "pointer_theme": self.pointer_theme,
+            "sound_theme": self.sound_theme,
+            "sounds": self.sounds,
+            "glyphs": self.glyphs,
             "motion": MOTIONS.iter().find(|(_, s)| *s == self.spring).map_or("own", |(n, _)| n),
             "bar_left": self.bar[0],
             "bar_middle": self.bar[1],
@@ -488,6 +544,17 @@ impl Look {
     pub fn blur(&self) -> Option<Blur> {
         (self.blur_enabled && self.blur.size > 0.0 && self.blur.passes > 0).then_some(self.blur)
     }
+}
+
+/// The name of a theme that is a folder somewhere.
+fn parse_name(key: &str, value: &Value) -> Result<String, String> {
+    let name = value.as_str().filter(|n| !n.contains('/') && *n != "..");
+    let name = name.ok_or_else(|| format!("{key} must be the name of a theme"))?;
+    Ok(name.trim().to_owned())
+}
+
+fn parse_words(key: &str, value: &Value) -> Result<BTreeMap<String, String>, String> {
+    BTreeMap::deserialize(value).map_err(|_| format!("{key} must be a table of words"))
 }
 
 fn parse_bar(side: &str, value: &Value) -> Result<Vec<String>, String> {
@@ -626,7 +693,7 @@ pub fn dress(
     }
     for (key, value) in chosen {
         // The picker's note of which kind it made. The colours say so too.
-        let note = key == "day";
+        let note = key == "day" || key == "tone";
         if !note && !(PICKED.contains(&key.as_str()) && theme.contains_key(key)) {
             let _ = look.set(key, value);
         }
@@ -831,6 +898,51 @@ mod tests {
             assert!(look.set("parts", &wrong).is_err(), "{wrong}");
         }
         assert_eq!(look.all()["parts"], parts);
+    }
+
+    #[test]
+    fn weak_text_is_made_readable_unless_told_not_to() {
+        let mut look = Look::default();
+        let plain = look.all();
+        look.set("contrast", &1.into()).unwrap();
+        let mut free = look.all();
+        free["contrast"] = plain["contrast"].clone();
+        assert_eq!(free, plain, "the usual look is readable by itself");
+        look.set("text_colour", &"rgba(303030ff)".into()).unwrap();
+        assert_eq!(look.all()["text_colour"], "rgba(303030ff)");
+        look.set("contrast", &4.5.into()).unwrap();
+        assert_ne!(look.all()["text_colour"], "rgba(303030ff)");
+        // Enough on this, so what was asked for comes back.
+        look.set("panel_colour", &"rgba(eeeeeeff)".into()).unwrap();
+        assert_eq!(look.all()["text_colour"], "rgba(303030ff)");
+    }
+
+    #[test]
+    fn icons_pointer_and_sounds_are_checked() {
+        let mut look = Look::default();
+        let good = [
+            ("icon_theme", serde_json::json!("Papirus")),
+            ("pointer_size", serde_json::json!(32)),
+            (
+                "sounds",
+                serde_json::json!({ "shot": "bell", "volume": "" }),
+            ),
+            ("glyphs", serde_json::json!({ "search": "M4 4h16v16z" })),
+            ("tone", serde_json::json!("Light")),
+        ];
+        for (key, value) in good {
+            assert_eq!(look.set(key, &value), Ok(true), "{key}");
+        }
+        assert!(look.day_side);
+        let wrong = [
+            ("icon_theme", serde_json::json!("../x")),
+            ("sounds", serde_json::json!({ "door": "bell" })),
+            ("glyphs", serde_json::json!({ "search": "<svg>" })),
+            ("tone", serde_json::json!("pink")),
+        ];
+        for (key, value) in wrong {
+            assert!(look.set(key, &value).is_err(), "{key}");
+        }
     }
 
     #[test]

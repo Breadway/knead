@@ -407,6 +407,7 @@ impl Knead {
             clear: look.panel,
             font: look.theme.font.clone(),
             curve: look.theme.curve,
+            pointer: (look.pointer_theme.clone(), look.theme.pointer_size as u32),
         });
         self.on_each(Self::queue_redraw);
     }
@@ -799,11 +800,22 @@ impl Knead {
         display.map_or(String::new(), |n| format!(":{n}"))
     }
 
+    /// For apps that draw the pointer themselves.
+    fn pointer_for_apps(&self) -> Vec<(&'static str, String)> {
+        let look = &self.world.look;
+        let size = look.theme.pointer_size as u32;
+        let theme =
+            (!look.pointer_theme.is_empty()).then(|| ("XCURSOR_THEME", look.pointer_theme.clone()));
+        let size = (size > 0).then(|| ("XCURSOR_SIZE", size.to_string()));
+        theme.into_iter().chain(size).collect()
+    }
+
     pub fn spawn(&self, command: &[String]) {
         // The outer shell exits at once, so nothing is left for us to reap.
         let result = Command::new("sh")
             .args(["-c", "\"$@\" &", "sh"])
             .args(command)
+            .envs(self.pointer_for_apps())
             .env("WAYLAND_DISPLAY", &self.socket)
             .env("KNEAD_SOCKET", self.ipc.path())
             .env("XDG_CURRENT_DESKTOP", "Knead")

@@ -89,8 +89,8 @@ fn lua_dir() -> Option<PathBuf> {
 }
 
 /// Put the theme and what was chosen in the panel on top of `settings.json`.
-/// `theme` is another one than was chosen, or nothing for none at all.
-fn dress(look: &mut Look, theme: Option<&str>) -> Vec<String> {
+/// `theme` and `day` are for another theme or side of it than was chosen.
+fn dress(look: &mut Look, theme: Option<&str>, day: Option<bool>) -> Vec<String> {
     let mut problems = Vec::new();
     let Some(dir) = lua_dir() else {
         return problems;
@@ -107,15 +107,34 @@ fn dress(look: &mut Look, theme: Option<&str>) -> Vec<String> {
     }
     let named = chosen.get("theme").and_then(Value::as_str);
     let name = named.unwrap_or(&look.theme_name).to_owned();
+    let tone = chosen.get("tone").and_then(Value::as_str);
+    let saved = match tone.map(str::to_lowercase).as_deref() {
+        Some("light") => true,
+        Some("dark") => false,
+        // With the sun: the panel keeps note of where that is.
+        _ => chosen.get("day") == Some(&Value::Bool(true)),
+    };
+    look.day_side = day.unwrap_or(saved);
     let mut values = Map::new();
+    let mut other_side = Vec::new();
     if !name.is_empty() {
-        match knead_core::theme::load_theme(&dir, &name) {
+        match knead_core::theme::load_theme(&dir, &name, look.day_side) {
             Ok(good) => values = good,
             Err(error) => problems.push(format!("theme {name}: {error}")),
+        }
+        // Better told now than when the sun goes down.
+        if let Ok(other) = knead_core::theme::load_theme(&dir, &name, !look.day_side) {
+            let wrong = config::dress(&mut look.clone(), &other, &Map::new());
+            let new = wrong.iter().filter(|_| !other.is_empty());
+            let side = if look.day_side { "dark" } else { "light" };
+            other_side.extend(new.map(|why| (side, why.clone())));
         }
     }
     let wrong = config::dress(look, &values, &chosen);
     problems.extend(wrong.iter().map(|why| format!("theme {name}: {why}")));
+    for (side, why) in other_side.iter().filter(|(_, why)| !wrong.contains(why)) {
+        problems.push(format!("theme {name}, {side}: {why}"));
+    }
     if look.wallpaper.is_empty() {
         look.wallpaper = breadpaper().unwrap_or_default();
     }
@@ -166,7 +185,7 @@ fn load(state: Value) -> Loaded {
         config::add_inputs(&mut inputs, &text);
     }
     // Chosen in the panel, so it wins over the file above but not over Lua.
-    problems.extend(dress(&mut look, None));
+    problems.extend(dress(&mut look, None, None));
     let runtime = lua_dir()
         .map_or(Ok(None), |dir| Runtime::load(&dir, state))
         .unwrap_or_else(|error| {
@@ -266,15 +285,26 @@ impl Knead {
     pub fn set_look(&mut self, values: &Map<String, Value>) -> Result<(), String> {
         let mut look = self.world.look.clone();
         // A theme is a fresh start, or parts of the one before would stay.
-        if let Some(name) = values.get("theme") {
-            let name = name.as_str().ok_or("theme must be the name of a theme")?;
+        if values.contains_key("theme") || values.contains_key("tone") {
+            let name = match values.get("theme") {
+                Some(name) => name.as_str().ok_or("theme must be the name of a theme")?,
+                None => &self.world.look.theme_name,
+            };
+            // Only to find out which side is meant, or what is wrong with it.
+            let day = match values.get("tone") {
+                Some(tone) => {
+                    look.set("tone", tone)?;
+                    Some(look.day_side)
+                }
+                None => None,
+            };
             let text =
                 json_dir().and_then(|d| std::fs::read_to_string(d.join("settings.json")).ok());
             look = text
                 .and_then(|t| config::parse_look(&t).ok())
                 .unwrap_or_default()
                 .0;
-            let problems = dress(&mut look, Some(name));
+            let problems = dress(&mut look, Some(name), day);
             if let Some(why) = join(&problems) {
                 return Err(why);
             }

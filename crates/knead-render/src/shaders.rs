@@ -95,7 +95,8 @@ void main() {
     vec2 b = rect.xy + rect.zw;
     p.y = mix(p.y, a.y + b.y - p.y, up);
     float flat_side = p.x < (a.x + b.x) * 0.5 ? left : right;
-    vec4 tall = vec4(a.x, a.y - 100.0, rect.z, rect.w + 100.0);
+    // Not turned over like the rest, since distance_to() looks for itself.
+    vec4 tall = vec4(a.x, a.y - 100.0 * (1.0 - up), rect.z, rect.w + 100.0);
     float shape = coverage(distance_to(tall, radius * (1.0 - flat_side)));
     shape = max(shape, left > 0.5
         ? hollow(p, vec2(a.x, b.y), vec2(a.x + curve, b.y + curve))
