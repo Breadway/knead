@@ -141,12 +141,16 @@ fn bail_out(args: &[String]) -> Result<Option<String>> {
     Err(error).context("hyprland-share-picker")
 }
 
+fn is_built_in(screen: &str) -> bool {
+    ["eDP", "LVDS", "DSI"].iter().any(|s| screen.starts_with(s))
+}
+
 fn screen_picture(name: &str) -> Option<RgbImage> {
     let out = Command::new("timeout")
         .args(["3", "grim", "-o", name, "-s", "0.35", "-t", "ppm", "-"])
         .output()
         .ok()?;
-    Some(image::load_from_memory(&out.stdout).ok()?.into_rgb8())
+    crate::shell::from_ppm(&out.stdout)
 }
 
 fn window_picture(window: u64) -> Option<RgbImage> {
@@ -176,7 +180,11 @@ pub fn fetch(path: &str) -> Result<(Vec<Card>, UnixStream)> {
         picture: screen_picture(&name),
         answer: format!("screen:{name}"),
         app: String::new(),
-        name,
+        name: if is_built_in(&name) {
+            "Laptop screen".into()
+        } else {
+            name
+        },
     });
     let windows = offer.windows.into_iter().map(|w| Card {
         picture: window_picture(w.window),

@@ -40,6 +40,8 @@ mod widgets;
 
 pub use shot::Line;
 
+pub use shot::from_ppm;
+
 const BAR: &str = "bread-shell";
 const PANEL: &str = "bread-shell-panel";
 const HINTS: &str = "bread-shell-hints";
