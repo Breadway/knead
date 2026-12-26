@@ -149,9 +149,7 @@ impl Knead {
                 }
             }
             Use::Apps | Use::Edge(_) if count >= 3 && self.carrying.is_none() => {
-                if let Some(touch) = self.seat.get_touch() {
-                    touch.cancel(self);
-                }
+                self.take_back(InputTime::now());
                 self.touch.using = Use::Swipe;
                 self.held.gesture = Some(Swipe::Unsure(0.0, 0.0));
                 self.touch.seen = self.touch.middle();
@@ -231,6 +229,25 @@ impl Knead {
             time,
         };
         touch.down(self, target, &event);
+    }
+
+    /// Tell the app that what it was given so far was not for it.
+    fn take_back(&mut self, time: InputTime) {
+        let Some(touch) = self.seat.get_touch() else {
+            return;
+        };
+        // Smithay leaves out fingers that did nothing since the last frame.
+        let fingers = self.touch.fingers.iter().map(|f| (f.slot, f.at));
+        for (slot, location) in fingers.collect::<Vec<_>>() {
+            let still = MotionEvent {
+                slot,
+                location,
+                time,
+            };
+            touch.motion(self, None, &still);
+        }
+        touch.cancel(self);
+        self.carrying = None;
     }
 
     /// A window whose edge is right beside this, where no app is.
@@ -383,13 +400,12 @@ impl Knead {
     /// The device gave up, for example since a palm is on it.
     pub fn fingers_gone(&mut self) {
         self.stop_hold();
+        let using = std::mem::take(&mut self.touch.using);
+        if using == Use::Apps {
+            self.take_back(InputTime::now());
+        }
         self.touch.fingers.clear();
-        match std::mem::take(&mut self.touch.using) {
-            Use::Apps => {
-                if let Some(touch) = self.seat.get_touch() {
-                    touch.cancel(self);
-                }
-            }
+        match using {
             Use::Mouse(true) => self.button(LEFT, ButtonState::Released, InputTime::now()),
             Use::Mouse(false) => self.let_go(),
             Use::Swipe => self.stop_swiping(),
@@ -428,10 +444,7 @@ impl Knead {
         if self.touch.using != Use::Apps {
             return;
         }
-        if let Some(touch) = self.seat.get_touch() {
-            touch.cancel(self);
-            touch.unset_grab(self);
-        }
+        self.take_back(InputTime::now());
         self.touch.using = Use::Mouse(false);
         self.pointer_at = self.touch.middle().0 - self.corner();
         self.take_mouse(id, mouse(id));
