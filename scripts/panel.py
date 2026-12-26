@@ -806,7 +806,7 @@ def main():
     time.sleep(0.9)
     shot("shelf")
     check("a window can go in the bar", smoke.placed("shelf") == [1])
-    keys.click(150, 20)
+    keys.click(118, 20)
     time.sleep(0.9)
     check("clicking it there brings it back", smoke.focused() == 1, smoke.placed("shelf"))
 
