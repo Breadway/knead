@@ -7,7 +7,10 @@ use knead_core::{
 };
 use knead_render::{Found, PixelSize, Plan, Wanted};
 use serde_json::{Value, json};
-use smithay::desktop::layer_map_for_output;
+use smithay::{
+    desktop::layer_map_for_output,
+    utils::{Physical, Size, Transform},
+};
 use tracing::{info, warn};
 
 use crate::{desk::Monitor, scripts::json_dir, state::Knead};
@@ -22,6 +25,31 @@ struct Entry {
     /// The screen it copies.
     mirror: Option<String>,
     disabled: bool,
+    turn: Transform,
+}
+
+/// The numbers Hyprland uses, which are Wayland's.
+fn turn(number: &Value) -> Transform {
+    match number.as_u64() {
+        Some(1) => Transform::_90,
+        Some(2) => Transform::_180,
+        Some(3) => Transform::_270,
+        Some(4) => Transform::Flipped,
+        Some(5) => Transform::Flipped90,
+        Some(6) => Transform::Flipped180,
+        Some(7) => Transform::Flipped270,
+        _ => Transform::Normal,
+    }
+}
+
+/// A size as it is seen on a turned screen, and back again.
+fn turned((w, h): PixelSize, turn: Transform) -> PixelSize {
+    let seen = turn.transform_size(Size::<i32, Physical>::from((w.into(), h.into())));
+    if seen.w == i32::from(w) {
+        (w, h)
+    } else {
+        (h, w)
+    }
 }
 
 /// Reads `1920x1200@60`, or `1920x1200`.
@@ -51,6 +79,7 @@ fn entry(all: &Value, name: &str) -> Entry {
         position: entry["position"].as_str().and_then(desk::position),
         mirror: entry["mirror"].as_str().map(str::to_owned),
         disabled: entry["disabled"] == true || entry["mode"] == "disable",
+        turn: turn(&entry["transform"]),
     }
 }
 
@@ -92,13 +121,14 @@ fn plan(used: &[(Found, Entry)]) -> Option<Plan> {
     let (main, settings) = used.first()?;
     let own_size = |f: &Found, e: &Entry| {
         let wish = e.size.filter(|s| f.sizes.contains(s));
-        wish.unwrap_or(f.best)
+        turned(wish.unwrap_or(f.best), e.turn)
     };
     let own: Vec<PixelSize> = used.iter().map(|(f, e)| own_size(f, e)).collect();
     // Some screens accept more than they can really show, and shrink it.
-    let real = |((f, _), own): (&(Found, Entry), &PixelSize)| -> Vec<PixelSize> {
+    let real = |((f, e), own): (&(Found, Entry), &PixelSize)| -> Vec<PixelSize> {
         let fits = |s: &&PixelSize| s.0 <= own.0 && s.1 <= own.1;
-        f.sizes.iter().filter(fits).copied().collect()
+        let sizes = f.sizes.iter().map(|s| turned(*s, e.turn));
+        sizes.filter(|s| fits(&s)).collect()
     };
     let sizes: Vec<_> = used.iter().zip(&own).map(real).collect();
     let shared = match used {
@@ -107,12 +137,13 @@ fn plan(used: &[(Found, Entry)]) -> Option<Plan> {
     };
     let picture = shared.or_else(|| common_area(&own))?;
     let screens = used.iter().zip(&own).map(|((f, e), own)| {
-        let size = shared.unwrap_or(*own);
+        let size = turned(shared.unwrap_or(*own), e.turn);
         Wanted {
             name: f.name.clone(),
             size,
             // A rate is only meant for the size it was given with.
             rate: e.rate.filter(|_| e.size == Some(size)),
+            turn: e.turn,
         }
     });
     Some(Plan {
@@ -163,6 +194,7 @@ impl Knead {
                 "name": f.name, "width": size.0, "height": size.1, "refreshRate": rate,
                 "x": x.round(), "y": y.round(),
                 "scale": entry.scale.unwrap_or(1.0),
+                "transform": entry.turn as u32,
                 "mirrorOf": if main == f.name { "none" } else { main },
                 "disabled": now.is_none(),
                 "availableModes": f.modes.iter().map(mode).collect::<Vec<_>>(),
@@ -330,6 +362,19 @@ mod tests {
         assert_eq!(mode("1920x1080@60Hz"), Some(((1920, 1080), Some(60.0))));
         assert_eq!(mode("1280x720"), Some(((1280, 720), None)));
         assert_eq!(mode("preferred"), None);
+    }
+
+    #[test]
+    fn a_turned_screen_is_tall() {
+        let all = json!({ "monitors": [
+            { "output": "HDMI-A-1", "mode": "1920x1080@60", "transform": 1, "position": "-1080x-840" },
+        ]});
+        let made = plans(&all, &[monitor((1920, 1080)), laptop()], false);
+        let tall = &made[1].0;
+        assert_eq!((tall.picture, seen(tall)), ((1080, 1920), (1080.0, 1920.0)));
+        let screen = &tall.screens[0];
+        assert_eq!((screen.size, screen.rate), ((1920, 1080), Some(60.0)));
+        assert_eq!(screen.turn, Transform::_90);
     }
 
     #[test]

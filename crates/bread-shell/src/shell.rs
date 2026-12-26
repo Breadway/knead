@@ -81,7 +81,11 @@ impl Timer {
 
 pub struct Shell {
     to: Sender,
+    /// Not shown: it holds what the bars of all screens have in common.
     bar: Bar,
+    bars: Vec<(String, Bar)>,
+    /// The screen the panel was opened on.
+    open_on: String,
     panel: Panel,
     panel_window: Window,
     toast: Toast,
@@ -246,26 +250,28 @@ fn wire(act: &Act, to: &Sender) {
     });
 }
 
+fn bar_on(screen: &str) -> String {
+    format!("{BAR} {screen}")
+}
+
+/// The screen that is being used.
+fn active_screen(state: &Value) -> String {
+    let screens = state["screens"].as_array();
+    let active = screens.and_then(|s| s.iter().find(|s| s["active"] == true));
+    let name = active.and_then(|s| s["name"].as_str());
+    name.unwrap_or_default().to_owned()
+}
+
 impl Shell {
     pub fn start(host: &mut HostOf, to: Sender) -> Result<Self> {
-        let (bar, bar_window) = crate::host::component(Bar::new)?;
+        let (bar, _) = crate::host::component(Bar::new)?;
         let (panel, panel_window) = crate::host::component(Panel::new)?;
         let (toast, toast_window) = crate::host::component(Toast::new)?;
         let (hints, hints_window) = crate::host::component(Hints::new)?;
-        host.open(BAR, &bar_window, Place::Bar, (0, 40), false)?;
-        bar.show()?;
         panel.show()?;
         toast.show()?;
         hints.show()?;
-        let clicked = to.clone();
-        bar.on_pressed(move |what, x| {
-            let _ = clicked.send(Message::Bar(what.into(), x));
-        });
-        for act in [
-            bar.global::<Act>(),
-            panel.global::<Act>(),
-            toast.global::<Act>(),
-        ] {
+        for act in [panel.global::<Act>(), toast.global::<Act>()] {
             wire(&act, &to);
         }
         let bus = notices::serve(to.clone())
@@ -274,6 +280,8 @@ impl Shell {
         system::watch(&to);
         let mut shell = Self {
             bar,
+            bars: Vec::new(),
+            open_on: String::new(),
             panel,
             panel_window,
             toast,
@@ -330,6 +338,7 @@ impl Shell {
             note_kind: String::new(),
             to,
         };
+        shell.match_screens(host)?;
         if let Ok(Some(settings)) = knead::ask(&json!({ "request": "settings" })) {
             shell.settings(&settings);
         }
@@ -353,8 +362,10 @@ impl Shell {
 
     fn settings(&mut self, all: &Value) {
         self.look = all.clone();
+        for (_, bar) in &self.bars {
+            Self::paint(&bar.global::<Theme>(), all);
+        }
         for theme in [
-            self.bar.global::<Theme>(),
             self.panel.global::<Theme>(),
             self.toast.global::<Theme>(),
             self.hints.global::<Theme>(),
@@ -522,6 +533,7 @@ impl Shell {
             return;
         }
         self.view = view.to_owned();
+        self.open_on = active_screen(&self.state);
         // Opened by a key: rise from where its part of the bar is.
         self.anchor = anchor.unwrap_or(match view {
             "control" | "wifi" | "bt" | "system" => host.width as f32,
@@ -569,13 +581,13 @@ impl Shell {
         }
         // Away first, so that a text field on it starts empty and focused.
         self.panel.set_view("".into());
-        let room = (host.height() - 60).max(200) as f32;
+        let room = (host.height - 60).max(200) as f32;
         // There can be very many pictures, and the desktop should stay in view.
         let part = if view == "paper" { 0.72 } else { 1.0 };
         self.panel.set_most(room * part);
         self.fill();
         if view == "peek" {
-            let screen = (host.width as f32, host.height() as f32);
+            let screen = (host.width as f32, host.height as f32);
             self.fill_peek(screen);
         }
         self.panel.set_view(view.into());
@@ -639,7 +651,7 @@ impl Shell {
     fn refresh(&mut self, host: &mut HostOf) {
         self.fill();
         if self.view == "peek" {
-            self.fill_peek((host.width as f32, host.height() as f32));
+            self.fill_peek((host.width as f32, host.height as f32));
         }
         self.fit(host);
     }
@@ -1150,7 +1162,7 @@ impl Shell {
         let w = (host.width - 40).clamp(400, 1180) as u32;
         widen(&self.hints_window, w);
         let _ = self.hints.show();
-        let h = (self.hints.get_tall().ceil() as u32).clamp(40, host.height().max(200) as u32 - 60);
+        let h = (self.hints.get_tall().ceil() as u32).clamp(40, host.height.max(200) as u32 - 60);
         if !host.is_open(HINTS)
             && let Err(error) = host.open(HINTS, &self.hints_window, Place::Bottom, (w, h), false)
         {
@@ -1848,44 +1860,137 @@ impl Shell {
         }
     }
 
+    /// Give every screen a bar.
+    fn match_screens(&mut self, host: &mut HostOf) -> Result<()> {
+        let screens = host.screens();
+        for (gone, _) in self
+            .bars
+            .extract_if(.., |(name, _)| !screens.contains(name))
+        {
+            host.close(&bar_on(&gone));
+        }
+        for screen in screens {
+            if self.bars.iter().any(|(name, _)| *name == screen) {
+                continue;
+            }
+            let (bar, window) = crate::host::component(Bar::new)?;
+            host.open(bar_on(&screen), &window, Place::Bar, (0, 40), false)?;
+            bar.show()?;
+            let clicked = self.to.clone();
+            bar.on_pressed(move |what, x| {
+                let _ = clicked.send(Message::Bar(what.into(), x));
+            });
+            wire(&bar.global::<Act>(), &self.to);
+            Self::paint(&bar.global::<Theme>(), &self.look);
+            self.bars.push((screen, bar));
+        }
+        let screens = self.state["screens"].as_array().cloned();
+        for screen in screens.unwrap_or_default() {
+            self.fill_spaces(&screen);
+        }
+        Ok(())
+    }
+
+    /// What only one screen's bar shows.
+    fn fill_spaces(&mut self, screen: &Value) {
+        let Some(at) = self
+            .bars
+            .iter()
+            .position(|(n, _)| screen["name"] == n.as_str())
+        else {
+            return;
+        };
+        let spaces = screen["workspaces"].as_array().into_iter().flatten();
+        let spaces: Vec<Space> = spaces
+            .map(|s| Space {
+                windows: s["windows"].as_array().map_or(0, |w| w.len() as i32),
+                active: s["active"] == true,
+            })
+            .collect();
+        let active = spaces.iter().position(|s| s.active).unwrap_or(0);
+        let shelf = screen["shelf"].as_array().into_iter().flatten();
+        let mut items = Vec::new();
+        for id in shelf.filter_map(Value::as_u64) {
+            let window = self.state["windows"][id.to_string()].clone();
+            let class = window["app"].as_str().unwrap_or("");
+            items.push(Item {
+                picture: self.icon_of(class),
+                ..item(
+                    id.to_string(),
+                    "panel",
+                    window["title"].as_str().unwrap_or(class),
+                )
+            });
+        }
+        let bar = &self.bars[at].1;
+        bar.set_active(active as i32);
+        bar.set_spaces(list(spaces));
+        bar.set_shelf(list(items));
+    }
+
+    /// Copy what every bar shows. Nothing is drawn again unless it changed.
+    fn fill_bars(&self) {
+        for (screen, bar) in &self.bars {
+            macro_rules! same {
+                ($($set:ident $get:ident),* $(,)?) => { $(bar.$set(self.bar.$get());)* };
+            }
+            same!(
+                set_held get_held,
+                set_clock get_clock,
+                set_date get_date,
+                set_count get_count,
+                set_quiet get_quiet,
+                set_media get_media,
+                set_playing get_playing,
+                set_by_spaces get_by_spaces,
+                set_before_clock get_before_clock,
+                set_after_clock get_after_clock,
+                set_by_stats get_by_stats,
+                set_vitals get_vitals,
+                set_wifi get_wifi,
+                set_bluetooth get_bluetooth,
+                set_battery get_battery,
+                set_low get_low,
+                set_live get_live,
+                set_leveling get_leveling,
+                set_level get_level,
+                set_level_icon get_level_icon,
+                set_level_text get_level_text,
+                set_automations get_automations,
+                set_catching get_catching,
+            );
+            let here = *screen == self.open_on || self.bars.len() == 1;
+            bar.set_open(if here { self.bar.get_open() } else { "".into() });
+        }
+    }
+
     fn layout(&mut self, host: &mut HostOf, state: Value) {
         let spaces = state["workspaces"].as_array().cloned().unwrap_or_default();
-        let active = spaces.iter().position(|s| s["active"] == true).unwrap_or(0);
-        self.bar.set_active(active as i32);
         let count = spaces.len();
-        let spaces = spaces.iter().map(|s| Space {
-            windows: s["windows"].as_array().map_or(0, |w| w.len() as i32),
-            active: s["active"] == true,
-        });
-        self.bar.set_spaces(list(spaces.collect()));
         let shelf: Vec<u64> = state["shelf"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(Value::as_u64)
             .collect();
-        let mut items = Vec::new();
-        for id in &shelf {
-            let window = &state["windows"][id.to_string()];
-            let class = window["app"].as_str().unwrap_or("").to_owned();
-            items.push(Item {
-                picture: self.icon_of(&class),
-                ..item(
-                    id.to_string(),
-                    "panel",
-                    window["title"].as_str().unwrap_or(&class),
-                )
-            });
-        }
-        self.bar.set_shelf(list(items));
         // Where the next one will go, so that windows fly to the right place.
         let old = self.state["workspaces"].as_array().map_or(0, Vec::len);
         let old_shelf = self.state["shelf"].as_array().map_or(0, Vec::len);
-        if (old, old_shelf) != (count, shelf.len()) {
+        let moved = active_screen(&self.state) != active_screen(&state);
+        if moved || (old, old_shelf) != (count, shelf.len()) {
             let x = 80 + 32 * count + 40 * shelf.len();
             let _ = knead::ask(&json!({ "request": "shelf_spot", "x": x, "y": 20 }));
         }
         self.state = state;
+        let screens = self.state["screens"].as_array().into_iter().flatten();
+        if let Some(screen) = screens.clone().find(|s| s["active"] == true) {
+            let size = |side: &str| screen["rect"][side].as_f64().map(|n| n.round() as i32);
+            host.width = size("w").unwrap_or(host.width);
+            host.height = size("h").unwrap_or(host.height);
+        }
+        for screen in screens.cloned().collect::<Vec<_>>() {
+            self.fill_spaces(&screen);
+        }
         self.check_build();
         if self.view == "find" {
             self.refresh(host);
@@ -1895,9 +2000,30 @@ impl Shell {
 
 impl App for Shell {
     fn message(&mut self, host: &mut Host<Self>, message: Message) {
+        self.receive(host, message);
+        self.fill_bars();
+    }
+
+    fn escape(&mut self, host: &mut Host<Self>) {
+        self.escaped(host);
+        self.fill_bars();
+    }
+}
+
+impl Shell {
+    fn receive(&mut self, host: &mut HostOf, message: Message) {
         match message {
             Message::Knead(event) => self.told(host, event),
-            Message::Gone => host.close(BAR),
+            Message::Gone => {
+                for (screen, _) in self.bars.drain(..) {
+                    host.close(&bar_on(&screen));
+                }
+            }
+            Message::Screens => {
+                if let Err(error) = self.match_screens(host) {
+                    tracing::warn!("a screen has no bar: {error}");
+                }
+            }
             Message::Run(what) => self.act(host, &what),
             Message::Edit(what, text) => self.edit(host, &what, text),
             Message::At(what, x, y) => self.shot_at(host, &what, x, y),
@@ -2043,7 +2169,7 @@ impl App for Shell {
         }
     }
 
-    fn escape(&mut self, host: &mut Host<Self>) {
+    fn escaped(&mut self, host: &mut HostOf) {
         if self.leave_shot(host) {
             return;
         }
