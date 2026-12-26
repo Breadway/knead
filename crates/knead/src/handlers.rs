@@ -171,7 +171,7 @@ impl Knead {
         let Some(toplevel) = window.toplevel() else {
             return;
         };
-        let float = wants_to_float(toplevel);
+        let float = wants_to_float(toplevel, self.world.area());
         if !toplevel.is_initial_configure_sent() {
             let size = self.content_size(self.world.next_size(), false);
             toplevel.with_pending_state(|state| {
@@ -195,13 +195,15 @@ fn has_content(surface: &WlSurface) -> bool {
     with_renderer_surface_state(surface, |state| state.buffer().is_some()).unwrap_or(false)
 }
 
-/// Dialogs, and windows that cannot change size, are left to float.
-fn wants_to_float(toplevel: &ToplevelSurface) -> bool {
+/// Dialogs, and windows that cannot change size or fill the screen, are left
+/// to float.
+fn wants_to_float(toplevel: &ToplevelSurface, area: knead_core::Rect) -> bool {
     toplevel.parent().is_some()
         || with_states(toplevel.wl_surface(), |states| {
             let mut cached = states.cached_state.get::<SurfaceCachedState>();
             let (min, max) = (cached.current().min_size, cached.current().max_size);
-            max.w > 0 && max.h > 0 && min == max
+            let small = f64::from(max.w) < area.w && f64::from(max.h) < area.h;
+            max.w > 0 && max.h > 0 && (min == max || small)
         })
 }
 
