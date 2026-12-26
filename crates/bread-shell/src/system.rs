@@ -4,15 +4,16 @@
 //! changed, and only then is it read again.
 
 use std::{
-    fs,
-    io::{BufRead, BufReader},
+    fs::{self, File},
+    io::{BufRead, BufReader, Read},
+    os::{fd::FromRawFd, unix::process::CommandExt},
     path::PathBuf,
     process::{Command, Stdio},
 };
 
 use serde_json::Value;
 
-use crate::Sender;
+use crate::{Message, Sender};
 
 /// Output of a program, or nothing if it is missing, fails or hangs.
 pub fn run(command: &[&str]) -> Option<String> {
@@ -359,10 +360,58 @@ pub enum Topic {
 }
 
 /// Watch for changes on threads that sleep until there is one.
+/// Tell when the kernel says that the brightness has changed.
+fn watch_light(to: Sender) {
+    std::thread::spawn(move || {
+        // SAFETY: the address is a plain struct of the size given, and the
+        // socket belongs to `socket` from here on.
+        let socket = unsafe {
+            let kind = libc::SOCK_DGRAM | libc::SOCK_CLOEXEC;
+            let fd = libc::socket(libc::AF_NETLINK, kind, libc::NETLINK_KOBJECT_UEVENT);
+            if fd < 0 {
+                return;
+            }
+            let mut address = std::mem::zeroed::<libc::sockaddr_nl>();
+            address.nl_family = libc::AF_NETLINK as u16;
+            address.nl_groups = 1;
+            let size = std::mem::size_of_val(&address) as u32;
+            if libc::bind(fd, (&raw const address).cast(), size) < 0 {
+                libc::close(fd);
+                return;
+            }
+            File::from_raw_fd(fd)
+        };
+        let mut last = brightness();
+        let mut text = [0; 8192];
+        while let Ok(n) = (&socket).read(&mut text) {
+            let ours = text[..n].windows(11).any(|w| w == b"/backlight/");
+            let now = if ours { brightness() } else { last };
+            if now != last
+                && let Some(level) = now
+                && to.send(Message::Lit(level)).is_err()
+            {
+                return;
+            }
+            last = now;
+        }
+    });
+}
+
 pub fn watch(to: &Sender) {
+    watch_light(to.clone());
     let sender = to.clone();
     std::thread::spawn(move || {
-        let child = Command::new("pactl")
+        let mut command = Command::new("pactl");
+        // SAFETY: this only makes a system call, which is allowed between
+        // starting a process and running its program.
+        unsafe {
+            command.pre_exec(|| {
+                // Or it would stay behind if this process is killed.
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                Ok(())
+            });
+        }
+        let child = command
             .arg("subscribe")
             .stdin(Stdio::null())
             .stderr(Stdio::null())

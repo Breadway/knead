@@ -480,7 +480,9 @@ def wallpapers(keys):
     frames = lambda: ask({"request": "stats"})["data"]["frames"]
     drawn = frames()
     time.sleep(1.2)
-    check("then nothing more is drawn", frames() - drawn <= 1, frames() - drawn)
+    # The clock and the readings in the bar may each change in that time.
+    more = frames() - drawn
+    check("then nothing more is drawn", more <= 3, more)
 
     do("panel", open="find")
     time.sleep(0.6)
@@ -618,6 +620,10 @@ def main():
     time.sleep(1.5)
     again = subprocess.run(["pgrep", "-n", "bread-shell"], capture_output=True, text=True).stdout.strip()
     check("the shell comes back after a crash", again not in ("", pid))
+    time.sleep(0.5)
+    left = subprocess.run(["pgrep", "-P", "1", "-f", "pactl subscribe"], capture_output=True, text=True).stdout.split()
+    ours = [p for p in left if os.environ["KNEAD_SOCKET"].encode() in open(f"/proc/{p}/environ", "rb").read()]
+    check("and leaves nothing running", not ours, ours)
     check("and the window under it stayed", 1 in windows() and windows()[1]["rect"]["y"] == 50)
     db.close()
     do("exit")
