@@ -593,8 +593,6 @@ impl World {
         if old == id {
             return;
         }
-        let place = |w: WindowId| stack.members.iter().position(|m| *m == w);
-        let from_right = place(id) > place(old);
         for w in &mut self.workspaces {
             if let Some(tree) = &mut w.tree {
                 tree.swap(old, id);
@@ -615,8 +613,9 @@ impl World {
             std::mem::take(&mut before.pseudo),
         );
         if let Some(win) = self.windows.get_mut(&id) {
+            // Exactly where the old one was. The tabs follow the window, so
+            // sliding it in would shake them.
             win.motion = motion;
-            win.motion.x.value += if from_right { 46.0 } else { -46.0 };
             win.float = float;
             win.pseudo = pseudo;
         }
@@ -2112,6 +2111,19 @@ mod tests {
         w.pinch_end();
         settle(&mut w);
         assert!(!w.zoomed());
+    }
+
+    #[test]
+    fn changing_tabs_moves_nothing() {
+        let mut w = world(&[A, B]);
+        act(&mut w, Action::Stack);
+        settle(&mut w);
+        let front = |w: &World| (w.visible()[0].id, w.visible()[0].rect);
+        let (before, rect) = front(&w);
+        act(&mut w, Action::StackNext { back: false });
+        let (after, now) = front(&w);
+        assert_ne!(before, after);
+        assert_eq!(rect, now);
     }
 
     #[test]

@@ -100,6 +100,9 @@ fn run(command: &[String], limit: Option<Duration>) -> Result<ExitCode> {
     }
     let mut state = Knead::new(&events, Display::new()?, on_console)?;
     state.start_shell();
+    if let Some(wait) = limit {
+        state.warn_before_end(wait);
+    }
     if !command.is_empty() {
         state.spawn(command);
     }

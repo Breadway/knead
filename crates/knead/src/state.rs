@@ -632,6 +632,27 @@ impl Knead {
         });
     }
 
+    /// Say that `--quit-after` is about to end everything.
+    pub fn warn_before_end(&self, limit: Duration) {
+        let notice = if limit > Duration::from_secs(60) {
+            30
+        } else {
+            10
+        };
+        let Some(wait) = limit.checked_sub(Duration::from_secs(notice)) else {
+            return;
+        };
+        self.timer(wait, move |state| {
+            // Through our own bar: another desktop may own notifications.
+            let said = serde_json::json!({
+                "title": format!("Knead quits in {notice} seconds"),
+                "body": "Save your work. Every app in it will close.",
+            });
+            state.broadcast("say", &said);
+            TimeoutAction::Drop
+        });
+    }
+
     pub fn spawn(&self, command: &[String]) {
         // The outer shell exits at once, so nothing is left for us to reap.
         let result = Command::new("sh")

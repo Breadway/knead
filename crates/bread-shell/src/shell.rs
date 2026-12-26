@@ -1826,6 +1826,19 @@ impl Shell {
                     host.close(HINTS);
                 }
             }
+            "say" => {
+                let text = |name: &str| event.data[name].as_str().unwrap_or("").to_owned();
+                self.say(
+                    host,
+                    Notice {
+                        app: "Knead".into(),
+                        title: text("title"),
+                        body: text("body"),
+                        urgent: true,
+                        ..Notice::default()
+                    },
+                );
+            }
             "dismiss" if !self.view.is_empty() => self.close(host),
             _ => {}
         }
@@ -1963,6 +1976,13 @@ impl App for Shell {
                     .set_playing(self.media.as_ref().is_some_and(|m| m.playing));
                 self.refresh(host);
                 self.tick(host);
+            }
+            Message::Lit(level) => {
+                if self.view == "control" {
+                    self.panel.set_brightness(level);
+                } else {
+                    self.level(host, "sun", level / 100.0, format!("{level:.0}%"));
+                }
             }
             Message::Brightness(level) => {
                 self.panel.set_brightness(level.unwrap_or(-1.0));

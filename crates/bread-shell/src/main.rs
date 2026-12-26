@@ -67,6 +67,8 @@ pub enum Message {
     Bluetooth(bool, Vec<system::Device>),
     Media(Option<system::Media>),
     Brightness(Option<f32>),
+    /// The brightness was just changed, by a key or by anything else.
+    Lit(f32),
     Apps(Vec<find::App>),
     /// The query these are for, and what was found.
     Files(String, Vec<find::Hit>),
