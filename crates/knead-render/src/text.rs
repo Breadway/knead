@@ -14,6 +14,8 @@ struct Key {
     text: String,
     size: u32,
     width: u32,
+    /// In hundredths of a pixel.
+    spacing: i32,
     colour: [u8; 4],
 }
 
@@ -58,7 +60,8 @@ impl TextCache {
             .retain(|_, entry| std::mem::take(&mut entry.seen));
     }
 
-    /// `size` and `width` are in pixels, and `colour` is premultiplied.
+    /// `size`, `width` and `spacing` are in pixels, and `colour` is premultiplied.
+    #[allow(clippy::too_many_arguments)]
     pub fn get(
         &mut self,
         renderer: &mut GlesRenderer,
@@ -66,6 +69,7 @@ impl TextCache {
         text: &str,
         size: f32,
         width: f32,
+        spacing: f32,
         colour: [f32; 4],
     ) -> Option<GlesTexture> {
         if self.family != family {
@@ -81,6 +85,7 @@ impl TextCache {
             text: text.to_owned(),
             size: size.round() as u32,
             width: width.max(0.0) as u32,
+            spacing: (spacing * 100.0).round() as i32,
             colour: colour.map(|c| (c * 255.0).round() as u8),
         };
         if let Some(entry) = self.entries.get_mut(&key) {
@@ -103,12 +108,13 @@ impl TextCache {
 fn draw(font: &FontVec, key: &Key) -> Option<(Vec<u8>, i32, i32)> {
     let scaled = font.as_scaled(PxScale::from(key.size as f32));
     let limit = key.width as f32;
+    let spacing = key.spacing as f32 / 100.0;
     let advance = |text: &[char]| {
         let mut x = 0.0;
         for (i, c) in text.iter().enumerate() {
             let id = scaled.glyph_id(*c);
             if i > 0 {
-                x += scaled.kern(scaled.glyph_id(text[i - 1]), id);
+                x += spacing + scaled.kern(scaled.glyph_id(text[i - 1]), id);
             }
             x += scaled.h_advance(id);
         }
@@ -139,7 +145,7 @@ fn draw(font: &FontVec, key: &Key) -> Option<(Vec<u8>, i32, i32)> {
     for (i, c) in text.iter().enumerate() {
         let id = scaled.glyph_id(*c);
         if i > 0 {
-            x += scaled.kern(scaled.glyph_id(text[i - 1]), id);
+            x += spacing + scaled.kern(scaled.glyph_id(text[i - 1]), id);
         }
         let glyph = id.with_scale_and_position(scaled.scale(), point(x, scaled.ascent() + 1.0));
         x += scaled.h_advance(id);

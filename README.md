@@ -330,6 +330,22 @@ in `KNEAD_LOCKER`. Until it unlocks, Knead shows nothing else, runs no binds, an
 refuses screenshots and the socket. If the locker crashes the screen stays
 locked and the locker is started again. A nested Knead locks only itself.
 
+## Login screen
+
+`knead --login breadgreet` shows only the login screen, and ends when it does.
+No keys, scripts, bar or programs work in it, apart from switching consoles.
+With greetd, use `data/knead-greeter`: if Knead or the login screen cannot start
+twice in a row, it shows it in `cage` instead, and then a login in text.
+
+```toml
+[default_session]
+command = "/usr/local/bin/knead-greeter"
+user = "greeter"
+```
+
+When the screen already shows the right size and rate, Knead does not turn it
+off and on while starting, so there is no mode change after logging in.
+
 ## Lua
 
 Knead runs `~/.config/knead/init.lua` (or the one in `KNEAD_LUA_DIR`) after the
