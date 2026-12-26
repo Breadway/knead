@@ -100,7 +100,10 @@ export component Bar inherits Window {
                         background: item.active ? Theme.on : Theme.mute;
                     }
                 }
-                touch := Press { clicked => { Act.run("space:" + (i + 1)); } }
+                touch := Press {
+                    clicked => { Act.run("space:" + (i + 1)); }
+                    changed has-hover => { Act.run(self.has-hover ? "peek:" + (i + 1) : "peek:"); }
+                }
             }
         }
         Cell { icon: "search"; label: "Search"; open: root.open == "find"; clicked(x) => { root.pressed("find", x); } }

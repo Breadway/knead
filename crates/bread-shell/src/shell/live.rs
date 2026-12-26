@@ -1,0 +1,215 @@
+//! A recording in progress, and the workspace preview under the bar.
+
+use std::{
+    fs,
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result};
+use calloop::RegistrationToken;
+use chrono::Local;
+use serde_json::{Value, json};
+
+use super::{HostOf, Shell, Tick, clock, item, list, paper};
+use crate::{Item, Message, SceneCard, SceneTile, find::home, notices::Notice};
+
+/// How long to rest on a workspace's number before it shows.
+const PEEK_AFTER: Duration = Duration::from_millis(400);
+
+pub struct Recording {
+    child: Child,
+    since: Instant,
+    file: PathBuf,
+}
+
+#[derive(Default)]
+pub struct Peek {
+    space: usize,
+    waiting: Option<RegistrationToken>,
+}
+
+fn start() -> Result<Recording> {
+    let dir = home().join("Videos/Recordings");
+    fs::create_dir_all(&dir)?;
+    let name = Local::now().format("Recording_%Y-%m-%d_%H-%M-%S.mp4");
+    let file = dir.join(name.to_string());
+    let child = Command::new(std::env::current_exe()?)
+        .arg("record")
+        .arg(&file)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .context("the recorder did not start")?;
+    Ok(Recording {
+        child,
+        since: Instant::now(),
+        file,
+    })
+}
+
+impl Shell {
+    pub(super) fn record(&mut self, host: &mut HostOf) {
+        if self.recording.is_some() {
+            return self.stop_recording(host);
+        }
+        self.close(host);
+        match start() {
+            Ok(recording) => self.recording = Some(recording),
+            Err(error) => return self.tell_recording(host, "Could not record", &error.to_string()),
+        }
+        self.tick(host);
+    }
+
+    fn tell_recording(&mut self, host: &mut HostOf, title: &str, body: &str) {
+        self.say(
+            host,
+            Notice {
+                app: "Recording".into(),
+                title: title.into(),
+                body: body.into(),
+                ..Notice::default()
+            },
+        );
+    }
+
+    pub(super) fn stop_recording(&mut self, host: &mut HostOf) {
+        let Some(mut recording) = self.recording.take() else {
+            return;
+        };
+        if self.view == "live" && self.live == "rec" {
+            self.close(host);
+        }
+        self.show_live();
+        // Closing its input is what tells it to finish.
+        drop(recording.child.stdin.take());
+        self.to.job(move || {
+            let ended = recording.child.wait();
+            let good = ended.is_ok_and(|s| s.success())
+                && fs::metadata(&recording.file).is_ok_and(|m| m.len() > 0);
+            Message::Recorded(good.then_some(recording.file))
+        });
+    }
+
+    pub(super) fn recorded(&mut self, host: &mut HostOf, file: Option<PathBuf>) {
+        match file {
+            Some(_) => self.tell_recording(host, "Recording saved", "Videos/Recordings"),
+            None => self.tell_recording(host, "The recording failed", "Is ffmpeg installed?"),
+        }
+    }
+
+    /// It ends by itself if the screen is locked.
+    pub(super) fn check_recording(&mut self, host: &mut HostOf) {
+        let ended = |r: &mut Recording| r.child.try_wait().is_ok_and(|s| s.is_some());
+        if self.recording.as_mut().is_some_and(ended) {
+            self.stop_recording(host);
+        }
+    }
+
+    pub(super) fn recording_item(&self) -> Option<Item> {
+        let recording = self.recording.as_ref()?;
+        Some(item(
+            "rec",
+            "cam",
+            &clock(recording.since.elapsed().as_secs()),
+        ))
+    }
+
+    pub(super) fn fill_recording(&self) {
+        let Some(recording) = &self.recording else {
+            return;
+        };
+        self.panel.set_live_what("Recording the screen".into());
+        self.panel
+            .set_live_big(clock(recording.since.elapsed().as_secs()).into());
+        self.panel.set_live_part(1.0);
+        self.panel.set_live_buttons(list(vec![Item {
+            on: true,
+            ..item("record", "", "Stop and save")
+        }]));
+    }
+
+    // Workspace preview
+
+    /// The mouse is on a workspace's number, or `None` when it has left.
+    pub(super) fn point_at(&mut self, host: &mut HostOf, space: Option<usize>) {
+        host.cancel(self.peek.waiting.take());
+        let Some(space) = space else {
+            if self.view == "peek" {
+                self.close(host);
+            }
+            return;
+        };
+        self.peek.space = space;
+        if self.view == "peek" {
+            self.show_peek(host);
+        } else if self.view.is_empty() {
+            self.peek.waiting = host.later(PEEK_AFTER, Message::Tick(Tick::Peek));
+        }
+    }
+
+    fn peeked(&self) -> Option<&Value> {
+        self.state["workspaces"].get(self.peek.space.checked_sub(1)?)
+    }
+
+    pub(super) fn show_peek(&mut self, host: &mut HostOf) {
+        let there = self.peeked().is_some_and(|s| s["active"] != true);
+        if !there {
+            if self.view == "peek" {
+                self.close(host);
+            }
+            return;
+        }
+        let x = 10.0 + 32.0 * self.peek.space as f32;
+        if self.view == "peek" {
+            self.anchor = x;
+            self.refresh(host);
+        } else {
+            self.open(host, "peek", Some(x));
+        }
+    }
+
+    pub(super) fn fill_peek(&mut self, screen: (f32, f32)) {
+        let windows = self.peeked().and_then(|s| s["windows"].as_array());
+        let windows = windows.cloned().unwrap_or_default();
+        let shown: Vec<&Value> = windows.iter().filter(|w| w["hidden"] != true).collect();
+        let mut tiles = Vec::new();
+        // The newest are first, and belong on top.
+        for w in shown.iter().rev() {
+            let part = |name: &str, of: f32| w["rect"][name].as_f64().unwrap_or(0.0) as f32 / of;
+            let id = w["id"].to_string();
+            let app = self.state["windows"][&id]["app"]
+                .as_str()
+                .unwrap_or("")
+                .to_owned();
+            tiles.push(SceneTile {
+                x: part("x", screen.0),
+                y: part("y", screen.1),
+                w: part("w", screen.0),
+                h: part("h", screen.1),
+                icon: self.icon_of(&app),
+            });
+        }
+        let count = match windows.len() {
+            0 => "No windows".to_owned(),
+            1 => "1 window".to_owned(),
+            n => format!("{n} windows"),
+        };
+        self.panel.set_peek_note(count.into());
+        self.panel.set_peek_shape(screen.1 / screen.0);
+        self.panel.set_peek(SceneCard {
+            name: format!("Workspace {}", self.peek.space).into(),
+            tiles: list(tiles),
+        });
+    }
+
+    // The bar
+
+    pub(super) fn hide_bar(&mut self) {
+        let hide = self.look["bar_autohide"] != true;
+        if let Err(error) = paper::keep("bar_autohide", json!(hide)) {
+            tracing::warn!("look.json: {error}");
+        }
+    }
+}

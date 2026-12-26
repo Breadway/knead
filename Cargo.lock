@@ -420,6 +420,7 @@ dependencies = [
  "toml_edit",
  "tracing",
  "tracing-subscriber",
+ "wayland-protocols",
  "zbus",
 ]
 

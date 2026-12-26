@@ -108,6 +108,8 @@ pub struct Knead {
     pub layers: Layers,
     pub lock: Lock,
     pub wall: Wall,
+    /// The mouse is where a hidden bar would be.
+    pub at_top: bool,
     /// An app has something in the mouse's hand, and perhaps a picture of it.
     pub carrying: Option<Option<WlSurface>>,
     pub restoring: Option<Restoring>,
@@ -243,6 +245,7 @@ impl Knead {
             layers: Layers::default(),
             lock: Lock::default(),
             wall: Wall::default(),
+            at_top: false,
             carrying: None,
             restoring: None,
             capture: Capture {

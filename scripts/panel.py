@@ -296,6 +296,70 @@ def automations(keys):
     time.sleep(0.5)
 
 
+def recording(keys):
+    folder = HOME + "/Videos/Recordings"
+    keys.tap("r", ALT, smoke.SHIFT)
+    time.sleep(2)
+    keys.move(400, 400)
+    keys.glide((400, 400), (900, 900), 40)
+    shot("recording")
+    ask({"request": "stats"})
+    time.sleep(1.5)
+    stats = ask({"request": "stats"})["data"]
+    print(f"      recording costs {stats['cpu_ms_average']:.1f} ms of CPU per frame")
+    keys.tap("r", ALT, smoke.SHIFT)
+    time.sleep(1.5)
+    files = os.listdir(folder)
+    check("a recording is saved", len(files) == 1, files)
+    probe = ["ffprobe", "-v", "error", "-count_frames", "-show_entries", "stream=width,height,nb_read_frames", "-of", "csv=p=0", f"{folder}/{files[0]}"]
+    seen = subprocess.run(probe, capture_output=True, text=True).stdout.strip()
+    width, height, count = (int(n) for n in seen.split(","))
+    check("of the whole screen", (width, height) == (1920, 1200), (width, height))
+    check("with enough frames", count > 40, count)
+    subprocess.run(["ffmpeg", "-v", "error", "-sseof", "-0.5", "-i", f"{folder}/{files[0]}", "-frames:v", "1", HOME + "/frame.png"])
+    r, g, b = Image.open(HOME + "/frame.png").convert("RGB").getpixel((400, 800))
+    check("that look right", abs(r - 0x20) < 12 and abs(g - 0x50) < 12 and abs(b - 0x60) < 12, (r, g, b))
+
+
+def bar(keys):
+    keys.move(58, 20)
+    time.sleep(1.1)
+    shot("peek")
+    # Its panel is on the left, over the first window.
+    check("resting on a number shows that workspace", pixels(260, 60, 1, 1)[0][0] != (0x20, 0x50, 0x60))
+    check("without taking the keyboard", smoke.focused() is not None)
+    keys.move(700, 700)
+    time.sleep(0.7)
+    check("and it leaves again", pixels(260, 60, 1, 1)[0][0] == (0x20, 0x50, 0x60), pixels(260, 60, 1, 1)[0][0])
+
+    top = lambda: windows()[1]["rect"]["y"]
+    do("panel", open="find")
+    time.sleep(0.6)
+    write(keys, "hide the bar")
+    time.sleep(0.4)
+    keys.tap("\n")
+    until("windows take the hidden bar's place", lambda: top() < 20, 3)
+    time.sleep(0.8)
+    shot("bar-hidden")
+    check("the bar is away", pixels(700, 20, 1, 1)[0][0] == (0x20, 0x50, 0x60), pixels(700, 20, 1, 1)[0][0])
+    keys.move(700, 0)
+    time.sleep(0.8)
+    shot("bar-back")
+    check("the top edge brings it", pixels(700, 20, 1, 1)[0][0] != (0x20, 0x50, 0x60))
+    check("and moves no windows", top() < 20)
+    keys.move(700, 600)
+    time.sleep(0.8)
+    check("and it leaves with the mouse", pixels(700, 20, 1, 1)[0][0] == (0x20, 0x50, 0x60))
+    do("panel", open="find")
+    time.sleep(0.8)
+    check("a panel brings the bar too", pixels(700, 20, 1, 1)[0][0] != (0x20, 0x50, 0x60))
+    write(keys, "hide the bar")
+    time.sleep(0.4)
+    keys.tap("\n")
+    until("the bar can stay again", lambda: top() == 50, 3)
+    time.sleep(0.8)
+
+
 def wallpapers(keys):
     folder = HOME + "/Pictures/Wallpapers"
     os.makedirs(folder)
@@ -462,6 +526,8 @@ def main():
     screenshots(keys)
     shelf(keys)
     automations(keys)
+    recording(keys)
+    bar(keys)
     wallpapers(keys)
 
     pid = subprocess.check_output(["pgrep", "-n", "bread-shell"], text=True).strip()

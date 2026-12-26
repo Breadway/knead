@@ -256,11 +256,16 @@ impl Knead {
     }
 
     /// Room for windows, and who has the keyboard, may both be different now.
-    fn layers_changed(&mut self) {
+    pub fn layers_changed(&mut self) {
         let zone = layer_map_for_output(&self.output).non_exclusive_zone();
         let size = self.screen_size();
         self.world.set_reserved([
-            f64::from(zone.loc.y),
+            // A bar that comes and goes passes over the windows.
+            if self.world.look.bar_autohide {
+                0.0
+            } else {
+                f64::from(zone.loc.y)
+            },
             size.w - f64::from(zone.loc.x + zone.size.w),
             size.h - f64::from(zone.loc.y + zone.size.h),
             f64::from(zone.loc.x),
@@ -294,7 +299,10 @@ impl Knead {
             .focused()
             .is_some_and(|id| self.world.is_fullscreen(id));
         // Something in the hand may be meant for the bar.
-        let away = full && !open && !self.world.zoomed() && self.carrying.is_none();
+        let away = (full || self.world.look.bar_autohide && !self.at_top)
+            && !open
+            && !self.world.zoomed()
+            && self.carrying.is_none();
         self.layers
             .away
             .get_or_insert_with(|| Spring::at(0.0, 0.0005))

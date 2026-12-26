@@ -50,6 +50,13 @@ fn save(all: &Map<String, Value>) -> Result<()> {
     Ok(fs::rename(new, path)?)
 }
 
+/// Keep one more setting, without touching the others.
+pub(super) fn keep(name: &str, value: Value) -> Result<()> {
+    let mut all = saved();
+    all.insert(name.to_owned(), value);
+    save(&all)
+}
+
 pub(super) fn is_picture(path: &Path) -> bool {
     let kind = path.extension().and_then(|e| e.to_str());
     kind.is_some_and(|k| ["jpg", "jpeg", "png", "webp"].contains(&k.to_lowercase().as_str()))
