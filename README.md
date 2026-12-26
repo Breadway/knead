@@ -86,6 +86,15 @@ Knead draws the shape and moves it. The shell draws only what is inside, on the
 CPU, and only when that changes. In a nested Knead the desktop outside usually
 owns notifications already, so they keep going there.
 
+## Programs that start with it
+
+On a console, Knead starts the programs in BOS's `autostart.json` once per login,
+after the theme, the password prompt and the services that need a desktop. It
+leaves out what it or its panel already does, such as `breadbar` and
+`breadpaper`, and what only works in Hyprland. The log says which. If another
+desktop is running on another console, only `hypridle` is started, and the
+services stay where they are.
+
 ## Scenes
 
 Super+D saves the workspace under a name and brings it back later, on an empty

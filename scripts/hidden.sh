@@ -59,6 +59,14 @@ export KNEAD_LOGFILE=${KNEAD_LOGFILE:-$run/knead.log}
 # A copy, so that tests can change it.
 mkdir "$run/config" "$run/lua"
 cp "${KNEAD_CONFIG_DIR:-$HOME/.config/hypr}"/{binds,settings}.json "$run/config/"
+cat > "$run/config/autostart.json" <<'JSON'
+{"extra": [
+  {"command": "echo \"$KNEAD_SOCKET\" >> \"$HOME/started\"", "enabled": true},
+  {"command": "touch \"$HOME/disabled\"", "enabled": false},
+  {"command": "touch \"$HOME/left-out\"; breadbar", "enabled": true}
+]}
+JSON
+export KNEAD_AUTOSTART=1
 export KNEAD_CONFIG_DIR=$run/config KNEAD_LUA_DIR=$run/lua
 # Low power turns blur off, so do not depend on how the laptop is set.
 if [ -z "${KNEAD_POWER_PROFILE:-}" ]; then

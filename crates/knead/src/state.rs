@@ -110,7 +110,7 @@ pub struct Knead {
     pub handle: LoopHandle<'static, Knead>,
     pub signal: LoopSignal,
     started: Instant,
-    socket: OsString,
+    pub socket: OsString,
     ipc: IpcServer,
 
     pub world: World,

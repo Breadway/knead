@@ -652,6 +652,12 @@ def main():
     check("Alt+Q does no harm", len(windows()) in (count, count - 1), len(windows()))
     print(f"      memory {memory():.0f} MB")
 
+    home = os.environ["HOME"]
+    started = open(f"{home}/started").read().split()
+    check("autostart runs once, inside Knead", started == [os.environ["KNEAD_SOCKET"]], started)
+    others = [n for n in ("disabled", "left-out") if os.path.exists(f"{home}/{n}")]
+    check("autostart skips what is off or not for Knead", not others, others)
+
     do("exit")
     time.sleep(1)
     gone = not os.path.exists(f"/proc/{PID}") or " Z " in open(f"/proc/{PID}/stat").read()

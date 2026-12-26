@@ -442,6 +442,38 @@ fn parse_rgba(text: &str) -> Option<[f32; 4]> {
     Some([r * a, g * a, b * a, a])
 }
 
+/// Programs whose work Knead or its panel does, and those that only make sense
+/// in Hyprland.
+const NOT_HERE: [&str; 10] = [
+    "breadbar",
+    "breadbox",
+    "breadpad",
+    "breadpaper",
+    "breadshot",
+    "awww",
+    "awww-daemon",
+    "hyprctl",
+    "hyprpaper",
+    "watch_hypr_scripts.sh",
+];
+
+/// The commands in `autostart.json` to start, and the ones to leave out here.
+pub fn parse_autostart(text: &str) -> Result<(Vec<String>, Vec<String>), String> {
+    let all: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let extra = all["extra"].as_array().ok_or("there is no list in it")?;
+    let commands = extra
+        .iter()
+        .filter(|entry| entry["enabled"].as_bool().unwrap_or(true))
+        .filter_map(|entry| entry["command"].as_str())
+        .filter(|command| !command.trim().is_empty());
+    Ok(commands.map(ToOwned::to_owned).partition(|command| {
+        !command
+            .split(|c: char| c.is_whitespace() || ";&|()'\"".contains(c))
+            .map(|word| word.rsplit('/').next().unwrap_or(word))
+            .any(|word| NOT_HERE.contains(&word))
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -549,5 +581,22 @@ mod tests {
         assert_eq!((inputs.natural_scroll, inputs.sensitivity), (false, -1.0));
         assert_eq!((inputs.scroll_factor, inputs.click_corners), (2.0, true));
         assert!(inputs.tap && !inputs.quiet_typing);
+    }
+
+    #[test]
+    fn autostart_leaves_out_what_knead_does_itself() {
+        let text = r#"{"extra":[
+            {"command":"breadbar","enabled":true},
+            {"command":"hypridle"},
+            {"command":"bash -c 'command -v breadshot >/dev/null && exec breadshot listen'"},
+            {"command":"/home/me/.config/hypr/watch_hypr_scripts.sh","enabled":true},
+            {"command":"waydroid session start","enabled":false},
+            {"command":"breadhelp --autostart","enabled":true},
+            {"command":" "}, {"label":"no command"}
+        ]}"#;
+        let (start, left_out) = parse_autostart(text).unwrap();
+        assert_eq!(start, ["hypridle", "breadhelp --autostart"]);
+        assert_eq!(left_out.len(), 3);
+        assert!(parse_autostart("{}").is_err());
     }
 }
