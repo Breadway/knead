@@ -62,7 +62,7 @@ same keys, that wins.
 
 Dropping a window on the middle of another stacks them, and dropping it on the
 top edge puts it away. Three fingers sideways, or Super and two fingers, move
-between workspaces, and a pinch opens the overview. A nested Knead only gets the
+between workspaces, and three fingers up opens the overview. A nested Knead only gets the
 Super version, because the desktop outside keeps three finger swipes.
 
 ## The bar and panel

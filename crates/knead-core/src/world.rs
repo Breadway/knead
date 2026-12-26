@@ -227,7 +227,7 @@ pub struct World {
     over_open: bool,
     /// How far fingers have moved the workspaces.
     swipe: Option<f64>,
-    pinching: bool,
+    revealing: bool,
     /// Kept clear for bars: top, right, bottom, left.
     reserved: [f64; 4],
     /// Gone, but still fading out.
@@ -258,7 +258,7 @@ impl World {
             over: Spring::at(0.0, FRACTION),
             over_open: false,
             swipe: None,
-            pinching: false,
+            revealing: false,
             reserved: [0.0; 4],
             closing: Vec::new(),
         }
@@ -895,11 +895,11 @@ impl World {
 
     /// Between or away from ordinary workspaces, so apps get no input.
     pub fn zoomed(&self) -> bool {
-        self.over_open || self.pinching || self.over.value > 0.01
+        self.over_open || self.revealing || self.over.value > 0.01
     }
 
     pub fn set_overview(&mut self, open: bool) {
-        self.pinching = false;
+        self.revealing = false;
         self.over_open = open;
         self.over.target = f64::from(u8::from(open));
     }
@@ -934,14 +934,14 @@ impl World {
         self.show(to);
     }
 
-    /// Fingers pinched, by a fraction of the way to the overview.
-    pub fn pinch_by(&mut self, amount: f64) {
-        self.pinching = true;
+    /// Fingers moved up or down, by a fraction of the way to the overview.
+    pub fn reveal_by(&mut self, amount: f64) {
+        self.revealing = true;
         self.over.snap((self.over.value + amount).clamp(0.0, 1.0));
     }
 
-    pub fn pinch_end(&mut self) {
-        if self.pinching {
+    pub fn reveal_end(&mut self) {
+        if self.revealing {
             let far = if self.over_open { 0.75 } else { 0.25 };
             self.set_overview(self.over.value > far);
         }
@@ -1050,7 +1050,7 @@ impl World {
             self.workspaces.push(Workspace::new(self.next_workspace));
             self.next_workspace += 1;
         }
-        let busy = self.drag.is_some() || self.swipe.is_some() || self.pinching;
+        let busy = self.drag.is_some() || self.swipe.is_some() || self.revealing;
         // Workspaces must not renumber themselves while they are being looked at.
         if busy || !self.view.settled() || self.over_open || !self.over.settled() {
             return;
@@ -2116,12 +2116,12 @@ mod tests {
         settle(&mut w);
         assert_eq!(shown(&w), 0, "a long one moves a single workspace");
         for _ in 0..10 {
-            w.pinch_by(0.05);
+            w.reveal_by(0.05);
         }
-        w.pinch_end();
+        w.reveal_end();
         assert!(w.overview());
-        w.pinch_by(-0.4);
-        w.pinch_end();
+        w.reveal_by(-0.4);
+        w.reveal_end();
         settle(&mut w);
         assert!(!w.zoomed());
     }
