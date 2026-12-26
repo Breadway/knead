@@ -10,7 +10,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow};
-use knead_core::config::Trigger;
+use knead_core::{Rect, config::Trigger};
 use knead_ipc::{Event, MAX_LINE, Reply, Request};
 use serde_json::{Value, json};
 use smithay::{
@@ -147,6 +147,17 @@ impl Knead {
             Request::ShelfSpot { x, y } => {
                 self.world.set_shelf_spot(knead_core::Point { x, y });
                 self.changed();
+                Reply::done(None)
+            }
+            Request::Preview {
+                workspace,
+                x,
+                y,
+                w,
+                h,
+            } => {
+                self.preview_of = Some((workspace, Rect::new(x, y, w, h)));
+                self.queue_redraw();
                 Reply::done(None)
             }
             Request::Binds => Reply::done(Some(self.describe_binds())),

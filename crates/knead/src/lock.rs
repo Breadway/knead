@@ -4,7 +4,8 @@
 
 use std::time::{Duration, Instant};
 
-use knead_render::{Item, Window};
+use knead_core::spring::{Spring, SpringConfig};
+use knead_render::{Align, Item, Label, Panel, Window};
 use smithay::{
     reexports::{
         calloop::timer::TimeoutAction,
@@ -14,7 +15,7 @@ use smithay::{
             protocol::{wl_output::WlOutput, wl_surface::WlSurface},
         },
     },
-    utils::Rectangle,
+    utils::{Logical, Rectangle, Size},
     wayland::session_lock::{
         LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker,
     },
@@ -25,6 +26,15 @@ use crate::state::Knead;
 
 /// Render key for the lock screen, clear of windows and layers.
 const KEY: u64 = 1 << 50;
+/// Locking never waits longer than this for the animation.
+const LATEST: Duration = Duration::from_millis(900);
+/// Where breadlock puts its clock, as a part of the screen's height, and how
+/// big it is.
+const CLOCK_AT: f64 = 0.313;
+const CLOCK_SIZE: f64 = 60.0;
+/// The same for the clock in the bar.
+const BAR_CLOCK_AT: (f64, f64) = (-54.0, 20.0);
+const BAR_CLOCK_SIZE: f64 = 15.0;
 
 #[derive(Default)]
 pub struct Lock {
@@ -37,6 +47,44 @@ pub struct Lock {
     /// When a locker was last started.
     started: Option<Instant>,
     restarting: bool,
+    /// How far the desktop is covered, while that is changing.
+    shade: Option<Spring>,
+    clock: String,
+}
+
+impl Lock {
+    pub fn animating(&self) -> bool {
+        self.shade.is_some()
+    }
+
+    pub fn step(&mut self, spring: SpringConfig, dt: f64) {
+        if let Some(shade) = &mut self.shade {
+            shade.step(spring, dt);
+            if shade.settled() {
+                self.shade = None;
+            }
+        }
+    }
+
+    fn cover(&mut self, target: f64) {
+        let from = self.shade.map_or(1.0 - target, |s| s.value);
+        let mut shade = Spring::at(from, 0.002);
+        shade.target = target;
+        self.shade = Some(shade);
+        self.clock = time_now();
+    }
+}
+
+fn time_now() -> String {
+    // SAFETY: both functions only write to the values passed to them, and all
+    // zeros is a valid `tm`.
+    let tm = unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm = std::mem::zeroed::<libc::tm>();
+        libc::localtime_r(&now, &mut tm);
+        tm
+    };
+    format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
 }
 
 impl SessionLockHandler for Knead {
@@ -51,6 +99,15 @@ impl SessionLockHandler for Knead {
             return;
         }
         info!("locked");
+        // Never for a locker that was started again: that would uncover the
+        // desktop.
+        if !self.lock.locked {
+            self.lock.cover(1.0);
+            self.timer(LATEST, |state| {
+                state.finish_locking();
+                TimeoutAction::Drop
+            });
+        }
         self.lock.locked = true;
         self.lock.owner = Some(confirmation.ext_session_lock().clone());
         self.lock.surface = None;
@@ -68,7 +125,12 @@ impl SessionLockHandler for Knead {
 
     fn unlock(&mut self) {
         info!("unlocked");
-        self.lock = Lock::default();
+        let shade = self.lock.shade;
+        self.lock = Lock {
+            shade,
+            ..Lock::default()
+        };
+        self.lock.cover(0.0);
         self.refocus();
         self.repoint();
         self.changed();
@@ -116,26 +178,81 @@ impl Knead {
         }
     }
 
+    /// In case nothing is being drawn, or only slowly.
+    fn finish_locking(&mut self) {
+        if self.lock.locked && self.lock.waiting.is_some() {
+            self.lock.shade = None;
+            self.redraw();
+            self.lock_shown();
+        }
+    }
+
+    /// The desktop on its way behind the lock screen, or back.
+    pub fn half_locked_scene(&self) -> Vec<Item> {
+        let covered = self.lock.shade.map_or(1.0, |s| s.value).clamp(0.0, 1.0);
+        let size = self.screen_size();
+        let look = &self.world.look;
+        let mut items = self.lock_scene();
+        if !self.locked() {
+            // The locker has gone, so this is its last picture.
+            items.push(Self::lock_window(None, size));
+        }
+        for item in &mut items {
+            if let Item::Window(window) = item {
+                window.alpha = ((covered - 0.6) / 0.4).clamp(0.0, 1.0) as f32;
+            }
+        }
+        let along = |from: f64, to: f64| from + (to - from) * covered;
+        items.push(Item::Label(Label {
+            key: ("lock clock", 0),
+            text: self.lock.clock.clone(),
+            at: (
+                size.w / 2.0 + along(BAR_CLOCK_AT.0, 0.0),
+                along(BAR_CLOCK_AT.1, size.h * CLOCK_AT),
+            )
+                .into(),
+            align: Align::Centre,
+            size: CLOCK_SIZE,
+            width: 400.0,
+            scale: along(BAR_CLOCK_SIZE / CLOCK_SIZE, 1.0),
+            colour: look.text,
+            alpha: (covered * 5.0).min(1.0) as f32,
+        }));
+        items.push(Item::Panel(Panel {
+            key: ("lock shade", 0),
+            rect: Rectangle::from_size(size),
+            radius: 0.0,
+            colour: look.panel,
+            alpha: (covered * 1.4).min(1.0) as f32,
+            border: None,
+            join: None,
+        }));
+        items.extend(self.scene());
+        items
+    }
+
     /// Only the lock screen, or nothing at all until there is one.
     pub fn lock_scene(&self) -> Vec<Item> {
         let size = self.screen_size();
         self.lock_surface()
-            .map(|surface| {
-                Item::Window(Window {
-                    key: KEY,
-                    surface: Some(surface),
-                    rect: Rectangle::from_size(size),
-                    geometry: Rectangle::from_size(size.to_i32_round()),
-                    stretch: false,
-                    alpha: 1.0,
-                    border: None,
-                    lifted: false,
-                    frame_scale: 1.0,
-                    blur: false,
-                })
-            })
+            .map(|surface| Self::lock_window(Some(surface), size))
             .into_iter()
             .collect()
+    }
+
+    fn lock_window(surface: Option<WlSurface>, size: Size<f64, Logical>) -> Item {
+        Item::Window(Window {
+            key: KEY,
+            surface,
+            rect: Rectangle::from_size(size),
+            geometry: Rectangle::from_size(size.to_i32_round()),
+            stretch: false,
+            alpha: 1.0,
+            border: None,
+            lifted: false,
+            frame_scale: 1.0,
+            blur: false,
+        })
     }
 
     /// The last frame showed nothing but the lock.

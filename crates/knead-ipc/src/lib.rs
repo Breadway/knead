@@ -29,6 +29,15 @@ pub enum Request {
     },
     /// Where in the bar windows go when they are put away.
     ShelfSpot { x: f64, y: f64 },
+    /// Draw a workspace's windows inside the open panel, this far from its
+    /// corner. It goes when the panel closes.
+    Preview {
+        workspace: usize,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+    },
     /// Every keybind, with what it does.
     Binds,
     /// How this workspace is arranged, as a [`Scene`] without a name.

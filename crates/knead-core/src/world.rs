@@ -961,6 +961,46 @@ impl World {
             .map(|i| i + 1)
     }
 
+    /// The windows on a workspace, front to back, drawn small inside `into`.
+    /// Those already on screen are left out.
+    pub fn miniature(&self, number: usize, into: Rect) -> Vec<Placed> {
+        let Some(w) = number.checked_sub(1).and_then(|i| self.workspaces.get(i)) else {
+            return Vec::new();
+        };
+        let scale = (into.w / self.screen.w).min(into.h / self.screen.h);
+        let pose = Pose {
+            scale,
+            x: into.x - self.screen.x * scale,
+            y: into.y - self.screen.y * scale,
+        };
+        let shown = self.visible();
+        let mut order: Vec<WindowId> = Vec::new();
+        order.extend(w.fullscreen);
+        order.extend(w.floating.iter().rev());
+        order.extend(&w.history);
+        let mut out: Vec<Placed> = Vec::new();
+        for id in order {
+            let win = &self.windows[&id];
+            let twice = |p: &Placed| p.id == id;
+            if win.loose || self.hidden(id) || out.iter().any(twice) || shown.iter().any(twice) {
+                continue;
+            }
+            out.push(Placed {
+                id,
+                rect: pose.apply(win.motion.target()),
+                alpha: 1.0,
+                focused: w.focused() == Some(id),
+                fullscreen: false,
+                moving: false,
+                lifted: false,
+                scale,
+                picture: true,
+                closed: false,
+            });
+        }
+        out
+    }
+
     pub fn plates(&self) -> Vec<Plate> {
         if self.over.value == 0.0 {
             return Vec::new();

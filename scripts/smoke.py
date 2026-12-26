@@ -435,8 +435,11 @@ def locking(pointer):
 
     check("a screenshot tool works", grim("open"))
     do("lock")
+    until("the lock begins", lambda: not ask({"request": "state"})["ok"], 4)
+    pointer.tap("q", ALT)
+    shot("locking")
     until("the lock screen shows", lambda: corner() == colour, 4)
-    time.sleep(0.3)
+    time.sleep(0.8)
     whole = {p for row in pixels(0, 0, 1920, 1200) for p in row}
     check("and covers everything", whole == {colour}, len(whole))
     check("screenshots are refused", not grim("locked"))
@@ -460,6 +463,7 @@ def locking(pointer):
 
     pointer.tap("\n")
     until("unlocking works", lambda: ask({"request": "state"})["ok"], 4)
+    shot("unlocking")
     time.sleep(0.8)
     check("windows are back, and none closed", focused() is not None and corner() != colour)
     check("screenshots work again", grim("after"))

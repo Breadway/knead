@@ -99,7 +99,8 @@ impl CompositorHandler for Knead {
             let window = self.windows[&id].clone();
             window.on_commit();
             if has_content(&root) {
-                if self.world.visible().iter().any(|p| p.id == id) {
+                let shown = |p: &knead_core::Placed| p.id == id;
+                if self.world.visible().iter().any(shown) || self.previewed().iter().any(shown) {
                     self.queue_redraw();
                 }
             } else if let Some(window) = self.hide_window(id) {
