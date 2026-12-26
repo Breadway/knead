@@ -45,6 +45,10 @@ for path in sorted(UI.glob("*.slint")):
                 break
         if re.search(r"with-alpha\([^)]*\d", line) or re.search(r"\.mix\([^)]*\d", line):
             problems.append(f"{where}: fixed opacity or mix in {raw.strip()!r} (use Theme.*)")
+for token in sorted(tokens - {"named"}):
+    used = any(re.search(rf"Theme\.{token}(?![a-z0-9-])", p.read_text()) for p in UI.glob("*.slint"))
+    if not used and len(re.findall(rf"(?<![a-z-]){token}(?![a-z0-9-])", theme)) < 2:
+        problems.append(f"theme.slint: nothing uses {token}")
 if problems:
     print("\n".join(problems))
     sys.exit(1)

@@ -7,7 +7,7 @@ use crate::{
     theme::{Theme, parse_rgba, rgba},
 };
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Mods {
@@ -237,7 +237,7 @@ impl Default for Look {
             spring: SpringConfig::default(),
             wallpaper: String::new(),
             bar_autohide: false,
-            theme: Theme::new(),
+            theme: Theme::default(),
             theme_name: String::new(),
         };
         look.sync_derived();
@@ -445,6 +445,40 @@ pub fn add_look(look: &mut Look, text: &str) -> anyhow::Result<Vec<String>> {
         .collect())
 }
 
+/// What the wallpaper picker works out from a picture.
+const PICKED: [&str; 4] = [
+    "active_border",
+    "inactive_border",
+    "panel_colour",
+    "text_colour",
+];
+
+/// Put a theme on top of `settings.json`, and then what was chosen in the panel.
+/// Colours picked from the wallpaper give way to any the theme has of its own.
+/// Returns what was wrong with the theme.
+pub fn dress(
+    look: &mut Look,
+    theme: &Map<String, Value>,
+    chosen: &Map<String, Value>,
+) -> Vec<String> {
+    let mut wrong = Vec::new();
+    for (key, value) in theme {
+        match look.set(key, value) {
+            Ok(true) => {}
+            Ok(false) => wrong.push(format!("there is no setting called \"{key}\"")),
+            Err(why) => wrong.push(why),
+        }
+    }
+    for (key, value) in chosen {
+        // The picker's note of which kind it made. The colours say so too.
+        let note = key == "day";
+        if !note && !(PICKED.contains(&key.as_str()) && theme.contains_key(key)) {
+            let _ = look.set(key, value);
+        }
+    }
+    wrong
+}
+
 /// Programs whose work Knead or its panel does, and those that only make sense
 /// in Hyprland.
 const NOT_HERE: [&str; 10] = [
@@ -592,6 +626,27 @@ mod tests {
         assert_ne!(look.all()["slider_fill"], before);
         assert!(look.set("radius_card", &serde_json::json!("big")).is_err());
         assert!(!look.set("not_a_token", &serde_json::json!(1)).unwrap());
+    }
+
+    #[test]
+    fn a_theme_wins_over_the_wallpaper_only_where_it_has_colours() {
+        let map = |v: Value| v.as_object().cloned().unwrap();
+        let picked = map(serde_json::json!({
+            "panel_colour": "rgba(eeeeeeff)", "text_colour": "rgba(111111ff)",
+            "day": false, "tone": "Light", "radius_card": 3,
+        }));
+        let theme = map(serde_json::json!({ "text_colour": "rgba(222222ff)", "radius_card": 9 }));
+        let mut look = Look::default();
+        assert!(dress(&mut look, &theme, &picked).is_empty());
+        let all = look.all();
+        assert_eq!(all["panel_colour"], "rgba(eeeeeeff)");
+        assert_eq!(all["text_colour"], "rgba(222222ff)");
+        assert_eq!(
+            (&all["radius_card"], &all["day"]),
+            (&3.0.into(), &true.into())
+        );
+        let wrong = map(serde_json::json!({ "radius_card": "big", "nonsense": 1 }));
+        assert_eq!(dress(&mut look, &wrong, &Map::new()).len(), 2);
     }
 
     #[test]

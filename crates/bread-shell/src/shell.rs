@@ -372,347 +372,105 @@ impl Shell {
     }
 
     fn bar_height(&self) -> u32 {
-        self.look["bar_height"]
-            .as_f64()
-            .unwrap_or(40.0)
-            .round()
-            .clamp(16.0, 300.0) as u32
+        self.look["bar_height"].as_f64().unwrap_or(40.0).round() as u32
     }
 
     fn paint(theme: &Theme, all: &Value) {
-        let colour = |key: &str| all[key].as_str().and_then(colour);
-        if let Some(c) = colour("panel_colour") {
-            theme.set_bg(c);
-        }
-        if let Some(c) = colour("text_colour") {
-            theme.set_fg(c);
-        }
-        if let Some(c) = colour("active_border") {
-            theme.set_accent(c);
-        }
-        if let Some(c) = colour("on_accent") {
-            theme.set_on(c);
-        }
-        if let Some(c) = colour("raise") {
-            theme.set_raise(c);
-        }
-        if let Some(c) = colour("raise2") {
-            theme.set_raise2(c);
-        }
-        if let Some(c) = colour("mute") {
-            theme.set_mute(c);
-        }
-        if let Some(c) = colour("red") {
-            theme.set_red(c);
-        }
-        if let Some(c) = colour("amber") {
-            theme.set_amber(c);
-        }
-        if let Some(c) = colour("green") {
-            theme.set_green(c);
-        }
-        if let Some(c) = colour("blue") {
-            theme.set_blue(c);
-        }
-        if let Some(c) = colour("pink") {
-            theme.set_pink(c);
-        }
-        if let Some(c) = colour("teal") {
-            theme.set_teal(c);
-        }
-        if let Some(c) = colour("shade") {
-            theme.set_shade(c);
-        }
-        if let Some(c) = colour("backdrop") {
-            theme.set_backdrop(c);
-        }
-        if let Some(c) = colour("bare") {
-            theme.set_bare(c);
-        }
-        if let Some(c) = colour("mark_hide") {
-            theme.set_mark_hide(c);
-        }
-        if let Some(c) = colour("on_red") {
-            theme.set_on_red(c);
-        }
-        if let Some(c) = colour("button_hover") {
-            theme.set_button_hover(c);
-        }
-        if let Some(c) = colour("scene_tile") {
-            theme.set_scene_tile(c);
-        }
-        if let Some(c) = colour("slider_fill") {
-            theme.set_slider_fill(c);
-        }
-        if let Some(c) = colour("line_rest") {
-            theme.set_line_rest(c);
-        }
-        if let Some(c) = colour("line_hover") {
-            theme.set_line_hover(c);
-        }
-        if let Some(day) = all["day"].as_bool() {
-            theme.set_day(day);
-        }
-        if let Some(text) = all["font"].as_str() {
-            theme.set_font(text.into());
-        }
-        if let Some(text) = all["mono"].as_str() {
-            theme.set_mono(text.into());
-        }
-        if let Some(v) = all["text_badge"].as_f64() {
-            theme.set_text_badge(v as f32);
-        }
-        if let Some(v) = all["text_note"].as_f64() {
-            theme.set_text_note(v as f32);
-        }
-        if let Some(v) = all["text_label"].as_f64() {
-            theme.set_text_label(v as f32);
-        }
-        if let Some(v) = all["text_body"].as_f64() {
-            theme.set_text_body(v as f32);
-        }
-        if let Some(v) = all["text_clock"].as_f64() {
-            theme.set_text_clock(v as f32);
-        }
-        if let Some(v) = all["text_input"].as_f64() {
-            theme.set_text_input(v as f32);
-        }
-        if let Some(v) = all["text_heading"].as_f64() {
-            theme.set_text_heading(v as f32);
-        }
-        if let Some(v) = all["text_display"].as_f64() {
-            theme.set_text_display(v as f32);
-        }
-        if let Some(v) = all["text_cursor"].as_f64() {
-            theme.set_text_cursor(v as f32);
-        }
-        if let Some(v) = all["radius_hairline"].as_f64() {
-            theme.set_radius_hairline(v as f32);
-        }
-        if let Some(v) = all["radius_dot"].as_f64() {
-            theme.set_radius_dot(v as f32);
-        }
-        if let Some(v) = all["radius_bar"].as_f64() {
-            theme.set_radius_bar(v as f32);
-        }
-        if let Some(v) = all["radius_mark"].as_f64() {
-            theme.set_radius_mark(v as f32);
-        }
-        if let Some(v) = all["radius_key"].as_f64() {
-            theme.set_radius_key(v as f32);
-        }
-        if let Some(v) = all["radius_tile"].as_f64() {
-            theme.set_radius_tile(v as f32);
-        }
-        if let Some(v) = all["radius_chip"].as_f64() {
-            theme.set_radius_chip(v as f32);
-        }
-        if let Some(v) = all["radius_control"].as_f64() {
-            theme.set_radius_control(v as f32);
-        }
-        if let Some(v) = all["radius_circle"].as_f64() {
-            theme.set_radius_circle(v as f32);
-        }
-        if let Some(v) = all["radius_row"].as_f64() {
-            theme.set_radius_row(v as f32);
-        }
-        if let Some(v) = all["radius_card"].as_f64() {
-            theme.set_radius_card(v as f32);
-        }
-        if let Some(v) = all["radius_panel"].as_f64() {
-            theme.set_radius_panel(v as f32);
-        }
-        if let Some(v) = all["space_none"].as_f64() {
-            theme.set_space_none(v as f32);
-        }
-        if let Some(v) = all["space_adjacent"].as_f64() {
-            theme.set_space_adjacent(v as f32);
-        }
-        if let Some(v) = all["space_tighter"].as_f64() {
-            theme.set_space_tighter(v as f32);
-        }
-        if let Some(v) = all["space_tight"].as_f64() {
-            theme.set_space_tight(v as f32);
-        }
-        if let Some(v) = all["space_compact"].as_f64() {
-            theme.set_space_compact(v as f32);
-        }
-        if let Some(v) = all["space_snug"].as_f64() {
-            theme.set_space_snug(v as f32);
-        }
-        if let Some(v) = all["space_small"].as_f64() {
-            theme.set_space_small(v as f32);
-        }
-        if let Some(v) = all["space_base"].as_f64() {
-            theme.set_space_base(v as f32);
-        }
-        if let Some(v) = all["space_medium"].as_f64() {
-            theme.set_space_medium(v as f32);
-        }
-        if let Some(v) = all["space_large"].as_f64() {
-            theme.set_space_large(v as f32);
-        }
-        if let Some(v) = all["space_wider"].as_f64() {
-            theme.set_space_wider(v as f32);
-        }
-        if let Some(v) = all["space_wide"].as_f64() {
-            theme.set_space_wide(v as f32);
-        }
-        if let Some(v) = all["space_section"].as_f64() {
-            theme.set_space_section(v as f32);
-        }
-        if let Some(v) = all["space_gutter"].as_f64() {
-            theme.set_space_gutter(v as f32);
-        }
-        if let Some(v) = all["space_hints"].as_f64() {
-            theme.set_space_hints(v as f32);
-        }
-        if let Some(v) = all["space_hints_column"].as_f64() {
-            theme.set_space_hints_column(v as f32);
-        }
-        if let Some(v) = all["space_note_action"].as_f64() {
-            theme.set_space_note_action(v as f32);
-        }
-        if let Some(v) = all["border_none"].as_f64() {
-            theme.set_border_none(v as f32);
-        }
-        if let Some(v) = all["border_thin"].as_f64() {
-            theme.set_border_thin(v as f32);
-        }
-        if let Some(v) = all["border_card"].as_f64() {
-            theme.set_border_card(v as f32);
-        }
-        if let Some(v) = all["border_focus"].as_f64() {
-            theme.set_border_focus(v as f32);
-        }
-        if let Some(v) = all["border_strong"].as_f64() {
-            theme.set_border_strong(v as f32);
-        }
-        if let Some(v) = all["bar_height"].as_f64() {
-            theme.set_bar_height(v as f32);
-        }
-        if let Some(v) = all["tab_height"].as_f64() {
-            theme.set_tab_height(v as f32);
-        }
-        if let Some(v) = all["tab_room"].as_f64() {
-            theme.set_tab_room(v as f32);
-        }
-        if let Some(v) = all["tab_pad"].as_f64() {
-            theme.set_tab_pad(v as f32);
-        }
-        if let Some(v) = all["tab_radius"].as_f64() {
-            theme.set_tab_radius(v as f32);
-        }
-        if let Some(v) = all["tab_text"].as_f64() {
-            theme.set_tab_text(v as f32);
-        }
-        if let Some(v) = all["drop_text"].as_f64() {
-            theme.set_drop_text(v as f32);
-        }
-        if let Some(v) = all["drop_radius"].as_f64() {
-            theme.set_drop_radius(v as f32);
-        }
-        if let Some(v) = all["drop_width"].as_f64() {
-            theme.set_drop_width(v as f32);
-        }
-        if let Some(v) = all["drop_height"].as_f64() {
-            theme.set_drop_height(v as f32);
-        }
-        if let Some(v) = all["overview_number_size"].as_f64() {
-            theme.set_overview_number_size(v as f32);
-        }
-        if let Some(v) = all["overview_number_radius"].as_f64() {
-            theme.set_overview_number_radius(v as f32);
-        }
-        if let Some(v) = all["overview_number_height"].as_f64() {
-            theme.set_overview_number_height(v as f32);
-        }
-        if let Some(v) = all["overview_number_width"].as_f64() {
-            theme.set_overview_number_width(v as f32);
-        }
-        if let Some(v) = all["overview_number_inset"].as_f64() {
-            theme.set_overview_number_inset(v as f32);
-        }
-        if let Some(v) = all["overview_plate_radius"].as_f64() {
-            theme.set_overview_plate_radius(v as f32);
-        }
-        if let Some(v) = all["overview_plate_gap"].as_f64() {
-            theme.set_overview_plate_gap(v as f32);
-        }
-        if let Some(v) = all["overview_name_size"].as_f64() {
-            theme.set_overview_name_size(v as f32);
-        }
-        if let Some(v) = all["overview_name_gap"].as_f64() {
-            theme.set_overview_name_gap(v as f32);
-        }
-        if let Some(v) = all["overview_name_pad"].as_f64() {
-            theme.set_overview_name_pad(v as f32);
-        }
-        if let Some(v) = all["overview_border"].as_f64() {
-            theme.set_overview_border(v as f32);
-        }
-        if let Some(v) = all["preview_border"].as_f64() {
-            theme.set_preview_border(v as f32);
-        }
-        if let Some(v) = all["lock_clock_size"].as_f64() {
-            theme.set_lock_clock_size(v as f32);
-        }
-        if let Some(v) = all["lock_clock_width"].as_f64() {
-            theme.set_lock_clock_width(v as f32);
-        }
-        if let Some(v) = all["panel_radius"].as_f64() {
-            theme.set_panel_radius(v as f32);
-        }
-        if let Some(v) = all["curve"].as_f64() {
-            theme.set_curve(v as f32);
-        }
-        if let Some(v) = all["tint_surface"].as_f64() {
-            theme.set_tint_surface(v as f32);
-        }
-        if let Some(v) = all["tint_surface_high"].as_f64() {
-            theme.set_tint_surface_high(v as f32);
-        }
-        if let Some(v) = all["tint_muted"].as_f64() {
-            theme.set_tint_muted(v as f32);
-        }
-        if let Some(v) = all["opacity_button_hover"].as_f64() {
-            theme.set_opacity_button_hover(v as f32);
-        }
-        if let Some(v) = all["opacity_scene_tile"].as_f64() {
-            theme.set_opacity_scene_tile(v as f32);
-        }
-        if let Some(v) = all["opacity_slider_fill"].as_f64() {
-            theme.set_opacity_slider_fill(v as f32);
-        }
-        if let Some(v) = all["opacity_line"].as_f64() {
-            theme.set_opacity_line(v as f32);
-        }
-        if let Some(v) = all["opacity_line_hover"].as_f64() {
-            theme.set_opacity_line_hover(v as f32);
-        }
-        if let Some(v) = all["opacity_ring"].as_f64() {
-            theme.set_opacity_ring(v as f32);
-        }
-        if let Some(v) = all["bar_clock_x"].as_f64() {
-            theme.set_bar_clock_x(v as f32);
-        }
-        if let Some(v) = all["bar_clock_y"].as_f64() {
-            theme.set_bar_clock_y(v as f32);
-        }
-        if let Some(v) = all["tab_plate_alpha"].as_f64() {
-            theme.set_tab_plate_alpha(v as f32);
-        }
-        if let Some(v) = all["tab_label_alpha"].as_f64() {
-            theme.set_tab_label_alpha(v as f32);
-        }
-        if let Some(v) = all["overview_plate_alpha"].as_f64() {
-            theme.set_overview_plate_alpha(v as f32);
-        }
-        if let Some(v) = all["preview_fill_alpha"].as_f64() {
-            theme.set_preview_fill_alpha(v as f32);
-        }
-        if let Some(v) = all["lock_clock_at"].as_f64() {
-            theme.set_lock_clock_at(v as f32);
+        // Each is called what Knead calls it.
+        macro_rules! take {
+            ($read:expr; $($set:ident,)*) => {
+                $(if let Some(value) = $read(&all[&stringify!($set)[4..]]) {
+                    theme.$set(value);
+                })*
+            };
+        }
+        let paint = |v: &Value| v.as_str().and_then(colour);
+        if let Some(value) = paint(&all["panel_colour"]) {
+            theme.set_bg(value);
+        }
+        if let Some(value) = paint(&all["text_colour"]) {
+            theme.set_fg(value);
+        }
+        if let Some(value) = paint(&all["active_border"]) {
+            theme.set_accent(value);
+        }
+        if let Some(value) = paint(&all["on_accent"]) {
+            theme.set_on(value);
+        }
+        take! { paint;
+            set_raise,
+            set_raise2,
+            set_mute,
+            set_red,
+            set_amber,
+            set_green,
+            set_blue,
+            set_pink,
+            set_teal,
+            set_shade,
+            set_backdrop,
+            set_bare,
+            set_mark_hide,
+            set_on_red,
+            set_button_hover,
+            set_scene_tile,
+            set_slider_fill,
+            set_line_rest,
+            set_line_hover,
+        }
+        take! { |v: &Value| v.as_f64().map(|n| n as f32);
+            set_text_badge,
+            set_text_note,
+            set_text_label,
+            set_text_body,
+            set_text_clock,
+            set_text_input,
+            set_text_heading,
+            set_text_display,
+            set_text_cursor,
+            set_radius_hairline,
+            set_radius_dot,
+            set_radius_bar,
+            set_radius_mark,
+            set_radius_key,
+            set_radius_tile,
+            set_radius_chip,
+            set_radius_control,
+            set_radius_circle,
+            set_radius_row,
+            set_radius_card,
+            set_radius_panel,
+            set_space_none,
+            set_space_adjacent,
+            set_space_tighter,
+            set_space_tight,
+            set_space_compact,
+            set_space_snug,
+            set_space_small,
+            set_space_base,
+            set_space_medium,
+            set_space_large,
+            set_space_wider,
+            set_space_wide,
+            set_space_section,
+            set_space_gutter,
+            set_space_hints,
+            set_space_hints_column,
+            set_space_note_action,
+            set_border_none,
+            set_border_thin,
+            set_border_card,
+            set_border_focus,
+            set_border_strong,
+            set_opacity_ring,
+            set_bar_height,
+        }
+        take! { |v: &Value| v.as_str().map(SharedString::from);
+            set_font,
+            set_mono,
+        }
+        take! { Value::as_bool;
+            set_day,
         }
     }
 
@@ -906,7 +664,7 @@ impl Shell {
         }
         // Away first, so that a text field on it starts empty and focused.
         self.panel.set_view("".into());
-        let room = (host.height - 60).max(200) as f32;
+        let room = (host.height - 20 - self.bar_height() as i32).max(200) as f32;
         // There can be very many pictures, and the desktop should stay in view.
         let part = if ["paper", "share"].contains(&view) {
             0.72

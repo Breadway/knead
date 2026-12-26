@@ -255,7 +255,7 @@ impl SceneBuilder {
             windows: HashMap::new(),
             panels: HashMap::new(),
             labels: HashMap::new(),
-            text: TextCache::new(),
+            text: TextCache::new(&Effects::default().font),
             shaders: Shaders::compile(renderer)?,
             effects: Effects::default(),
             pipeline: None,
@@ -644,10 +644,10 @@ impl SceneBuilder {
         scale: f64,
         out: &mut Vec<Drawable>,
     ) {
-        let font = self.effects.font.clone();
+        let font = &self.effects.font;
         let Some(texture) = self.text.get(
             renderer,
-            &font,
+            font,
             &label.text,
             (label.size * scale) as f32,
             (label.width * scale) as f32,
@@ -663,9 +663,9 @@ impl SceneBuilder {
             seen: true,
         });
         state.seen = true;
-        if state.text.0 != label.text || state.text.1 != label.colour || state.font != font {
+        if state.text.0 != label.text || state.text.1 != label.colour || state.font != *font {
             state.text = (label.text.clone(), label.colour);
-            state.font = font;
+            state.font.clone_from(font);
             state.commit.increment();
         }
         let full = texture.size();

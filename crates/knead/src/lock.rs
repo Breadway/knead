@@ -29,6 +29,8 @@ use crate::state::Knead;
 const KEY: u64 = 1 << 50;
 /// Locking never waits longer than this for the animation.
 const LATEST: Duration = Duration::from_millis(900);
+/// The middle of the bar's clock, from the middle of the screen.
+const BAR_CLOCK: f64 = -54.0;
 
 #[derive(Default)]
 pub struct Lock {
@@ -225,8 +227,8 @@ impl Knead {
             key: ("lock clock", 0),
             text: self.lock.clock.clone(),
             at: (
-                size.w / 2.0 + along(theme.bar_clock_x, 0.0),
-                along(theme.bar_clock_y, size.h * clock_at),
+                size.w / 2.0 + along(BAR_CLOCK, 0.0),
+                along(theme.bar_height / 2.0, size.h * clock_at),
             )
                 .into(),
             align: Align::Centre,

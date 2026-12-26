@@ -81,10 +81,14 @@ export component Bar inherits Window {
     background: transparent;
     default-font-family: Theme.font;
     preferred-height: Theme.bar-height;
+    // Over and under everything in it, which is 30 tall.
+    property <length> above: max(0px, (Theme.bar-height - 30px) / 2);
 
     HorizontalLayout {
-        padding: Theme.space-compact;
+        padding-top: root.above;
+        padding-bottom: root.above;
         padding-left: Theme.space-large;
+        padding-right: Theme.space-compact;
         spacing: Theme.space-tight;
         alignment: start;
         Rectangle {
@@ -152,8 +156,8 @@ export component Bar inherits Window {
     middle := HorizontalLayout {
         x: (parent.width - self.width) / 2;
         width: self.preferred-width;
-        padding-top: Theme.space-compact;
-        padding-bottom: Theme.space-compact;
+        padding-top: root.above;
+        padding-bottom: root.above;
         spacing: Theme.space-snug;
         for item in root.live: Cell {
             icon: item.icon;
@@ -219,7 +223,9 @@ export component Bar inherits Window {
     }
 
     HorizontalLayout {
-        padding: Theme.space-compact;
+        padding-top: root.above;
+        padding-bottom: root.above;
+        padding-left: Theme.space-compact;
         padding-right: Theme.space-large;
         spacing: Theme.space-tight;
         alignment: end;

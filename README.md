@@ -149,6 +149,10 @@ the rest keep their defaults. It can build on another theme with
 with `set` over the socket or `bread.knead.set`. A mistake in a theme is
 reported and the last good one stays.
 
+A theme's own colours win over the wallpaper's. One without colours follows the
+wallpaper. To try a theme until the config is next loaded, use
+`knead msg '{"request":"set","values":{"theme":"<name>"}}'`, or `""` for none.
+
 ## Drop shelf and automations
 
 Drag files, text or images onto the bar to hold them there, and drag them out

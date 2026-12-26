@@ -26,8 +26,8 @@ type WorkspaceId = u64;
 /// Space between workspaces while they slide past.
 const WORKSPACE_GAP: f64 = 60.0;
 const FRACTION: f64 = 0.0005;
-/// Dropping a window this close to the top puts it away in the bar.
-const BAR_EDGE: f64 = 44.0;
+/// Dropping a window this close to the bar puts it away there.
+const BAR_EDGE: f64 = 4.0;
 const PIP_SIZE: (f64, f64) = (320.0, 230.0);
 
 #[derive(Debug, Clone)]
@@ -1699,7 +1699,7 @@ impl World {
     }
 
     fn to_bar(&self, d: &Drag) -> bool {
-        !self.over_open && !self.is_pip(d.id) && d.pointer.y < BAR_EDGE
+        !self.over_open && !self.is_pip(d.id) && d.pointer.y < self.look.theme.bar_height + BAR_EDGE
     }
 
     /// What dropping at a point would do: the workspace, how, and the space

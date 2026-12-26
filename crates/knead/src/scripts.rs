@@ -12,7 +12,7 @@ use knead_core::{
 };
 use knead_lua::{Effect, Runtime};
 use rustix::fs::inotify;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use smithay::reexports::calloop::{
     Interest, Mode, PostAction, RegistrationToken, generic::Generic, timer::TimeoutAction,
 };
@@ -88,6 +88,40 @@ fn lua_dir() -> Option<PathBuf> {
     dir("KNEAD_LUA_DIR", "knead")
 }
 
+/// Put the theme and what was chosen in the panel on top of `settings.json`.
+/// `theme` is another one than was chosen, or nothing for none at all.
+fn dress(look: &mut Look, theme: Option<&str>) -> Vec<String> {
+    let mut problems = Vec::new();
+    let Some(dir) = lua_dir() else {
+        return problems;
+    };
+    let mut chosen = Map::new();
+    if let Ok(text) = std::fs::read_to_string(dir.join(LOOK_FILE)) {
+        match serde_json::from_str(&text) {
+            Ok(all) => chosen = all,
+            Err(error) => problems.push(format!("{LOOK_FILE}: {error}")),
+        }
+    }
+    if let Some(name) = theme {
+        chosen.insert("theme".into(), name.into());
+    }
+    let named = chosen.get("theme").and_then(Value::as_str);
+    let name = named.unwrap_or(&look.theme_name).to_owned();
+    let mut values = Map::new();
+    if !name.is_empty() {
+        match knead_core::theme::load_theme(&dir, &name) {
+            Ok(good) => values = good,
+            Err(error) => problems.push(format!("theme {name}: {error}")),
+        }
+    }
+    let wrong = config::dress(look, &values, &chosen);
+    problems.extend(wrong.iter().map(|why| format!("theme {name}: {why}")));
+    if look.wallpaper.is_empty() {
+        look.wallpaper = breadpaper().unwrap_or_default();
+    }
+    problems
+}
+
 fn load(state: Value) -> Loaded {
     let mut problems = Vec::new();
     let read = |name: &str| {
@@ -114,9 +148,7 @@ fn load(state: Value) -> Loaded {
     }
     let mut look = Look::default();
     let mut inputs = Inputs::default();
-    let mut settings_json = None;
     if let Some(text) = read("settings.json") {
-        settings_json = serde_json::from_str::<Value>(&text).ok();
         inputs = config::parse_inputs(&text);
         match config::parse_look(&text) {
             Ok((good, skipped)) => {
@@ -134,40 +166,7 @@ fn load(state: Value) -> Loaded {
         config::add_inputs(&mut inputs, &text);
     }
     // Chosen in the panel, so it wins over the file above but not over Lua.
-    let look_text = lua_dir().and_then(|d| std::fs::read_to_string(d.join(LOOK_FILE)).ok());
-    let look_json = look_text
-        .as_deref()
-        .and_then(|t| serde_json::from_str::<Value>(t).ok());
-    let chosen = look_json
-        .as_ref()
-        .and_then(|v| v["theme"].as_str())
-        .or_else(|| settings_json.as_ref().and_then(|v| v["theme"].as_str()));
-    if let Some(name) = chosen
-        && let Some(dir) = lua_dir()
-    {
-        match knead_core::theme::load_theme(&dir, name) {
-            Ok(values) => {
-                for (key, value) in values {
-                    match look.set(&key, &value) {
-                        Ok(true) => {}
-                        Ok(false) => {
-                            problems.push(format!("theme {name}: there is no setting called {key}"))
-                        }
-                        Err(why) => problems.push(format!("theme {name}: {why}")),
-                    }
-                }
-            }
-            Err(error) => problems.push(format!("theme {name}: {error}")),
-        }
-    }
-    if let Some(text) = look_text
-        && let Err(error) = config::add_look(&mut look, &text)
-    {
-        problems.push(format!("{LOOK_FILE}: {error}"));
-    }
-    if look.wallpaper.is_empty() {
-        look.wallpaper = breadpaper().unwrap_or_default();
-    }
+    problems.extend(dress(&mut look, None));
     let runtime = lua_dir()
         .map_or(Ok(None), |dir| Runtime::load(&dir, state))
         .unwrap_or_else(|error| {
@@ -264,8 +263,22 @@ impl Knead {
     }
 
     /// Change settings by name, or none of them if one is wrong.
-    pub fn set_look(&mut self, values: &serde_json::Map<String, Value>) -> Result<(), String> {
+    pub fn set_look(&mut self, values: &Map<String, Value>) -> Result<(), String> {
         let mut look = self.world.look.clone();
+        // A theme is a fresh start, or parts of the one before would stay.
+        if let Some(name) = values.get("theme") {
+            let name = name.as_str().ok_or("theme must be the name of a theme")?;
+            let text =
+                json_dir().and_then(|d| std::fs::read_to_string(d.join("settings.json")).ok());
+            look = text
+                .and_then(|t| config::parse_look(&t).ok())
+                .unwrap_or_default()
+                .0;
+            let problems = dress(&mut look, Some(name));
+            if let Some(why) = join(&problems) {
+                return Err(why);
+            }
+        }
         for (key, value) in values {
             if !look.set(key, value)? {
                 return Err(format!("there is no setting called \"{key}\""));
@@ -296,7 +309,7 @@ impl Knead {
     /// nothing while nothing changes.
     fn watch_config(&mut self) {
         if let Some(dir) = lua_dir()
-            && let Err(error) = std::fs::create_dir_all(&dir)
+            && let Err(error) = std::fs::create_dir_all(dir.join("themes"))
         {
             warn!("{}: {error}", dir.display());
         }
@@ -332,7 +345,6 @@ impl Knead {
                     (json == Some(event.wd()) && JSON_FILES.contains(&name))
                         || (lua == Some(event.wd())
                             && (name == LOOK_FILE
-                                || name == "themes"
                                 || Path::new(name).extension().is_some_and(|e| e == "lua")))
                         || (themes == Some(event.wd())
                             && Path::new(name).extension().is_some_and(|e| e == "json"))

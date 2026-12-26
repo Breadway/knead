@@ -1,6 +1,6 @@
 //! Short pieces of text, drawn once and kept for as long as they are shown.
 
-use std::{collections::HashMap, process::Command};
+use std::{collections::HashMap, process::Command, thread::JoinHandle};
 
 use ab_glyph::{Font, FontVec, PxScale, ScaleFont, point};
 use smithay::backend::{
@@ -23,7 +23,8 @@ struct Entry {
 }
 
 pub(crate) struct TextCache {
-    family: Option<String>,
+    family: String,
+    loading: Option<JoinHandle<Option<FontVec>>>,
     font: Option<FontVec>,
     entries: HashMap<Key, Entry>,
 }
@@ -39,9 +40,13 @@ fn load(family: &str) -> Option<FontVec> {
 }
 
 impl TextCache {
-    pub fn new() -> Self {
+    pub fn new(family: &str) -> Self {
+        let family = family.to_owned();
+        let wanted = family.clone();
         Self {
-            family: None,
+            // Finding a font takes a while, so do it out of the way.
+            loading: Some(std::thread::spawn(move || load(&wanted))),
+            family,
             font: None,
             entries: HashMap::new(),
         }
@@ -63,10 +68,11 @@ impl TextCache {
         width: f32,
         colour: [f32; 4],
     ) -> Option<GlesTexture> {
-        if self.family.as_deref() != Some(family) {
-            self.family = Some(family.to_owned());
-            self.font = load(family);
-            self.entries.clear();
+        if self.family != family {
+            *self = Self::new(family);
+        }
+        if let Some(loading) = self.loading.take() {
+            self.font = loading.join().ok().flatten();
             if self.font.is_none() {
                 warn!("no font was found for {family}, so there will be no text");
             }
