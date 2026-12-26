@@ -23,6 +23,8 @@ cleanup() {
 trap cleanup EXIT
 
 unset WAYLAND_DISPLAY DISPLAY SWAYSOCK
+# Left by a Knead this is run in, which would seem to look after the new one.
+unset KNEAD_KEPT KNEAD_RECOVER
 # Kept only when it is a private one made for a test.
 [ -n "${KNEAD_SHELL:-}" ] || unset DBUS_SESSION_BUS_ADDRESS
 unset HYPRLAND_INSTANCE_SIGNATURE HYPRLAND_CMD KITTY_LISTEN_ON KITTY_PID KITTY_WINDOW_ID
