@@ -338,7 +338,7 @@ impl Knead {
                     return FilterResult::Forward;
                 }
                 // A way out that no config can take away.
-                let leave = modifiers.ctrl && modifiers.alt && state.tty.is_some();
+                let leave = modifiers.ctrl && modifiers.alt && state.tty.is_some() && !state.login;
                 if leave && names.iter().any(|n| n == "BackSpace") {
                     state.signal.stop();
                     return FilterResult::Intercept(None);

@@ -149,6 +149,10 @@ impl Knead {
         if self.locked() && !matches!(request, Request::Stats | Request::Screens { .. }) {
             return Reply::failed("the screen is locked");
         }
+        // The user it runs as may do all of this, but nobody has logged in yet.
+        if self.login && !matches!(request, Request::State | Request::Stats | Request::Monitors) {
+            return Reply::failed("nobody has logged in");
+        }
         match request {
             Request::State => Reply::done(Some(self.describe())),
             Request::Monitors => Reply::done(Some(self.describe_monitors())),
