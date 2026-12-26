@@ -615,7 +615,9 @@ def arranged(keys):
     put(bar_position="top", bar_right=["control", "battery"], bar_hidden=["control", "clock"])
     shot("hidden-items")
     ink = lambda x, w: sum(p != at(500, 20) for row in pixels(x, 8, w, 24) for p in row)
-    check("items can be left out of any order", ink(10, 180) == 0 and ink(1800, 110) > 0, (ink(10, 180), ink(1800, 110)))
+    left_out = lambda: ink(10, 180) == 0 and ink(1800, 110) > 0
+    until("items can be left out of any order", left_out, 5)
+    check("and stay out", left_out(), (ink(10, 180), ink(1800, 110)))
     put(bar_hidden=[])
     check("and come back", ink(10, 180) > 0)
     reply = put(bar_right=["toaster"])
@@ -911,8 +913,7 @@ def main():
     check("and the window under it stayed", 1 in windows() and windows()[1]["rect"]["y"] == 50)
     db.close()
     do("exit")
-    time.sleep(1)
-    check("it leaves with Knead", not os.path.exists(f"/proc/{again}"))
+    until("it leaves with Knead", lambda: not os.path.exists(f"/proc/{again}"), 8)
 
 
 try:
