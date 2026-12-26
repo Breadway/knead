@@ -6,6 +6,7 @@
 
 use knead_core::{Motion, Placed, Rect, spring::Spring};
 use knead_render::{Border, Item, Join, Panel, Window};
+use serde_json::{Value, json};
 use smithay::{
     backend::renderer::utils::with_renderer_surface_state,
     desktop::{LayerSurface, PopupKind, WindowSurfaceType, layer_map_for_output},
@@ -134,6 +135,24 @@ impl WlrLayerShellHandler for Knead {
 }
 
 impl Knead {
+    /// The bars and panels on one screen, and where they are on it.
+    pub fn describe_layers(layers: &Layers) -> Value {
+        let shown = layers.entries.iter().filter(|e| e.mapped);
+        shown
+            .map(|e| json!({ "name": e.surface.namespace(), "rect": e.motion.target() }))
+            .collect()
+    }
+
+    /// The names of the bars and panels on every screen.
+    pub fn layer_names(&self) -> Vec<String> {
+        let others = self.others.iter().flat_map(|m| &m.layers.entries);
+        let all = self.layers.entries.iter().chain(others);
+        let shown = all.filter(|e| e.mapped);
+        let mut names: Vec<String> = shown.map(|e| e.surface.namespace().to_owned()).collect();
+        names.sort();
+        names
+    }
+
     fn forget_layer(&mut self, surface: &WlrLayer) {
         let found = {
             let mut map = layer_map_for_output(&self.output);

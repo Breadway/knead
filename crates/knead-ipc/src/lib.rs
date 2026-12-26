@@ -19,6 +19,9 @@ pub enum Request {
     State,
     /// Every screen that is plugged in, in the words `monitors.json` uses.
     Monitors,
+    /// Use other settings for some screens until the config is next loaded.
+    /// Each is written as in `monitors.json`, and takes that screen's place.
+    UseMonitors { monitors: Vec<Value> },
     /// Turn every screen off, or on again. Moving the mouse does that too.
     Screens { on: bool },
     /// Counters for checking that an idle desktop really is idle.
@@ -51,6 +54,11 @@ pub enum Request {
     },
     /// Every keybind, with what it does.
     Binds,
+    /// Add a keybind, written as in `binds.json`, until the config is next
+    /// loaded. It replaces any other for the same keys.
+    Bind { bind: Value },
+    /// Remove the keybind for these keys, until the config is next loaded.
+    Unbind { bind: Value },
     /// How this workspace is arranged, as a [`Scene`] without a name.
     SaveScene,
     /// Open a scene's windows on an empty workspace, arranged as they were.

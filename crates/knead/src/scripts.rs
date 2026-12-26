@@ -7,7 +7,7 @@ use std::{
 };
 
 use knead_core::{
-    config::{self, Bind, Inputs, Look, Mods},
+    config::{self, Bind, Inputs, Look, Mods, Trigger},
     world::WorkspaceState,
 };
 use knead_lua::{Effect, Runtime};
@@ -173,7 +173,9 @@ impl Knead {
         self.scripts.error = join(&loaded.problems);
         if loaded.problems.is_empty() {
             self.use_config(loaded);
+            self.monitor_overrides.clear();
             self.use_monitors();
+            self.broadcast("reloaded", &Value::Null);
         }
         self.report_config();
         self.scripts.error.clone().map_or(Ok(()), Err)
@@ -218,6 +220,19 @@ impl Knead {
         } else {
             mods.super_to_alt()
         }
+    }
+
+    /// Add a keybind in place of any other for the same keys.
+    pub fn bind(&mut self, mut bind: Bind) {
+        self.unbind(bind.mods, &bind.trigger);
+        bind.mods = self.usual(bind.mods);
+        self.binds.push(bind);
+    }
+
+    pub fn unbind(&mut self, mods: Mods, trigger: &Trigger) {
+        let mods = self.usual(mods);
+        self.binds
+            .retain(|b| b.mods != mods || !b.trigger.same(trigger));
     }
 
     /// Change settings by name, or none of them if one is wrong.
@@ -363,17 +378,8 @@ impl Knead {
                     warn!("script: {why}");
                 }
             }
-            Effect::Bind(mut bind) => {
-                bind.mods = self.usual(bind.mods);
-                self.binds
-                    .retain(|b| b.mods != bind.mods || !b.trigger.same(&bind.trigger));
-                self.binds.push(bind);
-            }
-            Effect::Unbind(mods, trigger) => {
-                let mods = self.usual(mods);
-                self.binds
-                    .retain(|b| b.mods != mods || !b.trigger.same(&trigger));
-            }
+            Effect::Bind(bind) => self.bind(bind),
+            Effect::Unbind(mods, trigger) => self.unbind(mods, &trigger),
             Effect::Act(action) => {
                 if let Err(why) = self.act(&action) {
                     warn!("script: {why}");
