@@ -2227,6 +2227,7 @@ dependencies = [
  "smithay",
  "tracing",
  "tracing-subscriber",
+ "zbus",
 ]
 
 [[package]]

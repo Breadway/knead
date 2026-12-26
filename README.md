@@ -146,6 +146,25 @@ temperature outside, once you set your position in it.
 Builds such as `cargo build` show beside the clock while they run. This needs
 breadd's shell hook: `bread hooks install-shell`.
 
+## Crashes and sleep
+
+On a console, a small second process waits for Knead and starts it again after a
+crash, but not after a normal exit. Set `KNEAD_KEEP` to 1 or 0 to choose.
+
+- Apps lose their connection when Knead crashes, so they close, and anything
+  unsaved in them is lost. Knead opens them again, on the same workspaces and in
+  the same places. Windows that take over 30 seconds are no longer waited for.
+- If the screen was locked it comes back locked, and shows nothing until the lock
+  screen is there.
+- After three crashes close together, apps are not opened again. After four,
+  Knead gives up, unless the screen is locked.
+
+What is open is kept in `$XDG_RUNTIME_DIR`, readable only by the user, and
+removed on a normal exit.
+
+Before the computer sleeps, Knead locks the screen and asks logind to wait until
+the lock is showing, for 4 seconds at most.
+
 ## Lock screen
 
 `lock`, or `loginctl lock-session` in a bind, starts breadlock, or the command

@@ -131,7 +131,8 @@ pub struct Knead {
     pub at_top: bool,
     /// An app has something in the mouse's hand, and perhaps a picture of it.
     pub carrying: Option<Option<WlSurface>>,
-    pub restoring: Option<Restoring>,
+    pub restoring: Vec<Restoring>,
+    pub memory: crate::session::Memory,
     pub capture: Capture,
     pub away: Away,
     pub aim: Aim,
@@ -307,7 +308,8 @@ impl Knead {
             preview_of: None,
             at_top: false,
             carrying: None,
-            restoring: None,
+            restoring: Vec::new(),
+            memory: crate::session::Memory::default(),
             capture: Capture {
                 outputs: OutputCaptureSourceState::new::<Self>(&dh),
                 copies: ImageCopyCaptureState::new::<Self>(&dh),
@@ -432,6 +434,7 @@ impl Knead {
     pub fn after_events(&mut self) {
         self.stats.wakeups += 1;
         self.check_locker();
+        self.remember_soon();
         self.tell_scripts();
         if let Err(error) = self.display.flush_clients() {
             warn!("could not reach an app: {error}");
@@ -575,6 +578,7 @@ impl Knead {
     pub fn changed(&mut self) {
         self.frames.layout_dirty = true;
         self.scripts.dirty = true;
+        self.memory.dirty = true;
         self.queue_redraw();
     }
 

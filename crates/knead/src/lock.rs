@@ -110,6 +110,7 @@ impl SessionLockHandler for Knead {
             });
         }
         self.lock.locked = true;
+        self.remember_lock();
         self.lock.owner = Some(confirmation.ext_session_lock().clone());
         self.drop_lock_surfaces();
         self.lock.waiting = Some(confirmation);
@@ -135,6 +136,7 @@ impl SessionLockHandler for Knead {
             shade,
             ..Lock::default()
         };
+        self.remember_lock();
         self.lock.cover(0.0);
         self.refocus();
         self.repoint();
@@ -281,6 +283,27 @@ impl Knead {
         if let Some(waiting) = self.lock.waiting.take() {
             waiting.lock();
         }
+    }
+
+    /// The lock is on the screen, and nothing else is.
+    pub fn lock_is_up(&self) -> bool {
+        self.lock.locked && self.lock.waiting.is_none() && self.lock_surface().is_some()
+    }
+
+    /// Show nothing until there is a locker again, and keep trying.
+    pub fn lock_after_crash(&mut self) {
+        self.lock.locked = true;
+        self.remember_lock();
+        self.refocus();
+        self.on_each(Self::queue_redraw);
+        self.start_locker();
+        self.timer(Duration::from_secs(5), |state| {
+            if !state.lock.locked || state.lock.owner.is_some() {
+                return TimeoutAction::Drop;
+            }
+            state.start_locker();
+            TimeoutAction::ToDuration(Duration::from_secs(5))
+        });
     }
 
     /// Start the locker, unless one is already there.

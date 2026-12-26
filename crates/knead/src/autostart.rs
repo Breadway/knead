@@ -61,6 +61,10 @@ impl Knead {
                     info!("another desktop is running, so most programs are left to it");
                     commands.retain(|c| c.trim() == "hypridle");
                 }
+                if crate::keeper::recovering() {
+                    let running = running();
+                    commands.retain(|c| !running.iter().any(|r| is_running(c, r)));
+                }
                 info!(started = commands.len(), ?left_out, "autostart");
                 commands.iter().for_each(|c| start(c));
             }
@@ -101,4 +105,40 @@ fn another_desktop(ours: &str) -> bool {
         return false;
     };
     theirs != ours && UnixStream::connect(PathBuf::from(dir).join(theirs)).is_ok()
+}
+
+/// The command line of every process of this user.
+fn running() -> Vec<String> {
+    let all = std::fs::read_dir("/proc").into_iter().flatten().flatten();
+    all.filter_map(|p| {
+        let line = std::fs::read(p.path().join("cmdline")).ok()?;
+        let line = String::from_utf8_lossy(&line).replace('\0', " ");
+        Some(line.trim().to_owned())
+    })
+    .filter(|line| !line.is_empty())
+    .collect()
+}
+
+/// Whether a process is what a command in `autostart.json` started. The shells
+/// around it make way for the last program they run.
+fn is_running(command: &str, process: &str) -> bool {
+    let command = command.trim().trim_end_matches(['\'', '"']);
+    let Some(before) = command.strip_suffix(process) else {
+        return false;
+    };
+    before.is_empty() || before.ends_with([' ', '/'])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_running;
+
+    #[test]
+    fn what_survived_a_crash_is_recognised() {
+        let wrapped = "bash -c 'command -v breadlock >/dev/null && exec breadlock listen'";
+        assert!(is_running(wrapped, "breadlock listen"));
+        assert!(is_running("hypridle", "hypridle"));
+        assert!(!is_running("hypridle", "idle"));
+        assert!(!is_running(wrapped, "breadlock"));
+    }
 }

@@ -9,12 +9,15 @@ mod focus;
 mod handlers;
 mod input;
 mod ipc;
+mod keeper;
 mod layers;
 mod lock;
 mod monitors;
 mod scene;
 mod scenes;
 mod scripts;
+mod session;
+mod sleep;
 mod state;
 mod tty;
 mod wallpaper;
@@ -68,6 +71,17 @@ fn main() -> ExitCode {
             Some("off") => message(&[r#"{"request":"screens","on":false}"#.into()]),
             _ => Err(anyhow!("{USAGE}")),
         },
+        first if keeper::pid().is_none() && wants_keeper() => {
+            let limited = first == Some("--quit-after");
+            keeper::keep(
+                &args,
+                if limited {
+                    args.get(..2).unwrap_or(&args)
+                } else {
+                    &[]
+                },
+            )
+        }
         Some("--quit-after") => match args.get(1).and_then(|n| n.parse().ok()) {
             Some(seconds) => run(&args[2..], Some(Duration::from_secs(seconds))),
             None => Err(anyhow!("{USAGE}")),
@@ -98,6 +112,19 @@ fn quit_after(wait: Duration, signal: LoopSignal) {
     });
 }
 
+fn on_console() -> bool {
+    let set = |name| std::env::var_os(name).is_some_and(|v: std::ffi::OsString| !v.is_empty());
+    !set("WAYLAND_DISPLAY") && !set("DISPLAY")
+}
+
+/// In a window a crash only closes the window, except in a test.
+fn wants_keeper() -> bool {
+    match std::env::var("KNEAD_KEEP") {
+        Ok(asked) => asked == "1",
+        Err(_) => on_console(),
+    }
+}
+
 fn run(command: &[String], limit: Option<Duration>) -> Result<ExitCode> {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -106,14 +133,19 @@ fn run(command: &[String], limit: Option<Duration>) -> Result<ExitCode> {
         )
         .with_writer(std::io::stderr)
         .init();
-    let set = |name| std::env::var_os(name).is_some_and(|v: std::ffi::OsString| !v.is_empty());
-    let on_console = !set("WAYLAND_DISPLAY") && !set("DISPLAY");
+    let on_console = on_console();
     let mut events: EventLoop<Knead> = EventLoop::try_new()?;
     if let Some(wait) = limit {
         quit_after(wait, events.get_signal());
     }
     let mut state = Knead::new(&events, Display::new()?, on_console)?;
     state.listen_for_x11();
+    if on_console {
+        sleep::listen(&events.handle());
+    }
+    if keeper::recovering() {
+        state.recover();
+    }
     state.start_shell();
     state.autostart();
     if let Some(wait) = limit {
