@@ -1125,7 +1125,7 @@ fn is_low_power(file: &File) -> bool {
         .is_ok_and(|n| text[..n].trim_ascii() == b"low-power")
 }
 
-fn set(
+pub fn set(
     state: &mut smithay::wayland::shell::xdg::ToplevelState,
     which: xdg_toplevel::State,
     on: bool,

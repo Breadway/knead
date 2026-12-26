@@ -27,7 +27,7 @@ use smithay::{
             },
         },
     },
-    utils::{Logical, Point, Rectangle, Serial},
+    utils::{Logical, Point, Rectangle, Serial, Size},
     wayland::{
         buffer::BufferHandler,
         compositor::{
@@ -63,7 +63,7 @@ use knead_core::Action;
 use crate::{
     focus::{Focus as KeyFocus, Under},
     input::Mouse,
-    state::{Client, Knead, set_tiled},
+    state::{Client, Knead, set, set_tiled},
 };
 
 // Surfaces and buffers
@@ -172,10 +172,16 @@ impl Knead {
             return;
         };
         let float = wants_to_float(toplevel, self.world.area());
+        let full = toplevel
+            .with_pending_state(|state| state.states.contains(xdg_toplevel::State::Fullscreen));
         if !toplevel.is_initial_configure_sent() {
-            let size = self.content_size(self.world.next_size(), false);
+            let size = if full {
+                self.screen_size().to_i32_round()
+            } else {
+                Size::from(self.content_size(self.world.next_size(), false))
+            };
             toplevel.with_pending_state(|state| {
-                state.size = (!float).then_some(size.into());
+                state.size = (full || !float).then_some(size);
                 state.states.set(xdg_toplevel::State::Activated);
                 set_tiled(state, !float);
             });
@@ -186,7 +192,11 @@ impl Knead {
             let size = window.geometry().size;
             let border = 2.0 * self.world.look.border;
             let float = float.then(|| (f64::from(size.w) + border, f64::from(size.h) + border));
+            let surface = toplevel.clone();
             self.show_window(window, float);
+            if full {
+                self.set_fullscreen(&surface, true);
+            }
         }
     }
 }
@@ -341,6 +351,10 @@ impl Knead {
 
     fn set_fullscreen(&mut self, surface: &ToplevelSurface, on: bool) {
         let Some(id) = self.id_of(surface.wl_surface()) else {
+            // Not open yet, so this is how it wants to start.
+            surface.with_pending_state(|state| {
+                set(state, xdg_toplevel::State::Fullscreen, on);
+            });
             return;
         };
         self.on_screen_of(surface.wl_surface(), |state| {

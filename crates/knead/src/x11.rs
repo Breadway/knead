@@ -373,6 +373,10 @@ impl Knead {
         let float = wants_to_float(&surface)
             .then(|| (f64::from(size.w) + border, f64::from(size.h) + border));
         self.show_window(window, float);
+        // How many games start.
+        if surface.is_fullscreen() {
+            self.x11_fullscreen(&surface, true);
+        }
     }
 
     fn suggest_size(&self, window: &X11Surface) {
@@ -463,6 +467,8 @@ impl Knead {
 
     fn x11_fullscreen(&mut self, window: &X11Surface, on: bool) {
         let Some(id) = self.id_of_x11(window) else {
+            // Not open yet, so this is how it wants to start.
+            let _ = window.set_fullscreen(on);
             return;
         };
         let Some(screen) = self.screen_of(id) else {

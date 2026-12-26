@@ -454,15 +454,16 @@ impl Knead {
             self.refocus();
         }
         let target = self.target_of(under);
-        pointer.motion(
-            self,
-            target,
-            &MotionEvent {
-                location: at + self.corner(),
-                serial: SERIAL_COUNTER.next_serial(),
-                time: time.into(),
-            },
-        );
+        let event = MotionEvent {
+            location: at + self.corner(),
+            serial: SERIAL_COUNTER.next_serial(),
+            time: time.into(),
+        };
+        pointer.motion(self, target.clone(), &event);
+        // The first one after a menu has closed only ends its grab.
+        if pointer.current_location() != event.location {
+            pointer.motion(self, target, &event);
+        }
         pointer.frame(self);
         self.give_mouse();
     }

@@ -22,7 +22,7 @@ OUTER = {
     "WAYLAND_DISPLAY": os.environ["OUTER_DISPLAY"],
 }
 ALT, SHIFT, CTRL = 56, 42, 29
-KEYS = {"q": 16, "f": 33, "h": 35, "l": 38, "v": 47, "1": 2, "2": 3, "right": 106, "a": 30, "w": 17, "s": 31, "o": 24, "g": 34, "tab": 15, "esc": 1, "\n": 28, "3": 4}
+KEYS = {"q": 16, "f": 33, "h": 35, "l": 38, "v": 47, "1": 2, "2": 3, "right": 106, "a": 30, "w": 17, "s": 31, "o": 24, "g": 34, "tab": 15, "esc": 1, "\n": 28, "3": 4, "c": 46, "f2": 60, "f11": 87}
 LEFT, RIGHT = 272, 273
 PID = int(os.environ["KNEAD_PID"])
 
@@ -415,6 +415,168 @@ def arranging(pointer):
     time.sleep(0.8)
 
 
+def helper(name, *args):
+    """Start one of the small apps beside this file."""
+    before = set(windows())
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
+    env = {**os.environ, "GDK_BACKEND": "wayland", "NO_AT_BRIDGE": "1"}
+    app = subprocess.Popen([path, *args], env=env, stderr=subprocess.DEVNULL)
+    apps.append(app)
+    until(f"{name} opens", lambda: len(windows()) == len(before) + 1)
+    time.sleep(0.8)
+    return app, next(iter(set(windows()) - before), None)
+
+
+def leave(app):
+    before = len(windows())
+    app.kill()
+    app.wait()
+    apps.remove(app)
+    until("it leaves", lambda: len(windows()) == before - 1)
+    time.sleep(0.6)
+
+
+def patch(colour, x, y, w, h):
+    """The box around everything of one colour, and how much of it there is."""
+    rows = pixels(x, y, w, h)
+    spots = [(i, j) for j, row in enumerate(rows) for i, p in enumerate(row) if p == colour]
+    if not spots:
+        return None, 0
+    xs, ys = [p[0] for p in spots], [p[1] for p in spots]
+    return (x + min(xs), y + min(ys), x + max(xs), y + max(ys)), len(spots)
+
+
+def menus(pointer):
+    """What apps open, copy and drag."""
+    home = os.environ["HOME"]
+    log = home + "/menus"
+    said = lambda: open(log).read().splitlines() if os.path.exists(log) else []
+    pink, green, yellow = (0xC0, 0x20, 0x60), (0x20, 0xC0, 0x60), (0xC0, 0xA0, 0x20)
+    do("focus", workspace=99)
+    time.sleep(0.8)
+    app, id = helper("menuapp.py", log)
+
+    def open_at(x, y):
+        pointer.move(x, y)
+        pointer.button(RIGHT, 1)
+        pointer.button(RIGHT, 0)
+        time.sleep(0.5)
+
+    size = lambda box: box and (box[2] - box[0], box[3] - box[1])
+    open_at(900, 600)
+    whole, _ = patch(pink, 700, 400, 700, 500)
+    check("a menu opens where it was asked for", whole and abs(whole[0] - 900) < 20 and abs(whole[1] - 600) < 20, whole)
+    pointer.move(whole[0] + 30, (whole[1] + whole[3]) // 2)
+    time.sleep(0.6)
+    inner, _ = patch(green, 700, 400, 900, 500)
+    check("and a menu inside it", inner and inner[0] >= whole[2] - 10, (whole, inner))
+    pointer.tap("esc")
+    pointer.tap("esc")
+    time.sleep(0.4)
+    check("Escape closes them", patch(pink, 700, 400, 700, 500)[1] == 0, said()[-2:])
+
+    open_at(1895, 1180)
+    edge, _ = patch(pink, 1420, 800, 500, 400)
+    shot("menu-edge")
+    check("in a corner the whole menu is on screen", size(edge) == size(whole), (edge, whole))
+    pointer.move(edge[0] + 30, (edge[1] + edge[3]) // 2)
+    time.sleep(0.6)
+    turned, _ = patch(green, 1220, 800, 700, 400)
+    check("and so is the one inside it", size(turned) == size(inner), (turned, inner))
+    pointer.click(edge[0] + 30, edge[1] + 12)
+    time.sleep(0.4)
+    check("a click there chooses", "chose first" in said(), said()[-3:])
+
+    open_at(900, 600)
+    pointer.click(300, 900)
+    time.sleep(0.4)
+    check("a click beside a menu closes it", patch(pink, 700, 400, 700, 500)[1] == 0)
+
+    before_dialog = len(windows())
+    pointer.tap("f2")
+    until("a dialog opens", lambda: len(windows()) == before_dialog + 1)
+    time.sleep(0.8)
+    shot("dialog")
+    asked = windows()[focused()]
+    check("it floats and has the keyboard", asked["floating"] and asked["id"] != id, asked)
+    r, under = asked["rect"], windows()[id]["rect"]
+    middle_of = lambda r: (r["x"] + r["w"] / 2, r["y"] + r["h"] / 2)
+    off = [abs(a - b) for a, b in zip(middle_of(r), middle_of(under))]
+    check("in the middle, at its own size", max(off) < 30 and r["w"] < 700, (r, off))
+    check("it is drawn", patch(yellow, 700, 400, 500, 400)[1] > 5000)
+    pointer.tap("esc")
+    until("Escape closes it", lambda: len(windows()) == before_dialog)
+    check("and the app has the keyboard again", focused() == id, focused())
+
+    # Between two kinds of app, both ways.
+    pasted = home + "/pasted"
+    terminal("paste", script=f"read line; printf %s \"$line\" > {pasted}; printf from-kitty | wl-copy; cat")
+    time.sleep(0.5)
+    mine, theirs = (windows()[i]["rect"] for i in (id, focused()))
+    into = lambda r: (round(r["x"] + r["w"] / 2), round(r["y"] + 18))
+    pointer.click(*into(mine))
+    for key in "wash":
+        pointer.tap(key)
+    pointer.tap("a", CTRL)
+    pointer.tap("c", CTRL)
+    pointer.click(*into(theirs))
+    pointer.tap("v", CTRL, SHIFT)
+    time.sleep(0.4)
+    pointer.tap("\n")
+    until("copied text can be pasted in another app", lambda: os.path.exists(pasted) and open(pasted).read() == "wash", 3)
+    time.sleep(0.6)
+    pointer.click(*into(mine))
+    pointer.tap("a", CTRL)
+    pointer.tap("v", CTRL)
+    until("and the other way round", lambda: "text from-kitty" in said(), 3)
+    leave(apps[-1])
+
+    terminal("beside")
+    beside = windows()[id]["rect"]
+    pointer.click(*into(beside))
+    pointer.tap("f11")
+    until("an app can go full screen by itself", lambda: windows()[id]["fullscreen"], 3)
+    time.sleep(0.8)
+    r = windows()[id]["rect"]
+    check("over all of the screen", (r["x"], r["y"], r["w"], r["h"]) == (0, 0, 1920, 1200), r)
+    check("and is told so", said()[-1] == "full True", said()[-2:])
+    pointer.tap("f11")
+    until("and back again", lambda: not windows()[id]["fullscreen"] and windows()[id]["rect"] == beside, 3)
+    leave(apps[-1])
+    leave(app)
+
+    app, id = helper("menuapp.py", log, "fullscreen")
+    until("or start that way", lambda: windows()[id]["fullscreen"], 2)
+    pointer.tap("f11")
+    until("and leave it", lambda: not windows()[id]["fullscreen"], 3)
+    leave(app)
+
+    # From one window to another.
+    offered, drops = home + "/offered.txt", home + "/dropped"
+    open(offered, "w").close()
+    source, a = helper("dragapp.py", offered, home + "/wrong")
+    target, b = helper("dragapp.py", offered, drops)
+    start, end = (tuple(round(v) for v in middle_of(windows()[i]["rect"])) for i in (a, b))
+    pointer.move(*start)
+    pointer.button(LEFT, 1)
+    pointer.glide(start, end, 30)
+    time.sleep(0.5)
+    shot("dragging-file")
+    pointer.button(LEFT, 0)
+    until("a file can be dragged to another window", lambda: os.path.exists(drops), 3)
+    said_drop = open(drops).read().split() if os.path.exists(drops) else []
+    check("once, and to that one only", said_drop == ["file://" + offered] and not os.path.exists(home + "/wrong"), said_drop)
+    check("the windows stayed where they were", not windows()[a].get("stack") and windows()[a]["rect"]["w"] > 100)
+    pointer.move(end[0] + 9, end[1])
+    check("the keyboard follows the mouse there", focused() == b, focused())
+    pointer.move(*start)
+    check("and back", focused() == a, focused())
+    leave(target)
+    leave(source)
+    do("focus", workspace=1)
+    time.sleep(0.8)
+
+
 def locking(pointer):
     """Uses examples/locker.rs, which needs no password."""
     colour = (0x60, 0x20, 0x80)
@@ -698,6 +860,7 @@ def main():
     talking()
     naming()
     following(pointer)
+    menus(pointer)
     locking(pointer)
     effects(pointer)
 
