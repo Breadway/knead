@@ -45,6 +45,8 @@ struct Workspace {
     /// The monitor it goes back to when that is plugged in again.
     home: Option<String>,
     was_shown: bool,
+    /// Windows are on their way to it.
+    expected: bool,
 }
 
 impl Workspace {
@@ -57,6 +59,7 @@ impl Workspace {
             fullscreen: None,
             home: None,
             was_shown: false,
+            expected: false,
         }
     }
 
@@ -789,7 +792,59 @@ impl World {
 
     /// How this workspace is arranged, and the window in each slot.
     pub fn save(&self) -> Option<(Vec<WindowId>, Layout)> {
-        let w = &self.workspaces[self.active];
+        self.save_one(&self.workspaces[self.active])
+    }
+
+    /// The same for every workspace with windows, and whether it is shown.
+    pub fn save_all(&self) -> Vec<(bool, Vec<WindowId>, Layout)> {
+        let shown = self.workspaces[self.active].id;
+        let all = self.workspaces.iter();
+        all.filter_map(|w| {
+            let (ids, layout) = self.save_one(w)?;
+            Some((w.id == shown, ids, layout))
+        })
+        .collect()
+    }
+
+    /// Make workspaces for windows that are about to open, and return their
+    /// lasting ids. They stay while empty, until [`Self::stop_expecting`].
+    pub fn expect(&mut self, count: usize) -> Vec<u64> {
+        let first = self.workspaces.len() - 1;
+        let ids: Vec<u64> = (0..count as u64).map(|n| self.next_workspace + n).collect();
+        self.next_workspace += count as u64;
+        for (n, id) in ids.iter().enumerate() {
+            let mut workspace = Workspace::new(*id);
+            workspace.expected = true;
+            self.workspaces.insert(first + n, workspace);
+        }
+        if self.active >= first {
+            self.active += count;
+        }
+        self.view.snap(self.active as f64);
+        ids
+    }
+
+    pub fn stop_expecting(&mut self) {
+        for w in &mut self.workspaces {
+            w.expected = false;
+        }
+        self.tidy();
+    }
+
+    /// Show a workspace at once, by its lasting id.
+    pub fn show_at_once(&mut self, workspace: u64) {
+        if let Some(index) = self.workspaces.iter().position(|w| w.id == workspace) {
+            self.active = index;
+            self.view.snap(index as f64);
+            self.relayout();
+        }
+    }
+
+    pub fn shown(&self) -> u64 {
+        self.workspaces[self.active].id
+    }
+
+    fn save_one(&self, w: &Workspace) -> Option<(Vec<WindowId>, Layout)> {
         let ids = w.history.clone();
         let slot = |id: WindowId| ids.iter().position(|i| *i == id).unwrap_or(0);
         let tile = |id: WindowId| Shape::Tile {
@@ -1057,7 +1112,8 @@ impl World {
         }
         let mut index = 0;
         while index + 1 < self.workspaces.len() {
-            if index != self.active && self.workspaces[index].is_empty() {
+            let w = &self.workspaces[index];
+            if index != self.active && w.is_empty() && !w.expected {
                 self.workspaces.remove(index);
                 if index < self.active {
                     self.active -= 1;
@@ -2293,5 +2349,48 @@ mod tests {
         let before = w.visible();
         assert!(!w.step(5.0));
         assert_eq!(before, w.visible());
+    }
+
+    #[test]
+    fn every_workspace_comes_back_in_any_order() {
+        let mut old = world(&[A, B, C]);
+        old.apply(&Action::Move {
+            workspace: WorkspaceRef::Number(2),
+        })
+        .unwrap();
+        settle(&mut old);
+        let saved = old.save_all();
+        assert_eq!(saved.len(), 2);
+
+        let mut new = world(&[]);
+        let spaces = new.expect(saved.len());
+        let shown = saved.iter().position(|(shown, ..)| *shown).unwrap();
+        new.show_at_once(spaces[shown]);
+        settle(&mut new);
+        let mut slots: Vec<Vec<Option<WindowId>>> = saved
+            .iter()
+            .map(|(_, ids, _)| vec![None; ids.len()])
+            .collect();
+        for n in (0..saved.len()).rev() {
+            for slot in 0..slots[n].len() {
+                let id = saved[n].1[slot];
+                new.open(id, None, None);
+                slots[n][slot] = Some(id);
+                new.fill(spaces[n], &saved[n].2, &slots[n]);
+                new.show_at_once(spaces[shown]);
+                settle(&mut new);
+            }
+        }
+        new.stop_expecting();
+        settle(&mut new);
+        let rects = |w: &World| -> Vec<Vec<(u64, Rect)>> {
+            let space = |s: &WorkspaceState| {
+                let mut all: Vec<_> = s.windows.iter().map(|w| (w.id.0, w.rect)).collect();
+                all.sort_by_key(|(id, _)| *id);
+                all
+            };
+            w.state().iter().map(space).collect()
+        };
+        assert_eq!(rects(&new), rects(&old));
     }
 }

@@ -411,7 +411,7 @@ impl Knead {
         }
     }
 
-    fn notify(&self, title: &str, message: &str, urgency: Option<&str>, timeout: Option<u64>) {
+    pub fn notify(&self, title: &str, message: &str, urgency: Option<&str>, timeout: Option<u64>) {
         let mut command = vec!["notify-send".to_owned()];
         command.extend(urgency.map(|u| format!("--urgency={u}")));
         command.extend(timeout.map(|t| format!("--expire-time={t}")));
