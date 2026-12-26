@@ -752,8 +752,7 @@ def main():
     shot("clip")
     keys.tap("down")
     keys.tap("\n")
-    time.sleep(0.5)
-    check("clipboard history copies the chosen one", pasted() == "second thing", pasted())
+    until("clipboard history copies the chosen one", lambda: pasted() == "second thing", 5)
 
     keys.tap("u", ALT)
     time.sleep(0.6)
