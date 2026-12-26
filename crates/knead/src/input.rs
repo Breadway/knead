@@ -8,8 +8,7 @@ use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, GestureBeginEvent,
         GestureSwipeUpdateEvent, InputBackend, InputEvent, KeyState, KeyboardKeyEvent,
-        PointerAxisEvent, PointerButtonEvent, PointerMotionEvent, Switch, SwitchState,
-        SwitchToggleEvent,
+        PointerAxisEvent, PointerButtonEvent, Switch, SwitchState, SwitchToggleEvent,
     },
     input::{
         keyboard::{FilterResult, Keycode, ModifiersState, xkb},
@@ -141,7 +140,7 @@ fn to_core(p: Point<f64, Logical>) -> knead_core::Point {
 
 impl Knead {
     /// Apps and Smithay count from the corner of the desk.
-    fn target_of(&self, hit: Option<Hit>) -> Option<(Under, Point<f64, Logical>)> {
+    pub fn target_of(&self, hit: Option<Hit>) -> Option<(Under, Point<f64, Logical>)> {
         let (surface, at) = surface_of(hit)?;
         Some((self.target(surface), at + self.corner()))
     }
@@ -194,10 +193,7 @@ impl Knead {
                 let at = self.travel(at + Point::from((x, y)));
                 self.pointer(at, event.time());
             }
-            InputEvent::PointerMotion { event } => {
-                let at = self.travel(self.corner() + self.pointer_at + event.delta());
-                self.pointer(at, event.time());
-            }
+            InputEvent::PointerMotion { event } => self.mouse_moved(&event),
             InputEvent::PointerButton { event } => {
                 self.button(event.button_code(), event.state(), event.time());
             }
@@ -400,7 +396,7 @@ impl Knead {
         }
     }
 
-    fn pointer<T>(&mut self, at: Point<f64, Logical>, time: T)
+    pub fn pointer<T>(&mut self, at: Point<f64, Logical>, time: T)
     where
         T: Into<smithay::backend::input::InputTime>,
     {
@@ -466,6 +462,7 @@ impl Knead {
             },
         );
         pointer.frame(self);
+        self.give_mouse();
     }
 
     /// Windows moved under a still pointer: tell the app now beneath it, and
@@ -493,6 +490,7 @@ impl Knead {
             },
         );
         pointer.frame(self);
+        self.give_mouse();
     }
 
     /// Start moving or resizing a window with the mouse.
