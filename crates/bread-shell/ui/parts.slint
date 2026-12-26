@@ -13,6 +13,13 @@ export global Theme {
     in-out property <bool> day;
     out property <color> red: day ? #b3261e : #ff8674;
     out property <color> amber: day ? #7a4e00 : #f0c36a;
+    // The names breadd's widgets use for colours.
+    public pure function named(name: string) -> color {
+        return name == "dim" ? mute : name == "accent" ? accent : name == "red" ? red
+            : name == "yellow" ? amber : name == "green" ? (day ? #1f6b35 : #8fd694)
+            : name == "blue" ? (day ? #1f5fa8 : #8ab8f0) : name == "pink" ? (day ? #a03672 : #f0a3cf)
+            : name == "teal" ? (day ? #0f6a66 : #7fd6d0) : fg;
+    }
     out property <string> font: "Varela Round";
     out property <string> mono: "JetBrainsMono Nerd Font";
 }
@@ -338,6 +345,66 @@ export component Graph inherits Rectangle {
                 height: max(2px, parent.height * clamp(value, 0, 1));
                 border-radius: 1px;
                 background: Theme.accent;
+            }
+        }
+    }
+}
+
+// A label, icon or meter in one of breadd's widgets.
+export struct Part {
+    text: string,
+    icon: string,
+    picture: image,
+    // Below 0 if it is not a meter.
+    value: float,
+    tint: string,
+    size: float,
+    // Sent back when it is clicked.
+    act: string,
+}
+
+export struct WidgetRow {
+    parts: [Part],
+}
+
+export struct Widget {
+    id: string,
+    label: string,
+    rows: [WidgetRow],
+}
+
+export component WidgetRows inherits VerticalLayout {
+    in property <Widget> widget;
+    in property <int> most: 12;
+    alignment: center;
+    spacing: 3px;
+    for row in min(root.most, widget.rows.length): HorizontalLayout {
+        spacing: 6px;
+        alignment: start;
+        for part in widget.rows[row].parts: HorizontalLayout {
+            spacing: 6px;
+            if part.icon != "" || part.picture.width > 0: VerticalLayout {
+                alignment: center;
+                Glyph { name: part.icon; picture: part.picture; tint: Theme.named(part.tint); }
+            }
+            if part.value >= 0: VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 64px;
+                    height: 6px;
+                    border-radius: 3px;
+                    background: Theme.raise2;
+                    Rectangle { x: 0; width: parent.width * part.value; border-radius: 3px; background: part.tint == "" ? Theme.accent : Theme.named(part.tint); }
+                }
+            }
+            if part.text != "": Words {
+                text: part.text;
+                color: Theme.named(part.tint);
+                font-size: part.size * 1px;
+                Press {
+                    enabled: part.act != "";
+                    clicked => { Act.run("widget:" + widget.id + " " + part.act); }
+                }
             }
         }
     }

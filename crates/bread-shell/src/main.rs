@@ -3,6 +3,7 @@
 mod breadd;
 mod colours;
 mod find;
+mod habits;
 mod host;
 mod keep;
 mod knead;
@@ -36,6 +37,12 @@ pub enum Message {
         kept: Result<std::path::PathBuf, String>,
         copy_only: bool,
     },
+    /// breadd is there, with these widgets, or it is not.
+    Breadd(Option<Vec<serde_json::Value>>),
+    /// breadd saw something happen: its name, and what is known about it.
+    Happened(String, serde_json::Value),
+    /// A rule ran: what it did, why, and the command that takes it back.
+    Ran(String, String, Option<String>),
     /// Where a recording was saved, or nothing if it failed.
     Recorded(Option<std::path::PathBuf>),
     /// Something was dropped on the bar: what kind, and the thing itself.
