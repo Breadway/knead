@@ -111,6 +111,15 @@ stops again. This needs `ffmpeg`, and uses the graphics chip to encode if it
 can. "Hide the bar" in the control panel, or `bar_autohide` in the settings,
 keeps the bar away until the mouse reaches the top.
 
+## Widgets and builds
+
+Widgets that breadd's Lua modules register show in the bar and the control
+panel, as they do in breadbar. `examples/weather-widget.lua` shows the
+temperature outside, once you set your position in it.
+
+Builds such as `cargo build` show beside the clock while they run. This needs
+breadd's shell hook: `bread hooks install-shell`.
+
 ## Lock screen
 
 `lock`, or `loginctl lock-session` in a bind, starts breadlock, or the command

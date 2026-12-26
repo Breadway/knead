@@ -13,6 +13,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use chrono::Local;
 use image::{DynamicImage, GrayImage, ImageFormat, Luma, RgbImage, imageops};
+use serde_json::json;
 use slint::{
     Color, ComponentHandle, Image, PhysicalSize, SharedPixelBuffer,
     platform::software_renderer::PremultipliedRgbaColor,
@@ -548,7 +549,10 @@ impl Shell {
             act("pin", "Pin"),
         ];
         let file = (!copy_only).then(|| path.display().to_string());
-        std::thread::spawn(move || crate::breadd::captured(file.as_deref()));
+        std::thread::spawn(move || {
+            let data = json!({ "mode": "region", "clipboard": true, "path": file });
+            crate::breadd::tell("shot", "bread.shot.captured", &data);
+        });
         self.shots.last = Some(path);
         self.say(
             host,

@@ -35,6 +35,7 @@ mod hold;
 mod live;
 mod paper;
 mod shot;
+mod widgets;
 
 pub use shot::Line;
 
@@ -137,6 +138,7 @@ pub struct Shell {
     /// Which of the things beside the clock is open.
     live: String,
     recording: Option<live::Recording>,
+    build: Option<widgets::Build>,
     peek: live::Peek,
     auto: auto::Automations,
     look: Value,
@@ -285,6 +287,7 @@ impl Shell {
             held: hold::Held::default(),
             live: String::new(),
             recording: None,
+            build: None,
             peek: live::Peek::default(),
             auto: auto::Automations::default(),
             look: Value::Null,
@@ -340,7 +343,8 @@ impl Shell {
             shell.read(topic);
         }
         shell.to.job(|| Message::Apps(find::apps()));
-        shell.bar.set_automations(crate::breadd::is_running());
+        shell.auto.habits = crate::habits::Habits::load();
+        crate::breadd::follow(shell.to.clone());
         shell.start_papers();
         shell.minute(host);
         shell.vitals(host);
@@ -1150,8 +1154,10 @@ impl Shell {
     }
 
     fn fill_live(&mut self) {
-        if self.live == "rec" {
-            return self.fill_recording();
+        match self.live.as_str() {
+            "rec" => return self.fill_recording(),
+            "build" => return self.fill_build(),
+            _ => {}
         }
         let Some(t) = &self.timer else { return };
         let left = t.left();
@@ -1187,7 +1193,8 @@ impl Shell {
     fn needs_ticks(&self) -> Option<Duration> {
         let running = self.timer.as_ref().is_some_and(|t| t.paused.is_none());
         let playing = self.view == "media" && self.media.as_ref().is_some_and(|m| m.playing);
-        if running || playing || self.recording.is_some() {
+        let busy = self.recording.is_some() || self.build.is_some();
+        if running || playing || busy {
             Some(Duration::from_secs(1))
         } else {
             (self.view == "system").then_some(Duration::from_secs(2))
@@ -1213,7 +1220,8 @@ impl Shell {
                 &left,
             )
         });
-        let live = live.into_iter().chain(self.recording_item());
+        let live = self.build_item().into_iter().chain(live);
+        let live = live.chain(self.recording_item());
         self.bar.set_live(list(live.collect()));
     }
 
@@ -1364,11 +1372,26 @@ impl Shell {
         if let Some(key) = key {
             if id >= OURS {
                 match key.split_once(':') {
+                    Some(("show", _)) => {
+                        self.forget(host, id, 2);
+                        return self.act(host, &key);
+                    }
+                    Some(("undo", command)) => {
+                        knead::act(json!({ "action": "exec", "command": command }));
+                    }
                     Some((what, path)) => {
                         self.forget(host, id, 2);
                         return self.with_shot(host, what, Path::new(path));
                     }
                     None if key == "minute" => self.start_timer(host, 60),
+                    None if key == "why" => {
+                        self.forget(host, id, 2);
+                        return self.open(host, "log", None);
+                    }
+                    None if key == "automate" || key == "never" => {
+                        self.forget(host, id, 2);
+                        return self.answer(host, key == "automate");
+                    }
                     None => {}
                 }
             } else if let Some(bus) = &self.bus {
@@ -1488,7 +1511,11 @@ impl Shell {
                 self.close(host);
                 self.start_timer(host, rest.parse().unwrap_or(60));
             }
-            "scene" => self.open_scene(host, rest),
+            "scene" => {
+                self.open_scene(host, rest);
+                self.did_scene(host, rest);
+            }
+            "widget" => self.click_widget(rest),
             "scene-remove" => {
                 self.scenes.retain(|s| s.name != rest);
                 if let Err(error) = scenes::store(&self.scenes) {
@@ -1568,6 +1595,9 @@ impl Shell {
             }
             "save-note" => self.save_note(host),
             "mute" => {
+                if !self.sound.muted {
+                    self.did_mute(host);
+                }
                 system::run(&["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]);
                 if from_find {
                     self.close(host);
@@ -1839,6 +1869,7 @@ impl Shell {
             let _ = knead::ask(&json!({ "request": "shelf_spot", "x": x, "y": 20 }));
         }
         self.state = state;
+        self.check_build();
         if self.view == "find" {
             self.refresh(host);
         }
@@ -1860,6 +1891,22 @@ impl App for Shell {
                 kept,
                 copy_only,
             } => self.stored(host, title, size, kept, copy_only),
+            Message::Breadd(widgets) => {
+                self.bar.set_automations(widgets.is_some());
+                self.use_widgets(host, widgets.unwrap_or_default());
+            }
+            Message::Happened(event, data) => {
+                let command = data["cmd"].as_str().unwrap_or("");
+                match event.as_str() {
+                    "bread.terminal.command.started" => self.command_started(host, command),
+                    "bread.terminal.command.finished" => {
+                        let code = data["exit_code"].as_i64().unwrap_or(0);
+                        self.command_finished(host, command, code);
+                    }
+                    _ => self.happened(&event),
+                }
+            }
+            Message::Ran(what, why, undo) => self.ran(host, &what, &why, undo),
             Message::Recorded(file) => self.recorded(host, file),
             Message::Dropped(kind, bytes) => self.dropped(host, &kind, bytes),
             Message::DragOver(over) => self.bar.set_catching(over),

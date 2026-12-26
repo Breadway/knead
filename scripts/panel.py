@@ -39,7 +39,7 @@ class Breadd:
     def __init__(self):
         folder = os.environ["XDG_RUNTIME_DIR"] + "/bread"
         os.makedirs(folder)
-        self.asked = []
+        self.asked, self.listeners, self.widgets = [], [], []
         self.server = socket.socket(socket.AF_UNIX)
         self.server.bind(folder + "/breadd.sock")
         self.server.listen()
@@ -51,12 +51,24 @@ class Breadd:
             line = client.makefile().readline()
             if line:
                 ask = json.loads(line)
+                if ask["method"] == "events.subscribe":
+                    client.sendall(json.dumps({"id": ask["id"], "result": {"subscribed": True}}).encode() + b"\n")
+                    self.listeners.append(client)
+                    continue
+                if ask["method"] == "widgets.list":
+                    client.sendall(json.dumps({"id": ask["id"], "result": self.widgets}).encode() + b"\n")
+                    client.close()
+                    continue
                 self.asked.append(ask)
                 now = int(time.time() * 1000)
                 past = [{"event": "bread.ram.pressure", "timestamp": now}, {"event": "bread.power.ac.disconnected", "timestamp": now}]
                 result = past if ask["method"] == "events.replay" else {"ok": True}
                 client.sendall(json.dumps({"id": ask["id"], "result": result}).encode() + b"\n")
             client.close()
+
+    def tell(self, event, **data):
+        for client in self.listeners:
+            client.sendall(json.dumps({"event": "bread." + event, "data": data}).encode() + b"\n")
 
 
 def prepare():
@@ -296,6 +308,71 @@ def automations(keys):
     time.sleep(0.5)
 
 
+def breadds(keys):
+    """What breadd's modules and events do in the shell."""
+    parts = [{"type": "icon", "name": "cloud"}, {"type": "label", "text": "WWWWWW", "style": {"color": "red"}, "on_click": "refresh"}, {"type": "progress", "value": 0.5}]
+    card = {"type": "box", "orientation": "vertical", "children": [{"type": "label", "text": "A card"}, {"type": "box", "children": parts}]}
+    BREADD.widgets = [
+        {"id": "w.weather", "placement": "left_of_stats", "order": 0, "visible": True, "tooltip": "Fine", "root": {"type": "box", "children": parts}},
+        {"id": "w.card", "placement": "tray", "order": 0, "visible": True, "root": card},
+    ]
+    BREADD.tell("widget.registered")
+    # Smoothed letters are rarely the exact colour.
+    red = lambda p: p[0] > 190 and p[0] - p[1] > 80 and p[0] - p[2] > 80
+    at = lambda: next((x + 1000 for x, p in enumerate(pixels(1000, 18, 800, 1)[0]) if red(p)), None)
+    until("a Lua widget shows in the bar", lambda: at() is not None, 3)
+    do("panel", open="control")
+    time.sleep(0.9)
+    shot("widgets")
+    keys.tap("esc")
+    time.sleep(0.5)
+    keys.click((at() or 1000) + 8, 20)
+    time.sleep(0.4)
+    last = BREADD.asked[-1]
+    check("clicking it tells its module", last["params"].get("data") == {"widget_id": "w.weather", "action": "refresh"}, last)
+    BREADD.widgets = []
+    BREADD.tell("widget.removed")
+    until("and it goes when removed", lambda: at() is None, 3)
+
+    BREADD.tell("terminal.command.started", cmd="cargo build --token hunter2", cwd="/")
+    time.sleep(1.5)
+    shot("building")
+    do("panel", open="find")
+    time.sleep(0.3)
+    keys.tap("esc")
+    BREADD.tell("terminal.command.finished", cmd="cargo build --token hunter2", cwd="/", exit_code=0, duration_ms=1)
+    time.sleep(0.5)
+
+    rules = HOME + "/.config/bread/rules.toml"
+    saved = open(rules).read()
+    with open(rules, "w") as f:
+        f.write('[[rule]]\non = "device.dock.connected"\nexec = "wpctl set-mute @DEFAULT_AUDIO_SINK@ 1"\n')
+    BREADD.tell("device.dock.connected")
+    time.sleep(1)
+    shot("ran")
+    keys.click(1890, 68)
+    time.sleep(0.4)
+    with open(rules, "w") as f:
+        f.write("")
+    for _ in range(2):
+        BREADD.tell("device.dock.connected")
+        time.sleep(0.2)
+        do("panel", open="scenes")
+        time.sleep(0.8)
+        keys.click(700, 130)
+        time.sleep(1.5)
+        for _ in range(2):
+            keys.tap("q", ALT)
+            time.sleep(0.5)
+        keys.tap("1", ALT)
+        time.sleep(0.5)
+    shot("offer")
+    with open(rules, "w") as f:
+        f.write(saved)
+    keys.click(1890, 68)
+    time.sleep(0.4)
+
+
 def recording(keys):
     folder = HOME + "/Videos/Recordings"
     keys.tap("r", ALT, smoke.SHIFT)
@@ -529,6 +606,7 @@ def main():
     screenshots(keys)
     shelf(keys)
     automations(keys)
+    breadds(keys)
     recording(keys)
     bar(keys)
     wallpapers(keys)

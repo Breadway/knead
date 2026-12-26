@@ -6,14 +6,14 @@ use std::{
     io::{BufRead, BufReader, Write},
     os::unix::net::UnixStream,
     path::PathBuf,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, anyhow, ensure};
 use serde_json::{Value, json};
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, value};
 
-use crate::find::home;
+use crate::{Message, Sender, find::home};
 
 /// breadd ignores tables it does not know, so a rule kept under this name is
 /// switched off without losing it or its comments.
@@ -62,10 +62,6 @@ fn socket() -> PathBuf {
         .unwrap_or_else(usual)
 }
 
-pub fn is_running() -> bool {
-    UnixStream::connect(socket()).is_ok()
-}
-
 fn ask(method: &str, params: &Value) -> Result<Value> {
     let mut stream = UnixStream::connect(socket()).context("breadd is not running")?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
@@ -95,13 +91,74 @@ pub fn past() -> Result<Vec<Happened>> {
         .collect())
 }
 
-/// Tell breadd that a screenshot was taken, as breadshot does.
-pub fn captured(path: Option<&str>) {
-    let data = json!({ "mode": "region", "clipboard": true, "path": path });
-    let event = json!({ "source": "shot", "kind": "bread.shot.captured", "data": data });
+/// Send breadd an event, in the name of one of the apps it knows.
+pub fn tell(app: &str, event: &str, data: &Value) {
+    let event = json!({ "source": app, "kind": event, "data": data });
     if let Err(error) = ask("emit", &event) {
         tracing::debug!("breadd: {error}");
     }
+}
+
+fn widgets() -> Result<Vec<Value>> {
+    let all = ask("widgets.list", &json!({}))?;
+    Ok(all.as_array().cloned().unwrap_or_default())
+}
+
+/// Sends on what happens for as long as breadd runs, and waits for it if it
+/// does not.
+pub fn follow(to: Sender) {
+    std::thread::spawn(move || {
+        // Soon at first, since both start at login, and then rarely.
+        let mut wait = 1;
+        loop {
+            let begun = Instant::now();
+            match listen(&to) {
+                Err(Stop::Shell) => return,
+                Err(Stop::Breadd(error)) => tracing::debug!("breadd: {error:#}"),
+                Ok(()) => {}
+            }
+            if to.send(Message::Breadd(None)).is_err() {
+                return;
+            }
+            if begun.elapsed() > Duration::from_secs(60) {
+                wait = 1;
+            }
+            std::thread::sleep(Duration::from_secs(wait));
+            wait = (wait * 2).min(60);
+        }
+    });
+}
+
+enum Stop {
+    Shell,
+    Breadd(anyhow::Error),
+}
+
+impl<E: Into<anyhow::Error>> From<E> for Stop {
+    fn from(error: E) -> Self {
+        Self::Breadd(error.into())
+    }
+}
+
+fn listen(to: &Sender) -> Result<(), Stop> {
+    let mut stream = UnixStream::connect(socket())?;
+    let ask =
+        json!({ "id": "1", "method": "events.subscribe", "params": { "filter": "bread.**" } });
+    writeln!(stream, "{ask}")?;
+    let mut lines = BufReader::new(stream).lines();
+    lines.next().context("no reply")??;
+    let send = |message| to.send(message).map_err(|_| Stop::Shell);
+    send(Message::Breadd(Some(widgets().unwrap_or_default())))?;
+    for line in lines {
+        let mut event: Value = serde_json::from_str(&line?)?;
+        let name = event["event"].as_str().unwrap_or("").to_owned();
+        if name.starts_with("bread.widget.") {
+            send(Message::Breadd(Some(widgets()?)))?;
+        } else {
+            send(Message::Happened(name, event["data"].take()))?;
+        }
+    }
+    Ok(())
 }
 
 /// Whether an event is one a rule waits for, by breadd's own pattern rules:
