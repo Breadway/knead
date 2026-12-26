@@ -80,7 +80,7 @@ impl Knead {
     /// The mouse pointer, unless the desktop outside draws it.
     pub fn pointer_item(&self) -> Option<Item> {
         let (shape, surface) = match &self.cursor {
-            _ if !self.gfx.draws_pointer() => return None,
+            _ if !self.gfx.draws_pointer() || self.touch.last => return None,
             CursorImageStatus::Hidden => return None,
             CursorImageStatus::Named(icon) => (*icon, None),
             CursorImageStatus::Surface(surface) if surface.is_alive() => {

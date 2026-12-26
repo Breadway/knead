@@ -168,6 +168,7 @@ pub struct Knead {
 
     pub seat: Seat<Knead>,
     pub held: Held,
+    pub touch: crate::touch::Touch,
     pub pointer_at: Point<f64, Logical>,
     pub stats: Stats,
     timed_frames: u32,
@@ -352,6 +353,7 @@ impl Knead {
             aim: Aim::new(&dh),
             seat,
             held: Held::default(),
+            touch: crate::touch::Touch::default(),
             pointer_at: (0.0, 0.0).into(),
             stats: Stats::default(),
             timed_frames: 0,

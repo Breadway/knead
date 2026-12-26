@@ -8,7 +8,7 @@ use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, GestureBeginEvent,
         GestureSwipeUpdateEvent, InputBackend, InputEvent, KeyState, KeyboardKeyEvent,
-        PointerAxisEvent, PointerButtonEvent, Switch, SwitchState, SwitchToggleEvent,
+        PointerAxisEvent, PointerButtonEvent, Switch, SwitchState, SwitchToggleEvent, TouchEvent,
     },
     input::{
         keyboard::{FilterResult, Keycode, ModifiersState, xkb},
@@ -29,7 +29,7 @@ use crate::{
 };
 
 /// The left mouse button.
-const LEFT: u32 = 272;
+pub const LEFT: u32 = 272;
 const REPEAT_DELAY: Duration = Duration::from_millis(300);
 const REPEAT_EVERY: Duration = Duration::from_millis(33);
 
@@ -49,7 +49,7 @@ pub struct Held {
     /// Ends a swipe made by scrolling, which has no end of its own.
     swiping: Option<RegistrationToken>,
     /// A swipe on the touchpad that is ours.
-    gesture: Option<Swipe>,
+    pub gesture: Option<Swipe>,
     /// Super is down and nothing else has been pressed since.
     alone: bool,
     hint_timer: Option<RegistrationToken>,
@@ -70,7 +70,7 @@ const DECIDE_AFTER: f64 = 12.0;
 
 /// Which way three fingers are going. It is settled once for each swipe.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Swipe {
+pub enum Swipe {
     Unsure(f64, f64),
     Sideways,
     /// Up to the overview, or down from it.
@@ -79,7 +79,7 @@ enum Swipe {
 
 impl Swipe {
     /// Returns how far to go: sideways, and up.
-    fn moved(&mut self, dx: f64, dy: f64) -> (f64, f64) {
+    pub fn moved(&mut self, dx: f64, dy: f64) -> (f64, f64) {
         match self {
             Self::Sideways => (dx, 0.0),
             Self::Upright => (0.0, -dy),
@@ -178,7 +178,27 @@ impl Knead {
 
     pub fn input<B: InputBackend>(&mut self, event: InputEvent<B>) {
         self.someone_is_here(&event);
+        if self.touch.last
+            && matches!(
+                event,
+                InputEvent::PointerMotion { .. }
+                    | InputEvent::PointerMotionAbsolute { .. }
+                    | InputEvent::PointerButton { .. }
+                    | InputEvent::PointerAxis { .. }
+            )
+        {
+            self.touch.last = false;
+            self.queue_redraw();
+        }
         match event {
+            InputEvent::TouchDown { event } => self.finger_down(&event),
+            InputEvent::TouchMotion { event } => {
+                let at = self.touched_at(&event);
+                self.finger_moves(event.slot(), at, event.time());
+            }
+            InputEvent::TouchUp { event } => self.finger_up(event.slot(), event.time()),
+            InputEvent::TouchCancel { .. } => self.fingers_gone(),
+            InputEvent::TouchFrame { .. } => self.fingers_told(),
             InputEvent::GestureSwipeBegin { .. } | InputEvent::GestureSwipeUpdate { .. }
                 if self.locked() => {}
             InputEvent::Keyboard { event } => self.key(&event),
@@ -540,7 +560,7 @@ impl Knead {
 
     /// Resize from the nearest edge. `whole` also takes the pointer's word for
     /// which edge that is; otherwise the far corner moves.
-    fn grab_edge(&mut self, id: WindowId, whole: bool) {
+    pub fn grab_edge(&mut self, id: WindowId, whole: bool) {
         let near = |r: knead_core::Rect| {
             let c = r.centre();
             (self.pointer_at.x < c.x, self.pointer_at.y < c.y)
@@ -553,7 +573,7 @@ impl Knead {
         self.take_mouse(id, Mouse::Resize { id, left, top });
     }
 
-    fn button(
+    pub fn button(
         &mut self,
         button: u32,
         state: ButtonState,
@@ -623,22 +643,28 @@ impl Knead {
             },
         );
         pointer.frame(self);
-        if state == ButtonState::Released
-            && let Some(mouse) = self.held.mouse.take()
-        {
-            match mouse {
-                Mouse::Press {
-                    window,
-                    tab,
-                    workspace,
-                    ..
-                } => self.click(window, tab, workspace),
-                _ => self.world.drag_end(),
-            }
-            self.changed();
-            self.refocus();
-            self.repoint();
+        if state == ButtonState::Released {
+            self.let_go();
         }
+    }
+
+    /// The end of what the mouse was held for.
+    pub fn let_go(&mut self) {
+        let Some(mouse) = self.held.mouse.take() else {
+            return;
+        };
+        match mouse {
+            Mouse::Press {
+                window,
+                tab,
+                workspace,
+                ..
+            } => self.click(window, tab, workspace),
+            _ => self.world.drag_end(),
+        }
+        self.changed();
+        self.refocus();
+        self.repoint();
     }
 
     fn wheel<B: InputBackend>(&mut self, event: &impl PointerAxisEvent<B>) {

@@ -22,6 +22,7 @@ mod session;
 mod share;
 mod sleep;
 mod state;
+mod touch;
 mod tty;
 mod wallpaper;
 mod x11;

@@ -51,6 +51,7 @@ use smithay_client_toolkit::{
 
 mod drag;
 mod sharp;
+mod touch;
 
 pub use drag::Payload;
 
@@ -130,6 +131,7 @@ pub struct Host<A: App> {
     surfaces: Vec<Surface>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     pointer: Option<wl_pointer::WlPointer>,
+    touch: touch::Touch,
     typing_in: Option<wl_surface::WlSurface>,
     held: Modifiers,
     drags: drag::Drags,
@@ -171,6 +173,7 @@ pub fn run<A: App>(
         surfaces: Vec::new(),
         keyboard: None,
         pointer: None,
+        touch: touch::Touch::default(),
         typing_in: None,
         held: Modifiers::default(),
         width: 1920,
@@ -622,6 +625,9 @@ impl<A: App> SeatHandler for Host<A> {
             self.pointer = self.seats.get_pointer(qh, &seat).ok();
             self.drags.seat(qh, &seat);
         }
+        if capability == Capability::Touch {
+            self.touch.device = self.seats.get_touch(qh, &seat).ok();
+        }
     }
 
     fn remove_capability(
@@ -634,6 +640,7 @@ impl<A: App> SeatHandler for Host<A> {
         match capability {
             Capability::Keyboard => self.keyboard = None,
             Capability::Pointer => self.pointer = None,
+            Capability::Touch => self.touch = touch::Touch::default(),
             _ => {}
         }
     }

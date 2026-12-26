@@ -136,9 +136,21 @@ impl Knead {
                 InputEvent::DeviceAdded { device } => {
                     let mut device = device.clone();
                     set_up(&mut device, &tty.inputs);
+                    if device.has_capability(DeviceCapability::Touch) {
+                        self.touch.screen = device.output_name().map(|n| n.to_string());
+                        if self.seat.get_touch().is_none() {
+                            self.seat.add_touch();
+                        }
+                    }
                     tty.devices.push(device);
                 }
-                InputEvent::DeviceRemoved { device } => tty.devices.retain(|d| d != device),
+                InputEvent::DeviceRemoved { device } => {
+                    tty.devices.retain(|d| d != device);
+                    let touch = |d: &Device| d.has_capability(DeviceCapability::Touch);
+                    if touch(device) && !tty.devices.iter().any(touch) {
+                        self.seat.remove_touch();
+                    }
+                }
                 _ => {}
             }
         }
