@@ -346,6 +346,45 @@ pub fn parse_look(text: &str) -> anyhow::Result<(Look, Vec<String>)> {
     Ok((look, skipped))
 }
 
+/// How the keyboard, mouse and touchpad behave on a real screen.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Inputs {
+    pub layout: String,
+    pub variant: String,
+    pub options: String,
+    pub natural_scroll: bool,
+    pub tap: bool,
+    /// From -1 to 1.
+    pub sensitivity: f64,
+}
+
+impl Default for Inputs {
+    fn default() -> Self {
+        Self {
+            layout: String::new(),
+            variant: String::new(),
+            options: String::new(),
+            natural_scroll: true,
+            tap: true,
+            sensitivity: 0.0,
+        }
+    }
+}
+
+/// Anything missing or wrong keeps its default.
+pub fn parse_inputs(text: &str) -> Inputs {
+    let all: Value = serde_json::from_str(text).unwrap_or_default();
+    let on = |name: &str| all[name].as_bool().unwrap_or(true);
+    Inputs {
+        layout: word(&all, "kb_layout"),
+        variant: word(&all, "kb_variant"),
+        options: word(&all, "kb_options"),
+        natural_scroll: on("natural_scroll"),
+        tap: on("tap_to_click"),
+        sensitivity: all["sensitivity"].as_f64().unwrap_or(0.0).clamp(-1.0, 1.0),
+    }
+}
+
 /// Apply a file of settings on top of others. Returns what was wrong with any
 /// that were left out.
 pub fn add_look(look: &mut Look, text: &str) -> anyhow::Result<Vec<String>> {

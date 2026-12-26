@@ -30,6 +30,19 @@ knead msg '{"request":"set","values":{"gaps_out":20}}'
 they change. A subscriber that stops reading is dropped, so it can never hold
 Knead up. `set` lasts until the config is next loaded.
 
+## On a real screen
+
+Started from a console, such as the one on Ctrl+Alt+F3, Knead uses the whole
+screen, with Super as Super. This is new: save your work first.
+
+- Ctrl+Alt+Backspace quits, except while the screen is locked
+- `knead --quit-after 60` quits by itself after 60 seconds, even if it is stuck
+- Ctrl+Alt+F1 to F12 switch consoles, also while it is locked
+
+It uses one screen, the built-in one if there is one. The mode and scale come
+from `monitors.json`, and the keyboard layout and scrolling from
+`settings.json`.
+
 ## Windows
 
 Knead adds these to the binds BOS already has. If `binds.json` or Lua uses the

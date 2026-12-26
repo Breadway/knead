@@ -182,8 +182,12 @@ impl Knead {
     fn finish_locking(&mut self) {
         if self.lock.locked && self.lock.waiting.is_some() {
             self.lock.shade = None;
+            // A frame on its way out is followed by one that shows the lock.
+            let busy = self.gfx.screen().is_some_and(|s| s.busy());
             self.redraw();
-            self.lock_shown();
+            if !busy {
+                self.lock_shown();
+            }
         }
     }
 

@@ -1,9 +1,11 @@
 //! Describes the screen for knead-render, front to back.
 
 use knead_core::{Placed, Rect, WindowId};
-use knead_render::{Align, Border, Item, Label, Panel, Window};
+use knead_render::{Align, Border, Item, Label, Panel, Pointer, Window};
 use smithay::{
     backend::renderer::utils::with_renderer_surface_state,
+    input::pointer::{CursorIcon, CursorImageStatus, CursorImageSurfaceData},
+    reexports::wayland_server::Resource,
     utils::{Logical, Point, Rectangle},
     wayland::{
         compositor::with_states,
@@ -59,6 +61,31 @@ impl Knead {
         self.draw_layers(&[Layer::Bottom, Layer::Background], &mut items);
         self.draw_wallpaper(&mut items);
         items
+    }
+
+    /// The mouse pointer, unless the desktop outside draws it.
+    pub fn pointer_item(&self) -> Option<Item> {
+        let (shape, surface) = match &self.cursor {
+            _ if !self.gfx.draws_pointer() => return None,
+            CursorImageStatus::Hidden => return None,
+            CursorImageStatus::Named(icon) => (*icon, None),
+            CursorImageStatus::Surface(surface) if surface.is_alive() => {
+                let tip = with_states(surface, |states| {
+                    let data = states.data_map.get::<CursorImageSurfaceData>();
+                    data.and_then(|d| Some(d.lock().ok()?.hotspot))
+                });
+                (
+                    CursorIcon::Default,
+                    Some((surface.clone(), tip.unwrap_or_default())),
+                )
+            }
+            CursorImageStatus::Surface(_) => (CursorIcon::Default, None),
+        };
+        Some(Item::Pointer(Pointer {
+            at: self.pointer_at,
+            shape,
+            surface,
+        }))
     }
 
     /// The picture an app gave of what is being dragged.

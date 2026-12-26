@@ -8,7 +8,7 @@ use smithay::{
         renderer::{
             ExportMem, ImportDma, ImportMem, ImportMemWl,
             damage::OutputDamageTracker,
-            gles::{GlesRenderer, GlesTarget},
+            gles::{GlesRenderer, GlesTarget, GlesTexture},
         },
         winit::{self, WinitEventLoop, WinitGraphicsBackend},
     },
@@ -19,6 +19,7 @@ use smithay::{
 };
 
 use crate::{
+    CLEAR,
     scene::{Effects, Item, SceneBuilder},
     shaders::Rows,
     timer::GpuTimer,
@@ -68,26 +69,13 @@ impl Nested {
         }
     }
 
-    /// Put up a new picture, in rows of red, green, blue and opacity. The
-    /// one before stays below it until it is dropped.
-    pub fn set_wallpaper(&mut self, pixels: &[u8], size: (i32, i32)) -> Result<()> {
+    pub(crate) fn import(&mut self, pixels: &[u8], size: (i32, i32)) -> Result<GlesTexture> {
         let renderer = self.backend.renderer();
-        let texture = renderer.import_memory(pixels, Fourcc::Abgr8888, size.into(), false)?;
-        self.scene.set_wallpaper(texture);
-        Ok(())
+        Ok(renderer.import_memory(pixels, Fourcc::Abgr8888, size.into(), false)?)
     }
 
-    pub fn drop_old_wallpaper(&mut self) {
-        self.scene.wallpapers.truncate(1);
-    }
-
-    pub fn clear_wallpaper(&mut self) {
-        self.scene.wallpapers.clear();
-    }
-
-    /// How many times a blur has been made, rather than reused.
-    pub fn blurs(&self) -> u64 {
-        self.scene.blurs()
+    pub(crate) fn scene(&mut self) -> (&mut SceneBuilder, &mut GlesRenderer) {
+        (&mut self.scene, self.backend.renderer())
     }
 
     /// Average and worst GPU milliseconds per frame since the last call.
@@ -182,13 +170,7 @@ impl Nested {
             }
             let result = self
                 .damage
-                .render_output(
-                    renderer,
-                    &mut target,
-                    age,
-                    &elements,
-                    [0.043, 0.063, 0.075, 1.0],
-                )
+                .render_output(renderer, &mut target, age, &elements, CLEAR)
                 .map(|r| r.damage.cloned());
             if let Some(timer) = &mut self.timer {
                 timer.end(matches!(result, Ok(Some(_))));

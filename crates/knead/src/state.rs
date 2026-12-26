@@ -15,15 +15,15 @@ use knead_core::{
     config::{Bind, Look},
 };
 use knead_ipc::Stats;
-use knead_render::{Blur, Effects, Nested, Shadow};
+use knead_render::{Blur, Display as Canvas, Effects, Nested, Shadow};
 use smithay::{
     backend::winit::WinitEvent,
     desktop::{
         PopupManager, Window, WindowSurfaceType,
         utils::{send_frames_surface_tree, under_from_surface_tree},
     },
-    input::{Seat, SeatState},
-    output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
+    input::{Seat, SeatState, pointer::CursorImageStatus},
+    output::{Output, PhysicalProperties, Scale, Subpixel},
     reexports::{
         calloop::{
             EventLoop, Interest, LoopHandle, LoopSignal, Mode as Trigger, PostAction,
@@ -65,8 +65,16 @@ use smithay::{
 use tracing::{info, warn};
 
 use crate::{
-    capture::Capture, input::Held, ipc::IpcServer, layers::Layers, lock::Lock, scenes::Restoring,
-    scripts::Scripts, wallpaper::Wall,
+    capture::Capture,
+    input::Held,
+    ipc::IpcServer,
+    layers::Layers,
+    lock::Lock,
+    scenes::Restoring,
+    scripts::Scripts,
+    scripts::json_dir,
+    tty::{self, Tty},
+    wallpaper::Wall,
 };
 
 /// How long to wait before telling apps to carry on when there was nothing
@@ -119,9 +127,13 @@ pub struct Knead {
     pub subscribers: Vec<std::os::unix::net::UnixStream>,
     pub last_told: serde_json::Value,
 
-    pub gfx: Nested,
+    pub gfx: Canvas,
+    /// Set when Knead has a console and a real screen of its own.
+    pub tty: Option<Tty>,
+    /// What the pointer looks like.
+    pub cursor: CursorImageStatus,
     pub output: Output,
-    redraw_queued: bool,
+    pub redraw_queued: bool,
     frame_timer: bool,
     layout_dirty: bool,
     last_frame: Option<Instant>,
@@ -170,10 +182,7 @@ impl ClientData for Client {
 }
 
 impl Knead {
-    pub fn new(events: &EventLoop<'static, Self>, display: Display<Self>) -> Result<Self> {
-        let dh = display.handle();
-        let handle = events.handle();
-
+    fn open_window(handle: &LoopHandle<'static, Self>) -> Result<(Canvas, Output)> {
         let output = Output::new(
             "KNEAD-1".into(),
             PhysicalProperties {
@@ -184,10 +193,33 @@ impl Knead {
                 serial_number: "0".into(),
             },
         );
-        let primary = PrimarySelectionState::new::<Self>(&dh);
-        let (mut gfx, winit) = Nested::open(&output)?;
-        output.create_global::<Self>(&dh);
         output.change_current_state(None, Some(Transform::Flipped180), None, Some((0, 0).into()));
+        let (window, events) = Nested::open(&output)?;
+        handle
+            .insert_source(events, |event, _, state| state.window_event(event))
+            .map_err(|e| anyhow!("{e}"))?;
+        Ok((Canvas::Window(Box::new(window)), output))
+    }
+
+    pub fn new(
+        events: &EventLoop<'static, Self>,
+        display: Display<Self>,
+        on_console: bool,
+    ) -> Result<Self> {
+        let dh = display.handle();
+        let handle = events.handle();
+
+        let (tty, mut gfx, output) = if on_console {
+            let monitors = json_dir().map(|d| d.join("monitors.json"));
+            let (tty, gfx, output) =
+                Tty::open(&handle, |name| tty::monitor(monitors.as_deref(), name))?;
+            (Some(tty), gfx, output)
+        } else {
+            let (gfx, output) = Self::open_window(&handle)?;
+            (None, gfx, output)
+        };
+        let primary = PrimarySelectionState::new::<Self>(&dh);
+        output.create_global::<Self>(&dh);
 
         let shm = ShmState::new::<Self>(&dh, gfx.shm_formats());
         let mut dmabuf = DmabufState::new();
@@ -231,9 +263,6 @@ impl Knead {
                 },
             )
             .map_err(|e| anyhow!("{e}"))?;
-        handle
-            .insert_source(winit, |event, _, state| state.window_event(event))
-            .map_err(|e| anyhow!("{e}"))?;
 
         let mut state = Self {
             started: Instant::now(),
@@ -260,6 +289,8 @@ impl Knead {
             subscribers: Vec::new(),
             last_told: serde_json::Value::Null,
             gfx,
+            tty,
+            cursor: CursorImageStatus::default_named(),
             output,
             redraw_queued: false,
             frame_timer: false,
@@ -396,10 +427,7 @@ impl Knead {
     }
 
     fn resized(&mut self) {
-        let mode = Mode {
-            size: self.gfx.size(),
-            refresh: 60_000,
-        };
+        let mode = self.gfx.mode();
         self.output.change_current_state(
             Some(mode),
             None,
@@ -524,7 +552,7 @@ impl Knead {
                     let open = open.into();
                     return self.act(&Action::Panel { open });
                 }
-                if let Some(word) = session_wide(command) {
+                if let Some(word) = session_wide(command, self.tty.is_some()) {
                     return Err(format!(
                         "{word} would act on the desktop outside this window"
                     ));
@@ -683,11 +711,26 @@ impl Knead {
     pub fn queue_redraw(&mut self) {
         if !self.redraw_queued {
             self.redraw_queued = true;
-            self.gfx.request_redraw();
+            match &mut self.gfx {
+                Canvas::Window(window) => window.request_redraw(),
+                // If it is not ready, its next answer brings the redraw.
+                Canvas::Screen(screen) if screen.ready() => {
+                    self.handle.insert_idle(|state| {
+                        if state.redraw_queued {
+                            state.redraw();
+                        }
+                    });
+                }
+                Canvas::Screen(_) => {}
+            }
         }
     }
 
     pub fn redraw(&mut self) {
+        if self.gfx.screen().is_some_and(|s| !s.ready()) {
+            self.redraw_queued = true;
+            return;
+        }
         let begun = Instant::now();
         self.redraw_queued = false;
         // After a rest, start with one ordinary frame instead of a big jump.
@@ -719,6 +762,8 @@ impl Knead {
         } else {
             self.scene()
         };
+        let mut items = items;
+        items.splice(0..0, self.pointer_item());
         let mut picture = None;
         let wanted = !self.capture.frames.is_empty();
         let scale = self.scale();
@@ -727,6 +772,12 @@ impl Knead {
                 Ok(drawn) => (drawn, true),
                 Err(error) => {
                     warn!("{error:#}");
+                    if self.gfx.draws_pointer() {
+                        self.timer(Duration::from_millis(200), |state| {
+                            state.queue_redraw();
+                            TimeoutAction::Drop
+                        });
+                    }
                     (false, false)
                 }
             };
@@ -900,11 +951,17 @@ fn in_panel(command: &str) -> Option<&'static str> {
 }
 
 /// Commands that reach past a nested window and act on the real login.
-fn session_wide(command: &str) -> Option<&str> {
+/// On a console of its own only `hyprctl` does, if Hyprland is on another.
+fn session_wide(command: &str, on_console: bool) -> Option<&str> {
+    let refused: &[&str] = if on_console {
+        &["hyprctl"]
+    } else {
+        &["loginctl", "systemctl", "hyprctl", "breadlock"]
+    };
     command
         .split(|c: char| c.is_whitespace() || ";&|()'\"".contains(c))
         .map(|word| word.rsplit('/').next().unwrap_or(word))
-        .find(|word| ["loginctl", "systemctl", "hyprctl", "breadlock"].contains(word))
+        .find(|word| refused.contains(word))
 }
 
 #[cfg(test)]
@@ -913,11 +970,16 @@ mod tests {
 
     #[test]
     fn nested_sessions_cannot_lock_the_real_one() {
-        assert_eq!(session_wide("loginctl lock-session"), Some("loginctl"));
         assert_eq!(
-            session_wide("sh -c 'sleep 1; /usr/bin/systemctl suspend'"),
+            session_wide("loginctl lock-session", false),
+            Some("loginctl")
+        );
+        assert_eq!(
+            session_wide("sh -c 'sleep 1; /usr/bin/systemctl suspend'", false),
             Some("systemctl")
         );
-        assert_eq!(session_wide("kitty --title systemctl-notes"), None);
+        assert_eq!(session_wide("kitty --title systemctl-notes", false), None);
+        assert_eq!(session_wide("systemctl suspend", true), None);
+        assert_eq!(session_wide("hyprctl reload", true), Some("hyprctl"));
     }
 }

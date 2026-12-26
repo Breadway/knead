@@ -108,6 +108,10 @@ impl CompositorHandler for Knead {
             }
             return;
         }
+        if matches!(&self.cursor, CursorImageStatus::Surface(s) if *s == root) {
+            self.queue_redraw();
+            return;
+        }
         if self.lock_surface().as_ref() == Some(&root) {
             self.queue_redraw();
             return;
@@ -415,12 +419,20 @@ impl SeatHandler for Knead {
     }
 
     fn cursor_image(&mut self, _: &Seat<Self>, image: CursorImageStatus) {
-        self.gfx.set_cursor(match image {
+        self.gfx.set_cursor(match &image {
             CursorImageStatus::Hidden => None,
-            CursorImageStatus::Named(icon) => Some(icon),
-            // Cursors drawn by the app come with the real display backend.
+            CursorImageStatus::Named(icon) => Some(*icon),
+            // In a window, only the desktop outside can draw the pointer.
             CursorImageStatus::Surface(_) => Some(CursorIcon::Default),
         });
+        self.cursor = image;
+        if self.gfx.draws_pointer() {
+            self.queue_redraw();
+        }
+    }
+
+    fn led_state_changed(&mut self, _: &Seat<Self>, lights: smithay::input::keyboard::LedState) {
+        self.show_lights(lights);
     }
 
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
