@@ -1,6 +1,7 @@
 //! Knead, the Bread OS compositor.
 
 mod aim;
+mod autostart;
 mod away;
 mod capture;
 mod desk;
@@ -114,6 +115,7 @@ fn run(command: &[String], limit: Option<Duration>) -> Result<ExitCode> {
     let mut state = Knead::new(&events, Display::new()?, on_console)?;
     state.listen_for_x11();
     state.start_shell();
+    state.autostart();
     if let Some(wait) = limit {
         state.warn_before_end(wait);
     }
@@ -122,6 +124,7 @@ fn run(command: &[String], limit: Option<Duration>) -> Result<ExitCode> {
     }
     let ended = events.run(None, &mut state, Knead::after_events);
     state.end_x11();
+    state.hand_back();
     ended?;
     Ok(ExitCode::SUCCESS)
 }
