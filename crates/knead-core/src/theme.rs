@@ -380,8 +380,18 @@ pub fn load_theme(dir: &Path, name: &str) -> Result<Map<String, Value>, String> 
         &mut seen,
         &mut chain,
     )?;
-    let mut merged = Map::new();
-    for map in chain {
+    let mut merged: Map<String, Value> = Map::new();
+    for mut map in chain {
+        // Parts add to the ones of the theme below, value by value.
+        if let Some(Value::Object(parts)) = map.remove("parts") {
+            let all = merged.entry("parts").or_insert_with(|| Map::new().into());
+            for (part, values) in parts {
+                match (all[&part].as_object_mut(), values) {
+                    (Some(old), Value::Object(new)) => old.extend(new),
+                    (_, values) => all[&part] = values,
+                }
+            }
+        }
         merged.extend(map);
     }
     Ok(merged)
@@ -459,7 +469,7 @@ fn flatten_theme(prefix: &str, object: &Map<String, Value>, out: &mut Map<String
         };
         if let Value::Object(inner) = value
             && full != "spring"
-            && full != "monitor_overrides"
+            && full != "parts"
         {
             flatten_theme(&full, inner, out);
         } else {

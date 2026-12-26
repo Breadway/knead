@@ -372,7 +372,13 @@ impl World {
         let (c, r) = (columns as f64, rows as f64);
         let (side, between, below) = (60.0, 30.0, 54.0);
         let top = self.reserved[0] + 66.0;
-        let room = s.h - top - 24.0;
+        // The bar shows here even if it usually hides.
+        let bar = if self.look.bar_low {
+            self.look.theme.bar_height
+        } else {
+            0.0
+        };
+        let room = s.h - top - 24.0 - bar.max(self.reserved[2]);
         let scale = ((s.w - 2.0 * side - (c - 1.0) * between) / c / s.w)
             .min((room - (r - 1.0) * below) / r / s.h)
             .clamp(0.05, 0.62);
@@ -1698,8 +1704,18 @@ impl World {
         self.relayout();
     }
 
+    /// How far down the screen something is, or up it if the bar is there.
+    pub fn from_bar_edge(&self, y: f64) -> f64 {
+        if self.look.bar_low {
+            self.screen.h - y
+        } else {
+            y
+        }
+    }
+
     fn to_bar(&self, d: &Drag) -> bool {
-        !self.over_open && !self.is_pip(d.id) && d.pointer.y < self.look.theme.bar_height + BAR_EDGE
+        let from_edge = self.from_bar_edge(d.pointer.y);
+        !self.over_open && !self.is_pip(d.id) && from_edge < self.look.theme.bar_height + BAR_EDGE
     }
 
     /// What dropping at a point would do: the workspace, how, and the space

@@ -228,7 +228,10 @@ impl Knead {
             text: self.lock.clock.clone(),
             at: (
                 size.w / 2.0 + along(BAR_CLOCK, 0.0),
-                along(theme.bar_height / 2.0, size.h * clock_at),
+                along(
+                    self.world.from_bar_edge(theme.bar_height / 2.0),
+                    size.h * clock_at,
+                ),
             )
                 .into(),
             align: Align::Centre,

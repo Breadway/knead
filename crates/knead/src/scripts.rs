@@ -300,7 +300,7 @@ impl Knead {
                 state.changed();
             });
             self.apply_effects();
-            let all = self.world.look.all();
+            let all = self.world.look.told();
             self.broadcast("settings", &all);
         }
     }

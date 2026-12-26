@@ -149,7 +149,7 @@ impl Knead {
                 Err(why) => Reply::failed(why),
             },
             Request::Subscribe => Reply::done(None),
-            Request::Settings => Reply::done(Some(self.world.look.all())),
+            Request::Settings => Reply::done(Some(self.world.look.told())),
             Request::Set { values } => match self.set_look(&values) {
                 Ok(()) => Reply::done(None),
                 Err(why) => Reply::failed(why),

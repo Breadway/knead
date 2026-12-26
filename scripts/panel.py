@@ -528,6 +528,73 @@ def wallpapers(keys):
     print(f"      Knead went from {memory:.0f} to {smoke.memory():.0f} MB")
 
 
+def arranged(keys):
+    """The bar at the bottom, its items elsewhere, and parts of their own."""
+    under = (0x20, 0x50, 0x60)
+    at = lambda x, y: pixels(x, y, 1, 1)[0][0]
+    rect = lambda: windows()[1]["rect"]
+
+    def put(**values):
+        reply = ask({"request": "set", "values": values})
+        time.sleep(0.9)
+        return reply
+
+    keys.move(700, 600)
+    reply = put(bar_position="bottom")
+    check("the bar goes to the bottom", reply["ok"] and rect()["y"] == 10, (reply, rect()))
+    check("and windows make room there", rect()["y"] + rect()["h"] == 1150, rect())
+    check("it is drawn there", at(700, 1180) != under and at(700, 20) == under)
+    shot("low")
+    for name in ("control", "find", "clock"):
+        do("panel", open=name)
+        time.sleep(0.9)
+        shot(f"low-{name}")
+        if name == "find":
+            check("panels rise out of it", at(960, 1130) != under and at(960, 60) == under)
+        do("panel", open=name)
+        time.sleep(0.6)
+    notify("-t", "1500", "Down here", "Beside the bar")
+    time.sleep(0.9)
+    shot("low-notice")
+    check("notifications too", at(1800, 1140) != under, at(1800, 1140))
+    time.sleep(1.5)
+    put(bar_autohide=True)
+    check("it can hide there", at(700, 1175) == under, at(700, 1175))
+    keys.move(700, 1199)
+    time.sleep(0.8)
+    check("the bottom edge brings it", at(700, 1175) != under)
+    keys.move(700, 600)
+    put(bar_autohide=False)
+    do("overview")
+    time.sleep(0.9)
+    shot("low-overview")
+    do("overview")
+    time.sleep(0.7)
+
+    put(bar_position="top", bar_left=["clock"], bar_middle=["workspaces"], bar_right=["control", "battery"])
+    shot("rearranged")
+    reply = put(bar_right=["toaster"])
+    check("the bar refuses what it does not have", "toaster" in reply.get("error", ""), reply)
+    parts = {"bar": {"panel_colour": "rgba(e8e4dcff)", "text_colour": "rgba(202020ff)"}, "panel": {"radius_card": 2}}
+    reply = put(parts=parts)
+    check("the bar alone has another colour", at(500, 20) == (0xE8, 0xE4, 0xDC), (reply, at(500, 20)))
+    do("panel", open="control")
+    time.sleep(0.9)
+    shot("parts")
+    check("and the panel keeps its own", at(1890, 60) != (0xE8, 0xE4, 0xDC), at(1890, 60))
+    do("panel", open="control")
+    time.sleep(0.6)
+    put(motion="none")
+    do("panel", open="find")
+    time.sleep(0.25)
+    first = pixels(960, 40, 1, 500)
+    time.sleep(0.5)
+    check("without motion a panel is there at once", first == pixels(960, 40, 1, 500))
+    do("panel", open="find")
+    put(theme="")
+    check("and all of it goes back", rect()["y"] == 50 and at(500, 20) != (0xE8, 0xE4, 0xDC), rect())
+
+
 def main():
     global BREADD
     BREADD = Breadd()
@@ -634,6 +701,7 @@ def main():
     breadds(keys)
     recording(keys)
     bar(keys)
+    arranged(keys)
     wallpapers(keys)
 
     pid = subprocess.check_output(["pgrep", "-n", "bread-shell"], text=True).strip()

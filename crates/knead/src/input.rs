@@ -405,9 +405,9 @@ impl Knead {
         }
         // The very edge brings the bar, and it stays while the mouse is on it.
         let below = self.world.look.theme.bar_height + 16.0;
-        let at_top = at.y < if self.at_top { below } else { 2.0 };
-        if self.at_top != at_top {
-            self.at_top = at_top;
+        let at_bar = self.world.from_bar_edge(at.y) < if self.at_bar { below } else { 2.0 };
+        if self.at_bar != at_bar {
+            self.at_bar = at_bar;
             if self.world.look.bar_autohide {
                 self.queue_redraw();
             }

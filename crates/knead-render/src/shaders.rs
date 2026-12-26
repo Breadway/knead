@@ -74,13 +74,15 @@ void main() {
 ";
 
 /// Hangs from whatever is above: square at the top with a curve on each side,
-/// or a curve below where it runs along the edge of the screen.
+/// or a curve below where it runs along the edge of the screen. The other way
+/// round if it is `up`.
 const JOINED: &str = "
 uniform float alpha;
 uniform vec4 colour;
 uniform float curve;
 uniform float left;
 uniform float right;
+uniform float up;
 
 float hollow(vec2 p, vec2 corner, vec2 centre) {
     vec2 inside = step(corner, p) * step(p, corner + curve);
@@ -91,6 +93,7 @@ void main() {
     vec2 p = vec2(gl_FragCoord.x, fb.x * gl_FragCoord.y + fb.y);
     vec2 a = rect.xy;
     vec2 b = rect.xy + rect.zw;
+    p.y = mix(p.y, a.y + b.y - p.y, up);
     float flat_side = p.x < (a.x + b.x) * 0.5 ? left : right;
     vec4 tall = vec4(a.x, a.y - 100.0, rect.z, rect.w + 100.0);
     float shape = coverage(distance_to(tall, radius * (1.0 - flat_side)));
@@ -156,7 +159,7 @@ impl Shaders {
                 .compile_custom_pixel_shader(pixel(BORDER), &with(&["colour", "width"]))?,
             joined: renderer.compile_custom_pixel_shader(
                 pixel(JOINED),
-                &with(&["colour", "curve", "left", "right"]),
+                &with(&["colour", "curve", "left", "right", "up"]),
             )?,
             fill: renderer.compile_custom_pixel_shader(pixel(FILL), &with(&["colour"]))?,
             shadow: renderer

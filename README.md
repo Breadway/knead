@@ -153,6 +153,24 @@ A theme's own colours win over the wallpaper's. One without colours follows the
 wallpaper. To try a theme until the config is next loaded, use
 `knead msg '{"request":"set","values":{"theme":"<name>"}}'`, or `""` for none.
 
+### The bar, single parts and motion
+
+These work in a theme, in `look.json`, over the socket and from Lua:
+
+- `bar_position` is `"top"` or `"bottom"`. Panels and notifications follow it.
+- `bar_left`, `bar_middle` and `bar_right` list what is in the bar, in order.
+  Leave a name out to hide it. The names are `workspaces`, `search`, `media`,
+  `shelf`, `held`, `live`, `clock`, `automations`, `system`, `bluetooth`,
+  `wifi`, `battery` and `control`. breadd's widgets go where
+  `right_of_workspaces`, `left_of_clock`, `right_of_clock` and `left_of_stats`
+  are.
+- `parts` changes values for one part only: `bar`, `panel`, `notices`, `hints`
+  or `capture`. For example `{"parts": {"bar": {"panel_colour":
+  "rgba(203040ff)", "radius_control": 4}}}`. The rest of that part follows the
+  whole.
+- `motion` is `"usual"`, `"calm"`, `"quick"`, `"bouncy"` or `"none"`. `spring`
+  sets the stiffness and damping by hand.
+
 ## Drop shelf and automations
 
 Drag files, text or images onto the bar to hold them there, and drag them out
@@ -167,7 +185,7 @@ that is switched off is kept there as `[[rule-off]]`, which breadd ignores.
 Super+Shift+R records the screen to `~/Videos/Recordings`, without sound, and
 stops again. This needs `ffmpeg`, and uses the graphics chip to encode if it
 can. "Hide the bar" in the control panel, or `bar_autohide` in the settings,
-keeps the bar away until the mouse reaches the top.
+keeps the bar away until the mouse reaches its edge of the screen.
 
 ## Widgets and builds
 

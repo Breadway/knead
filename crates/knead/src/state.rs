@@ -126,7 +126,7 @@ pub struct Knead {
     /// A workspace shown small in the panel, and where in the panel.
     pub preview_of: Option<(usize, Rect)>,
     /// The mouse is where a hidden bar would be.
-    pub at_top: bool,
+    pub at_bar: bool,
     /// An app has something in the mouse's hand, and perhaps a picture of it.
     pub carrying: Option<Option<WlSurface>>,
     pub restoring: Vec<Restoring>,
@@ -307,7 +307,7 @@ impl Knead {
             x11: X11::default(),
             xwayland_shell: XWaylandShellState::new::<Self>(&dh),
             preview_of: None,
-            at_top: false,
+            at_bar: false,
             carrying: None,
             restoring: Vec::new(),
             memory: crate::session::Memory::default(),

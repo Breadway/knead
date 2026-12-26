@@ -7,14 +7,37 @@ use serde::{Deserialize, Serialize};
 pub struct SpringConfig {
     pub stiffness: f64,
     pub damping: f64,
+    /// Go straight to the target, without any motion.
+    #[serde(default)]
+    pub instant: bool,
+}
+
+/// Kinds of motion, by name.
+pub const MOTIONS: [(&str, SpringConfig); 5] = [
+    ("usual", spring(420.0, 32.0)),
+    ("calm", spring(160.0, 26.0)),
+    ("quick", spring(900.0, 60.0)),
+    ("bouncy", spring(380.0, 18.0)),
+    (
+        "none",
+        SpringConfig {
+            instant: true,
+            ..spring(420.0, 32.0)
+        },
+    ),
+];
+
+const fn spring(stiffness: f64, damping: f64) -> SpringConfig {
+    SpringConfig {
+        stiffness,
+        damping,
+        instant: false,
+    }
 }
 
 impl Default for SpringConfig {
     fn default() -> Self {
-        Self {
-            stiffness: 420.0,
-            damping: 32.0,
-        }
+        MOTIONS[0].1
     }
 }
 
@@ -51,6 +74,9 @@ impl Spring {
     pub fn step(&mut self, config: SpringConfig, dt: f64) {
         if self.settled() || dt <= 0.0 {
             return;
+        }
+        if config.instant {
+            return self.snap(self.target);
         }
         let k = config.stiffness.max(1.0);
         let half = config.damping.max(0.1) / 2.0;
@@ -103,6 +129,7 @@ mod tests {
             let config = SpringConfig {
                 stiffness: 420.0,
                 damping,
+                instant: false,
             };
             let slow = run(config, 0.02, 0.1);
             let fast = run(config, 0.0005, 0.1);
@@ -122,6 +149,14 @@ mod tests {
             assert!(steps < 120, "still moving after two seconds");
         }
         assert_eq!(s.value, 640.0);
+    }
+
+    #[test]
+    fn no_motion_is_there_at_once() {
+        let mut s = Spring::at(0.0, 0.1);
+        s.target = 640.0;
+        s.step(MOTIONS[4].1, 0.001);
+        assert!(s.settled() && s.value == 640.0);
     }
 
     #[test]

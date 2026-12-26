@@ -15,13 +15,13 @@ use chrono::{Datelike, Local, Timelike};
 use knead_ipc::Scene;
 use serde_json::{Value, json};
 use slint::{
-    Color, ComponentHandle, Image, ModelRc, SharedString, VecModel,
+    Color, ComponentHandle, Image, Model, ModelRc, SharedString, VecModel,
     platform::{WindowEvent, software_renderer::MinimalSoftwareWindow},
 };
 
 use crate::{
     Act, Bar, Day, Group, Hints, Item, Message, Note, Panel, SceneCard, SceneTile, Sender, Sheet,
-    Space, Theme, Toast,
+    Showing, Space, Theme, Toast,
     find::{self, Hit},
     host::{App, Host, Place, widen},
     keep, knead,
@@ -248,6 +248,11 @@ fn bar_on(screen: &str) -> String {
     format!("{BAR} {screen}")
 }
 
+/// What one part of the shell looks like, if it differs from the rest.
+fn dressed<'a>(all: &'a Value, part: &str) -> &'a Value {
+    all["dressed"].get(part).unwrap_or(all)
+}
+
 /// The screen that is being used.
 fn active_screen(state: &Value) -> String {
     let screens = state["screens"].as_array();
@@ -357,16 +362,16 @@ impl Shell {
 
     fn settings(&mut self, host: &mut HostOf, all: &Value) {
         self.look = all.clone();
-        host.set_bar_height(self.bar_height());
+        host.set_bar(self.bar_height(), all["bar_position"] == "bottom");
         for (_, bar) in &self.bars {
-            Self::paint(&bar.global::<Theme>(), all);
+            Self::paint(&bar.global::<Theme>(), dressed(all, "bar"));
         }
-        for theme in [
-            self.panel.global::<Theme>(),
-            self.toast.global::<Theme>(),
-            self.hints.global::<Theme>(),
+        for (theme, part) in [
+            (self.panel.global::<Theme>(), "panel"),
+            (self.toast.global::<Theme>(), "notices"),
+            (self.hints.global::<Theme>(), "hints"),
         ] {
-            Self::paint(&theme, all);
+            Self::paint(&theme, dressed(all, part));
         }
         self.paint_shots();
     }
@@ -1979,11 +1984,11 @@ impl Shell {
             )?;
             bar.show()?;
             let clicked = self.to.clone();
-            bar.on_pressed(move |what, x| {
+            bar.global::<Showing>().on_pressed(move |what, x| {
                 let _ = clicked.send(Message::Bar(what.into(), x));
             });
             wire(&bar.global::<Act>(), &self.to);
-            Self::paint(&bar.global::<Theme>(), &self.look);
+            Self::paint(&bar.global::<Theme>(), dressed(&self.look, "bar"));
             self.bars.push((screen, bar));
         }
         let screens = self.state["screens"].as_array().cloned();
@@ -2030,6 +2035,41 @@ impl Shell {
         bar.set_shelf(list(items));
     }
 
+    /// What is at one side of a bar now. An empty one would leave a gap.
+    fn in_bar(&self, bar: &Bar, side: &str) -> Vec<SharedString> {
+        let named = |side: &str| self.look[side].as_array().cloned().unwrap_or_default();
+        let some = |name: &str| match name {
+            "right_of_workspaces" => bar.get_by_spaces().row_count() > 0,
+            "left_of_clock" => bar.get_before_clock().row_count() > 0,
+            "right_of_clock" => bar.get_after_clock().row_count() > 0,
+            "left_of_stats" => bar.get_by_stats().row_count() > 0,
+            "media" => !bar.get_media().is_empty(),
+            "shelf" => bar.get_shelf().row_count() > 0,
+            "held" => bar.get_held() > 0 || bar.get_catching(),
+            "live" => bar.get_live().row_count() > 0,
+            "automations" => bar.get_automations(),
+            "battery" => !bar.get_battery().is_empty(),
+            _ => true,
+        };
+        let mut all: Vec<_> = named(side)
+            .iter()
+            .filter_map(|n| n.as_str().filter(|n| some(n)).map(SharedString::from))
+            .collect();
+        // Volume and brightness take the clock's place, if it has one. What is
+        // being dragged also needs somewhere to go.
+        let absent = |name: &str| {
+            let sides = ["bar_left", "bar_middle", "bar_right"];
+            !sides.iter().any(|s| named(s).iter().any(|n| n == name))
+        };
+        if side == "bar_middle" && bar.get_leveling() && absent("clock") {
+            all.push("clock".into());
+        }
+        if side == "bar_left" && bar.get_catching() && absent("held") {
+            all.push("held".into());
+        }
+        all
+    }
+
     /// Copy what every bar shows. Nothing is drawn again unless it changed.
     fn fill_bars(&self) {
         for (screen, bar) in &self.bars {
@@ -2061,6 +2101,21 @@ impl Shell {
                 set_automations get_automations,
                 set_catching get_catching,
             );
+            for (side, now) in [
+                ("bar_left", bar.get_left()),
+                ("bar_middle", bar.get_middle()),
+                ("bar_right", bar.get_right()),
+            ] {
+                let shown = self.in_bar(bar, side);
+                // The same list again would make everything in it anew.
+                if !now.iter().eq(shown.iter().cloned()) {
+                    match side {
+                        "bar_left" => bar.set_left(list(shown)),
+                        "bar_middle" => bar.set_middle(list(shown)),
+                        _ => bar.set_right(list(shown)),
+                    }
+                }
+            }
             let here = *screen == self.open_on || self.bars.len() == 1;
             bar.set_open(if here { self.bar.get_open() } else { "".into() });
         }

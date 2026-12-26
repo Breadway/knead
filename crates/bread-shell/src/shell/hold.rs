@@ -201,7 +201,7 @@ impl Shell {
 
     fn drag_held(&mut self, host: &mut HostOf, id: u32, thing: &Thing) {
         let made = component(Ghost::new).and_then(|(ghost, window)| {
-            Self::paint(&ghost.global::<Theme>(), &self.look);
+            Self::paint(&ghost.global::<Theme>(), super::dressed(&self.look, "bar"));
             ghost.set_sign(thing.icon().into());
             ghost.set_text(short(&thing.name(), 32).into());
             ghost.show()?;

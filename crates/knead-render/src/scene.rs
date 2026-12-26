@@ -76,7 +76,7 @@ pub struct Panel {
     pub alpha: f32,
     /// Drawn around the outside.
     pub border: Option<Border>,
-    /// Flows into whatever is above it, with curves on both sides.
+    /// Flows into whatever is next to it, with curves on both sides.
     pub join: Option<Join>,
 }
 
@@ -85,6 +85,8 @@ pub struct Panel {
 pub struct Join {
     pub left: bool,
     pub right: bool,
+    /// It stands on what is below it, instead of hanging from what is above.
+    pub up: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -614,12 +616,14 @@ impl SceneBuilder {
             uniforms.push(Uniform::new("curve", curve as f32));
             uniforms.push(Uniform::new("left", f32::from(u8::from(join.left))));
             uniforms.push(Uniform::new("right", f32::from(u8::from(join.right))));
+            uniforms.push(Uniform::new("up", f32::from(u8::from(join.up))));
+            let above = if join.up { curve } else { 0 };
             out.push(Drawable::Ring(Ring {
                 program: self.shaders.joined.clone(),
                 id: fill.clone(),
                 commit: state.commit,
                 area: Rectangle::new(
-                    (area.loc.x - curve, area.loc.y).into(),
+                    (area.loc.x - curve, area.loc.y - above).into(),
                     (area.size.w + 2 * curve, area.size.h + curve).into(),
                 ),
                 alpha: panel.alpha,
