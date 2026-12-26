@@ -1,0 +1,32 @@
+#!/bin/bash
+# The login screen in Knead, for greetd. Whatever is broken, there has to be a
+# way in: after two quick failures cage shows it, and after two more it is text.
+greeter=${KNEAD_GREETER:-breadgreet}
+dir=${XDG_RUNTIME_DIR:-/tmp}
+count=$dir/knead-greeter-failed
+export KNEAD_CONFIG_DIR=${KNEAD_CONFIG_DIR:-/etc/knead} KNEAD_LUA_DIR=${KNEAD_LUA_DIR:-/etc/knead}
+unset WAYLAND_DISPLAY DISPLAY KNEAD_SOCKET
+
+failed=$(cat "$count" 2>/dev/null)
+[[ $failed =~ ^[0-9]+$ ]] || failed=0
+try() {
+    local begun=$SECONDS
+    "$@"
+    local code=$?
+    # One that ran for a while worked, however it ended.
+    if [ "$code" = 0 ] || [ $((SECONDS - begun)) -ge 20 ]; then
+        rm -f "$count"
+        exit "$code"
+    fi
+    echo "knead-greeter: $1 failed with $code" >&2
+    failed=$((failed + 1))
+    echo "$failed" >"$count" 2>/dev/null
+}
+
+while [ "$failed" -lt 2 ]; do try "${KNEAD_BIN:-knead}" --login "$greeter"; done
+if command -v cage >/dev/null; then
+    while [ "$failed" -lt 4 ]; do try cage -s -- "$greeter"; done
+fi
+# Start with Knead again next time.
+rm -f "$count"
+exec agreety --cmd "${KNEAD_FALLBACK:-/bin/bash --login}"
