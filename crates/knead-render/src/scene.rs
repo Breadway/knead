@@ -33,6 +33,7 @@ use crate::{
     pointers::Pointers,
     shaders::{Rows, Shaders, Shape},
     text::TextCache,
+    tint::Tint,
 };
 
 /// Something to draw, front to back in the order given.
@@ -202,6 +203,7 @@ render_elements! {
     Ring=Ring,
     Backdrop=Backdrop,
     Picture=Picture,
+    Tint=Tint,
     Pointer=MemoryRenderBufferRenderElement<GlesRenderer>,
 }
 

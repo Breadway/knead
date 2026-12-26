@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use zbus::{blocking::Connection, interface, zvariant::Value};
 
-use crate::{Message, Sender};
+use crate::{Message, Sender, knead};
 
 const PATH: &str = "/org/freedesktop/Notifications";
 const NAME: &str = "org.freedesktop.Notifications";
@@ -143,6 +143,12 @@ fn signal<B: serde::Serialize + zbus::zvariant::DynamicType>(
 }
 
 pub fn acted(bus: &Connection, id: u32, key: &str) {
+    // With this the app may come to the front.
+    match knead::ask(&serde_json::json!({ "request": "token" })) {
+        Ok(Some(serde_json::Value::String(token))) => signal(bus, "ActivationToken", &(id, token)),
+        Ok(_) => {}
+        Err(error) => tracing::debug!("no token: {error}"),
+    }
     signal(bus, "ActionInvoked", &(id, key));
 }
 

@@ -323,6 +323,16 @@ on another workspace, and nothing is sent while the screen is locked. If another
 desktop is running on another console, the portal belongs to that one, so log out
 of it first.
 
+## Everyday apps and hardware
+
+- **Night light**: BOS Settings and `hyprsunset` use `hyprland_ctm_control_manager_v1`. The graphics chip applies the colour matrix. If it cannot, Knead draws it, which still lowers red, green and blue but cannot mix them. In a window the desktop outside owns the colours, so it is not offered there.
+- **Variable refresh rate**: `"vrr": 1` in `monitors.json` keeps it on, `2` or `3` only while a window fills the screen, and `0` keeps it off. A screen that does not support it says so in the log and stays at a fixed rate. `monitors` over the socket says whether each screen uses it now.
+- **Typing**: text-input-v3 and input-method-v2 work with input methods such as IBus and fcitx5, and `zwp_virtual_keyboard_v1` works with `wtype`. A virtual keyboard's keymap is used only while its keys arrive, and the real keyboard's layout comes back afterwards.
+- **Apps coming to the front**: `xdg_activation_v1`. A token is accepted only from the app that has the keyboard or pointer, and expires after 10 seconds. A notification that is clicked hands the app a token over the socket (`{"request":"token"}`).
+- **Games and remote desktops**: `zwp_keyboard_shortcuts_inhibit_manager_v1` holds every key bind while an app asks, except the binds that lock the screen.
+- **The rest**: `wp_presentation` reports when frames reach the screen, pinch and hold gestures go to apps, `wp_alpha_modifier_v1` and `xdg_foreign` are offered, and `wp_security_context_manager_v1` lets sandboxes connect: an app inside one cannot copy the screen, keep a window list, control the clipboard, lock the session or set the night light.
+- **Not offered**: commit timing, fifo, explicit sync (`linux-drm-syncobj`), content type, toplevel icons, the XDG system bell and output power management. No BOS app asks for them, and the renderer does not use them yet. The existing `zwlr_foreign_toplevel_manager_v1` list, which the portal uses, is kept.
+
 ## Lock screen
 
 `lock`, or `loginctl lock-session` in a bind, starts breadlock, or the command
