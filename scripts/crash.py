@@ -89,11 +89,13 @@ def main():
     check("two workspaces have windows", before and len(before) == 2, before)
     check("the session file is private", os.stat(SAVED).st_mode & 0o777 == 0o600)
 
+    do("focus", workspace=1)
     do("name_workspace", name="Work")
     do("focus", workspace=99)
     do("name_workspace", name="Empty one")
     do("focus", workspace=1)
     time.sleep(2.5)
+    before = picture()
     old = terminals()
     crash()
     until("the windows come back", lambda: picture() == before, 20)
