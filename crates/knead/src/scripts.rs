@@ -23,7 +23,7 @@ const SETTLE: Duration = Duration::from_millis(100);
 const MAX_ROUNDS: usize = 32;
 /// Written by the wallpaper picker, beside the user's Lua.
 const LOOK_FILE: &str = "look.json";
-const JSON_FILES: [&str; 2] = ["binds.json", "settings.json"];
+const JSON_FILES: [&str; 3] = ["binds.json", "settings.json", "monitors.json"];
 
 #[derive(Default)]
 pub struct Scripts {
@@ -164,6 +164,7 @@ impl Knead {
         self.scripts.error = join(&loaded.problems);
         if loaded.problems.is_empty() {
             self.use_config(loaded);
+            self.use_monitors();
         }
         self.report_config();
         self.scripts.error.clone().map_or(Ok(()), Err)

@@ -73,6 +73,8 @@ struct Pin {
 pub struct Shots {
     ui: Option<(Capture, Window)>,
     picture: RgbImage,
+    /// Its pixels for each unit of length on the screen.
+    dense: f32,
     /// Copy only, without a file in Pictures.
     copy_only: bool,
     down: Option<Point>,
@@ -357,6 +359,7 @@ impl Shell {
             Ok(picture) => picture,
             Err(why) => return self.tell(host, "Could not take a screenshot", &why),
         };
+        self.shots.dense = picture.width() as f32 / host.width.max(1) as f32;
         self.shots.picture = picture;
         self.shots.copy_only = what == "copy";
         let (w, h) = self.shots.picture.dimensions();
@@ -388,7 +391,10 @@ impl Shell {
         windows.sort_by_key(|w| (w["fullscreen"] != true, w["floating"] != true));
         let (sw, sh) = self.shots.picture.dimensions();
         let place = |w: &&serde_json::Value| {
-            let n = |name: &str| w["rect"][name].as_f64().unwrap_or(0.0) as f32;
+            let n = |name: &str| {
+                let length = w["rect"][name].as_f64().unwrap_or(0.0) as f32;
+                (length * self.shots.dense).round()
+            };
             let (x, y) = (n("x").max(0.0), n("y").max(0.0));
             let right = (n("x") + n("w")).min(sw as f32);
             let bottom = (n("y") + n("h")).min(sh as f32);
@@ -455,16 +461,21 @@ impl Shell {
             return;
         };
         let (x, y, w, h) = self.shots.area;
-        ui.set_box_x(x);
-        ui.set_box_y(y);
-        ui.set_box_w(w);
-        ui.set_box_h(h);
+        let n = self.shots.dense;
+        ui.set_box_x(x / n);
+        ui.set_box_y(y / n);
+        ui.set_box_w(w / n);
+        ui.set_box_h(h / n);
         ui.set_size_text(format!("{} × {}", w.round(), h.round()).into());
     }
 
     fn pick(&mut self, host: &mut HostOf, what: &str, at: Point) {
         let (w, h) = self.shots.picture.dimensions();
-        let at = (at.0.clamp(0.0, w as f32), at.1.clamp(0.0, h as f32));
+        let n = self.shots.dense;
+        let at = (
+            (at.0 * n).clamp(0.0, w as f32),
+            (at.1 * n).clamp(0.0, h as f32),
+        );
         match (what, self.shots.down) {
             ("pick-down", _) => self.shots.down = Some(at),
             ("pick-up", Some(_)) => {
@@ -835,7 +846,9 @@ impl Shell {
     fn pin(&mut self, host: &mut HostOf, picture: &RgbImage, path: &Path) {
         let (w, h) = picture.dimensions();
         let size = (w.max(1) as f32, h.max(1) as f32);
-        let k = (380.0 / size.0).min(300.0 / size.1).min(1.0);
+        let k = (380.0 / size.0)
+            .min(300.0 / size.1)
+            .min(1.0 / host.scale() as f32);
         let step = 26.0 * (self.shots.pins.len() % 8) as f32;
         let at = (
             host.width as f32 - size.0 * k - 40.0 - step,

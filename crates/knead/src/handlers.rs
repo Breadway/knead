@@ -35,7 +35,7 @@ use smithay::{
             is_sync_subsurface, with_states,
         },
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
-        fractional_scale::{FractionalScaleHandler, with_fractional_scale},
+        fractional_scale::FractionalScaleHandler,
         output::OutputHandler,
         pointer_constraints::PointerConstraintsHandler,
         seat::WaylandFocus,
@@ -82,6 +82,15 @@ impl CompositorHandler for Knead {
             .get_data::<Client>()
             .expect("every other client is added with this data")
             .compositor
+    }
+
+    fn new_surface(&mut self, surface: &WlSurface) {
+        let is_x11 = surface
+            .client()
+            .is_some_and(|c| c.get_data::<XWaylandClientData>().is_some());
+        if !is_x11 {
+            with_states(surface, |states| self.suggest_scale(surface, states));
+        }
     }
 
     fn commit(&mut self, surface: &WlSurface) {
@@ -415,10 +424,7 @@ impl XdgDecorationHandler for Knead {
 
 impl FractionalScaleHandler for Knead {
     fn new_fractional_scale(&mut self, surface: WlSurface) {
-        let scale = self.scale();
-        with_states(&surface, |states| {
-            with_fractional_scale(states, |f| f.set_preferred_scale(scale));
-        });
+        with_states(&surface, |states| self.suggest_scale(&surface, states));
     }
 }
 

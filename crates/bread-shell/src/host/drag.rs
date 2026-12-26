@@ -32,7 +32,11 @@ use smithay_client_toolkit::{
     shm::{Shm, slot::SlotPool},
 };
 
-use super::{App, Host, paint};
+use super::{
+    App, Host, paint,
+    sharp::{Sharp, pixels},
+    use_scale,
+};
 use crate::Message;
 
 /// Best first.
@@ -61,7 +65,7 @@ struct Outgoing {
     origin: Option<LayerSurface>,
     source: DragSource,
     offers: Vec<(String, Payload)>,
-    _icon: Option<(WlSurface, SlotPool)>,
+    _icon: Option<(Option<Sharp>, WlSurface, SlotPool)>,
 }
 
 #[derive(Default)]
@@ -95,8 +99,12 @@ fn draw_icon(
     shm: &Shm,
     surface: &WlSurface,
     window: &Rc<MinimalSoftwareWindow>,
-    (w, h): (u32, u32),
+    size: (u32, u32),
+    sharp: Option<&Sharp>,
+    scale: f64,
 ) -> Option<SlotPool> {
+    let (w, h) = (pixels(size.0, scale), pixels(size.1, scale));
+    use_scale(window, scale);
     let mut pool = SlotPool::new((w * h * 4) as usize, shm).ok()?;
     let made = pool.create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Abgr8888);
     let (buffer, bytes) = made.ok()?;
@@ -104,6 +112,9 @@ fn draw_icon(
     window.request_redraw();
     window.draw_if_needed(|renderer| paint(renderer, bytes, w));
     buffer.attach_to(surface).ok()?;
+    if let Some(sharp) = sharp {
+        sharp.fill(size);
+    }
     surface.damage_buffer(0, 0, w as i32, h as i32);
     surface.commit();
     Some(pool)
@@ -126,13 +137,14 @@ impl<A: App> Host<A> {
         let kinds = offers.iter().map(|(kind, _)| kind);
         let source = manager.create_drag_and_drop_source(&self.qh, kinds, DndAction::Copy);
         let surface = self.compositor.create_surface(&self.qh);
+        let sharp = self.scaling.as_ref().map(|s| s.watch(&surface, &self.qh));
         source.start_drag(device, &origin, Some(&surface), serial);
-        let pool = draw_icon(&self.shm, &surface, icon, size);
+        let pool = draw_icon(&self.shm, &surface, icon, size, sharp.as_ref(), self.scale);
         self.drags.outgoing = Some(Outgoing {
             origin: self.of(&origin).map(|s| s.layer.clone()),
             source,
             offers,
-            _icon: pool.map(|pool| (surface, pool)),
+            _icon: pool.map(|pool| (sharp, surface, pool)),
         });
         // Knead has the mouse now, so the release will not be seen here.
         if let Some(s) = self.of(&origin) {

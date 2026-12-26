@@ -265,7 +265,14 @@ impl SceneBuilder {
         let areas: Vec<_> = items
             .iter()
             .map(|item| match item {
-                Item::Window(w) => physical(w.rect, scale),
+                Item::Window(w) => {
+                    let area = physical(w.rect, scale);
+                    if w.stretch {
+                        area
+                    } else {
+                        exact(area, w.geometry.size, scale)
+                    }
+                }
                 Item::Panel(p) => physical(p.rect, scale),
                 Item::Label(_) => Rectangle::default(),
                 Item::Wallpaper(w) => physical(w.area, scale),
@@ -881,6 +888,23 @@ impl RenderElement<GlesRenderer> for Picture {
             uniforms.as_deref().unwrap_or(&[]),
         )
     }
+}
+
+/// As large as the picture an app drew for it, if rounding put it a pixel out.
+/// An app rounds its size, and so do we, but our edges are rounded apart.
+fn exact(
+    mut area: Rectangle<i32, Physical>,
+    drawn: Size<i32, Logical>,
+    scale: f64,
+) -> Rectangle<i32, Physical> {
+    let drawn: Size<i32, Physical> = drawn.to_f64().to_physical(scale).to_i32_round();
+    if (drawn.w - area.size.w).abs() == 1 {
+        area.size.w = drawn.w.max(1);
+    }
+    if (drawn.h - area.size.h).abs() == 1 {
+        area.size.h = drawn.h.max(1);
+    }
+    area
 }
 
 /// Round edges, not sizes, so windows that touch still touch when scaled.
