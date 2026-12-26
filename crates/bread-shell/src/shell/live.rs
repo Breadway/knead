@@ -163,7 +163,8 @@ impl Shell {
     }
 
     fn peeked(&self) -> Option<&Value> {
-        self.state["workspaces"].get(self.peek.space.checked_sub(1)?)
+        let mut all = self.state["workspaces"].as_array()?.iter();
+        all.find(|s| s["number"] == self.peek.space)
     }
 
     pub(super) fn show_peek(&mut self, host: &mut HostOf) {
@@ -174,7 +175,10 @@ impl Shell {
             }
             return;
         }
-        let x = 10.0 + 32.0 * self.peek.space as f32;
+        let place = super::shown_spaces(&self.state)
+            .position(|s| s["number"] == self.peek.space)
+            .unwrap_or(0);
+        let x = 42.0 + 32.0 * place as f32;
         if self.view == "peek" {
             self.anchor = x;
             self.refresh(host);

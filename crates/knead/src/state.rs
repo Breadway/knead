@@ -670,6 +670,15 @@ impl Knead {
     }
 
     pub fn act(&mut self, action: &Action) -> Result<(), String> {
+        if let Action::Focus {
+            workspace: Some(to),
+            direction: None,
+        }
+        | Action::Move { workspace: to } = action
+            && let Some(name) = self.place_numbered(to)
+        {
+            return self.go_to_named(&name, matches!(action, Action::Move { .. }));
+        }
         match action {
             // What BOS's binds and apps use to lock.
             Action::Exec { command } if command.trim() == "loginctl lock-session" => {

@@ -636,9 +636,9 @@ def dressed(keys):
         time.sleep(0.6)
 
     # The shell's own icons
-    before = pixels(195, 5, 40, 30)
+    before = pixels(140, 5, 95, 30)
     put(glyphs={"search": "M4 4h16v16H4z"})
-    check("the shell's icons can be redrawn", pixels(195, 5, 40, 30) != before)
+    check("the shell's icons can be redrawn", pixels(140, 5, 95, 30) != before)
     check("but only with drawings", not put(glyphs={"search": "<svg>"})["ok"])
 
     # The pointer. Not drawn by Knead itself while it runs in a window.

@@ -47,7 +47,8 @@ impl Knead {
             let away = !screens.contains(screen);
             let on = if away { &screens[0] } else { screen };
             for name in names {
-                if check_name(name).is_err() || self.screen_with(name).is_some() {
+                let known = self.places.contains(name) || self.screen_with(name).is_some();
+                if check_name(name).is_err() || known {
                     continue;
                 }
                 let home = away.then(|| screen.clone());
@@ -57,6 +58,9 @@ impl Knead {
         self.names = Some(names);
         self.settle_places();
         if !crate::keeper::recovering() {
+            if let Some(first) = self.places.first().cloned() {
+                self.have_named(&first);
+            }
             self.on_each(|state| state.world.show_first());
         }
         self.on_each(Self::changed);
@@ -70,6 +74,10 @@ impl Knead {
         let mut now = Names::new();
         self.on_each(|state| {
             for (name, home) in state.world.names() {
+                // The rules know these.
+                if state.places.contains(&name) {
+                    continue;
+                }
                 let screen = home.unwrap_or_else(|| state.output.name());
                 now.entry(screen).or_default().push(name);
             }
@@ -82,8 +90,8 @@ impl Knead {
         }
     }
 
-    /// Have the workspaces that rules send windows to from the start, first and
-    /// in the order of the rules, so that each always has the same number.
+    /// Number the workspaces that rules send windows to, in the order of the
+    /// rules. They are made when they are needed.
     pub fn settle_places(&mut self) {
         // Not before the names from last time are back.
         if self.names.is_none() {
@@ -95,11 +103,8 @@ impl Knead {
                 self.on_each(|state| state.world.drop_name(&old));
             }
         }
-        for name in &places {
-            self.have_named(name);
-        }
         self.on_each(|state| {
-            state.world.order_names(&places);
+            state.world.set_places(&places);
             state.changed();
         });
         self.refocus();
@@ -109,6 +114,14 @@ impl Knead {
     pub fn have_named(&mut self, name: &str) {
         if self.screen_with(name).is_none() {
             self.world.add_named(name.to_owned(), None);
+        }
+    }
+
+    /// The name of a workspace that the rules have given this number.
+    pub fn place_numbered(&self, workspace: &WorkspaceRef) -> Option<String> {
+        match workspace {
+            WorkspaceRef::Number(n) => self.places.get((*n as usize).checked_sub(1)?).cloned(),
+            _ => None,
         }
     }
 
@@ -144,6 +157,9 @@ impl Knead {
     /// Go to a named workspace on whichever screen has it, and take the
     /// focused window along if `with` is set.
     pub fn go_to_named(&mut self, name: &str, with: bool) -> Result<(), String> {
+        if self.places.iter().any(|p| p == name) {
+            self.have_named(name);
+        }
         let screen = self.screen_with(name);
         let screen = screen.ok_or_else(|| format!("no workspace is called \"{name}\""))?;
         let workspace = WorkspaceRef::Named(name.to_owned());
