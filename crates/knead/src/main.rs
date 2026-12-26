@@ -1,6 +1,7 @@
 //! Knead, the Bread OS compositor.
 
 mod capture;
+mod focus;
 mod handlers;
 mod input;
 mod ipc;
@@ -12,6 +13,7 @@ mod scripts;
 mod state;
 mod tty;
 mod wallpaper;
+mod x11;
 
 use std::{
     io::{BufRead, BufReader, Write},
@@ -99,6 +101,7 @@ fn run(command: &[String], limit: Option<Duration>) -> Result<ExitCode> {
         quit_after(wait, events.get_signal());
     }
     let mut state = Knead::new(&events, Display::new()?, on_console)?;
+    state.listen_for_x11();
     state.start_shell();
     if let Some(wait) = limit {
         state.warn_before_end(wait);
@@ -106,7 +109,9 @@ fn run(command: &[String], limit: Option<Duration>) -> Result<ExitCode> {
     if !command.is_empty() {
         state.spawn(command);
     }
-    events.run(None, &mut state, Knead::after_events)?;
+    let ended = events.run(None, &mut state, Knead::after_events);
+    state.end_x11();
+    ended?;
     Ok(ExitCode::SUCCESS)
 }
 

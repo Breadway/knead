@@ -23,6 +23,7 @@ use smithay::{
 use tracing::warn;
 
 use crate::{
+    focus::Under,
     state::{Hit, Knead},
     tty,
 };
@@ -100,6 +101,11 @@ fn to_core(p: Point<f64, Logical>) -> knead_core::Point {
 }
 
 impl Knead {
+    fn target_of(&self, hit: Option<Hit>) -> Option<(Under, Point<f64, Logical>)> {
+        let (surface, at) = surface_of(hit)?;
+        Some((self.target(surface), at))
+    }
+
     fn find_bind(&self, wanted: Mods, is: impl Fn(&Trigger) -> bool) -> Option<Bind> {
         self.binds
             .iter()
@@ -388,9 +394,10 @@ impl Knead {
             self.changed();
             self.refocus();
         }
+        let target = self.target_of(under);
         pointer.motion(
             self,
-            surface_of(under),
+            target,
             &MotionEvent {
                 location: at,
                 serial: SERIAL_COUNTER.next_serial(),
@@ -410,7 +417,7 @@ impl Knead {
             return;
         }
         let at = self.pointer_at;
-        let surface = surface_of(self.under(at));
+        let surface = self.target_of(self.under(at));
         pointer.motion(
             self,
             surface,

@@ -13,6 +13,7 @@ use smithay::{
     utils::{Logical, Point, Rectangle},
     wayland::{
         compositor::with_states,
+        seat::WaylandFocus,
         shell::{
             wlr_layer::{
                 Anchor, KeyboardInteractivity, Layer, LayerSurface as WlrLayer, LayerSurfaceData,
@@ -399,14 +400,14 @@ impl Knead {
             let Some(window) = self.windows.get(&placed.id) else {
                 continue;
             };
-            let Some(toplevel) = window.toplevel() else {
+            let Some(surface) = window.wl_surface() else {
                 continue;
             };
             let r = placed.rect;
             let at = (r.x + panel.x, r.y + panel.y);
             items.push(Item::Window(Window {
                 key: placed.id.0 | SMALL,
-                surface: Some(toplevel.wl_surface().clone()),
+                surface: Some(surface.into_owned()),
                 rect: Rectangle::new(at.into(), (r.w, r.h).into()),
                 geometry: window.geometry(),
                 stretch: true,

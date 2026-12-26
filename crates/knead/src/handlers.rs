@@ -38,8 +38,9 @@ use smithay::{
         fractional_scale::{FractionalScaleHandler, with_fractional_scale},
         output::OutputHandler,
         pointer_constraints::PointerConstraintsHandler,
+        seat::WaylandFocus,
         selection::{
-            SelectionHandler,
+            SelectionHandler, SelectionSource, SelectionTarget,
             data_device::{
                 DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler, set_data_device_focus,
             },
@@ -55,11 +56,13 @@ use smithay::{
         },
         shm::{ShmHandler, ShmState},
     },
+    xwayland::XWaylandClientData,
 };
 
 use knead_core::Action;
 
 use crate::{
+    focus::{Focus as KeyFocus, Under},
     input::Mouse,
     state::{Client, Knead, set_tiled},
 };
@@ -72,9 +75,12 @@ impl CompositorHandler for Knead {
     }
 
     fn client_compositor_state<'a>(&self, client: &'a WlClient) -> &'a CompositorClientState {
+        if let Some(xwayland) = client.get_data::<XWaylandClientData>() {
+            return &xwayland.compositor_state;
+        }
         &client
             .get_data::<Client>()
-            .expect("every client is added with this data")
+            .expect("every other client is added with this data")
             .compositor
     }
 
@@ -108,6 +114,10 @@ impl CompositorHandler for Knead {
             }
             return;
         }
+        if self.is_loose_x11(&root) {
+            self.queue_redraw();
+            return;
+        }
         if matches!(&self.cursor, CursorImageStatus::Surface(s) if *s == root) {
             self.queue_redraw();
             return;
@@ -126,7 +136,7 @@ impl CompositorHandler for Knead {
         let waiting = self
             .waiting
             .iter()
-            .position(|w| w.toplevel().is_some_and(|t| *t.wl_surface() == root));
+            .position(|w| w.wl_surface().as_deref() == Some(&root));
         if let Some(at) = waiting {
             self.prepare(at, &root);
         }
@@ -138,6 +148,13 @@ impl Knead {
     /// once it has drawn something.
     fn prepare(&mut self, at: usize, root: &WlSurface) {
         let window = self.waiting[at].clone();
+        if window.is_x11() {
+            if has_content(root) {
+                window.on_commit();
+                self.show_x11(at);
+            }
+            return;
+        }
         let Some(toplevel) = window.toplevel() else {
             return;
         };
@@ -226,18 +243,8 @@ impl XdgShellHandler for Knead {
     }
 
     fn title_changed(&mut self, surface: ToplevelSurface) {
-        let shown = self.id_of(surface.wl_surface()).is_some_and(|id| {
-            self.scripts.dirty = true;
-            self.world.zoomed()
-                || self
-                    .world
-                    .state()
-                    .iter()
-                    .flat_map(|s| &s.windows)
-                    .any(|w| w.stack.contains(&id))
-        });
-        if shown {
-            self.queue_redraw();
+        if let Some(id) = self.id_of(surface.wl_surface()) {
+            self.retitled(id);
         }
     }
 
@@ -290,7 +297,7 @@ impl XdgShellHandler for Knead {
         else {
             return;
         };
-        let Ok(mut grab) = self.popups.grab_popup(root, kind, &seat, serial) else {
+        let Ok(mut grab) = self.popups.grab_popup(root.into(), kind, &seat, serial) else {
             return;
         };
         self.start_popup_grab(&seat, &mut grab, serial);
@@ -298,6 +305,16 @@ impl XdgShellHandler for Knead {
 }
 
 impl Knead {
+    /// A window has a new title, which its tab or the overview may show.
+    pub fn retitled(&mut self, id: knead_core::WindowId) {
+        self.scripts.dirty = true;
+        let spaces = self.world.state();
+        let mut windows = spaces.iter().flat_map(|s| &s.windows);
+        if self.world.zoomed() || windows.any(|w| w.stack.contains(&id)) {
+            self.queue_redraw();
+        }
+    }
+
     fn set_fullscreen(&mut self, surface: &ToplevelSurface, on: bool) {
         let Some(id) = self.id_of(surface.wl_surface()) else {
             return;
@@ -323,7 +340,7 @@ impl Knead {
             && pointer
                 .grab_start_data()
                 .and_then(|start| start.focus)
-                .is_some_and(|(s, _)| s.id().same_client_as(&surface.wl_surface().id()));
+                .is_some_and(|(s, _)| s.surface.id().same_client_as(&surface.wl_surface().id()));
         if theirs {
             self.take_mouse(id, mouse(id));
         }
@@ -410,8 +427,8 @@ impl OutputHandler for Knead {}
 // Input, clipboard and drag and drop
 
 impl SeatHandler for Knead {
-    type KeyboardFocus = WlSurface;
-    type PointerFocus = WlSurface;
+    type KeyboardFocus = KeyFocus;
+    type PointerFocus = Under;
     type TouchFocus = WlSurface;
 
     fn seat_state(&mut self) -> &mut SeatState<Self> {
@@ -435,8 +452,9 @@ impl SeatHandler for Knead {
         self.show_lights(lights);
     }
 
-    fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
-        let client = focused.and_then(|s| self.display.get_client(s.id()).ok());
+    fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&KeyFocus>) {
+        let surface = focused.and_then(WaylandFocus::wl_surface);
+        let client = surface.and_then(|s| self.display.get_client(s.id()).ok());
         set_data_device_focus(&self.display, seat, client.clone());
         set_primary_focus(&self.display, seat, client);
     }
@@ -449,6 +467,36 @@ impl PointerConstraintsHandler for Knead {}
 
 impl SelectionHandler for Knead {
     type SelectionUserData = ();
+
+    /// Something was copied in a Wayland app, so X11 apps may want it.
+    fn new_selection(
+        &mut self,
+        which: SelectionTarget,
+        source: Option<SelectionSource>,
+        _: Seat<Self>,
+    ) {
+        if let Some(wm) = &mut self.x11.wm
+            && let Err(error) = wm.new_selection(which, source.map(|s| s.mime_types()))
+        {
+            tracing::warn!("clipboard to X11: {error}");
+        }
+    }
+
+    /// A Wayland app wants what was copied in an X11 one.
+    fn send_selection(
+        &mut self,
+        which: SelectionTarget,
+        kind: String,
+        fd: std::os::fd::OwnedFd,
+        _: Seat<Self>,
+        (): &(),
+    ) {
+        if let Some(wm) = &mut self.x11.wm
+            && let Err(error) = wm.send_selection(which, kind, fd)
+        {
+            tracing::warn!("clipboard from X11: {error}");
+        }
+    }
 }
 
 impl DataDeviceHandler for Knead {

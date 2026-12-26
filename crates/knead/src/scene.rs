@@ -9,6 +9,7 @@ use smithay::{
     utils::{Logical, Point, Rectangle},
     wayland::{
         compositor::with_states,
+        seat::WaylandFocus,
         shell::{wlr_layer::Layer, xdg::XdgToplevelSurfaceData},
     },
 };
@@ -29,6 +30,9 @@ fn faded(colour: [f32; 4], by: f32) -> [f32; 4] {
 impl Knead {
     /// An app's name and its window's title.
     pub fn names(&self, id: WindowId) -> (Option<String>, Option<String>) {
+        if let Some(x11) = self.windows.get(&id).and_then(|w| w.x11_surface()) {
+            return (Some(x11.class()), Some(x11.title()));
+        }
         self.toplevel(id)
             .and_then(|toplevel| {
                 with_states(toplevel.wl_surface(), |states| {
@@ -46,6 +50,7 @@ impl Knead {
     pub fn scene(&self) -> Vec<Item> {
         let mut items: Vec<Item> = self.carried().into_iter().collect();
         self.draw_layers(&[Layer::Overlay, Layer::Top], &mut items);
+        self.draw_loose_x11(&mut items);
         let mut preview = self.preview();
         for placed in self.world.visible() {
             // The preview goes over the windows it is about to move, and
@@ -126,7 +131,7 @@ impl Knead {
         Some(Window {
             key: placed.id.0,
             surface: match window {
-                Some(window) => Some(window.toplevel()?.wl_surface().clone()),
+                Some(window) => Some(window.wl_surface()?.into_owned()),
                 None => None,
             },
             rect: area(r),
