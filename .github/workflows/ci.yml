@@ -16,7 +16,7 @@ jobs:
       - name: Install system libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libwayland-dev libegl-dev libgbm-dev libdrm-dev libudev-dev libfontconfig-dev
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libegl-dev libgbm-dev libdrm-dev libudev-dev libfontconfig-dev libseat-dev libinput-dev
       - name: Install Rust
         run: |
           # Pinned, so that new lints arrive when we choose.

@@ -22,7 +22,10 @@ use smithay::{
 };
 use tracing::warn;
 
-use crate::state::{Hit, Knead};
+use crate::{
+    state::{Hit, Knead},
+    tty,
+};
 
 /// The left mouse button.
 const LEFT: u32 = 272;
@@ -261,14 +264,27 @@ impl Knead {
                     .iter()
                     .map(|s| xkb::keysym_get_name(*s))
                     .collect();
+                // These work even when the screen is locked.
+                let sym = key.modified_sym();
+                if let Some(n) = tty::console(sym.raw()).filter(|_| state.tty.is_some()) {
+                    state.held.keys.push(code);
+                    state.go_to_console(n);
+                    return FilterResult::Intercept(None);
+                }
                 if state.locked() {
                     return FilterResult::Forward;
+                }
+                // A way out that no config can take away.
+                let leave = modifiers.ctrl && modifiers.alt && state.tty.is_some();
+                if leave && names.iter().any(|n| n == "BackSpace") {
+                    state.signal.stop();
+                    return FilterResult::Intercept(None);
                 }
                 let main = Mods {
                     logo: true,
                     ..Mods::default()
                 };
-                state.held.alone = mods(modifiers) == main.super_to_alt()
+                state.held.alone = mods(modifiers) == state.usual(main)
                     && names
                         .iter()
                         .any(|n| n.starts_with("Super_") || n.starts_with("Alt_"));
@@ -321,7 +337,7 @@ impl Knead {
     where
         T: Into<smithay::backend::input::InputTime>,
     {
-        if self.carrying.is_some() {
+        if self.carrying.is_some() || self.gfx.draws_pointer() {
             self.queue_redraw();
         }
         // The very edge brings the bar, and it stays while the mouse is on it.
@@ -558,7 +574,7 @@ impl Knead {
             logo: true,
             ..Mods::default()
         };
-        if held == main.super_to_alt() && sideways.abs() > vertical.abs() * 1.2 {
+        if held == self.usual(main) && sideways.abs() > vertical.abs() * 1.2 {
             self.swipe(sideways);
             if let Some(token) = self.held.swiping.take() {
                 self.handle.remove(token);

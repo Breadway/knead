@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use knead_core::config::{self, Bind, Look};
+use knead_core::config::{self, Bind, Inputs, Look, Mods};
 use knead_lua::{Effect, Runtime};
 use rustix::fs::inotify;
 use serde_json::{Value, json};
@@ -57,6 +57,7 @@ fn breadpaper() -> Option<String> {
 struct Loaded {
     binds: Vec<Bind>,
     look: Look,
+    inputs: Inputs,
     runtime: Option<Runtime>,
     problems: Vec<String>,
 }
@@ -75,7 +76,7 @@ fn dir(variable: &str, name: &str) -> Option<PathBuf> {
 }
 
 /// Where BOS Settings writes its JSON.
-fn json_dir() -> Option<PathBuf> {
+pub fn json_dir() -> Option<PathBuf> {
     dir("KNEAD_CONFIG_DIR", "hypr")
 }
 
@@ -108,7 +109,9 @@ fn load(state: Value) -> Loaded {
         }
     }
     let mut look = Look::default();
+    let mut inputs = Inputs::default();
     if let Some(text) = read("settings.json") {
+        inputs = config::parse_inputs(&text);
         match config::parse_look(&text) {
             Ok((good, skipped)) => {
                 look = good;
@@ -137,6 +140,7 @@ fn load(state: Value) -> Loaded {
     Loaded {
         binds,
         look,
+        inputs,
         runtime,
         problems,
     }
@@ -187,13 +191,23 @@ impl Knead {
                 self.binds.push(extra);
             }
         }
-        // The desktop outside keeps Super for itself.
-        for bind in &mut self.binds {
-            bind.mods = bind.mods.super_to_alt();
+        for i in 0..self.binds.len() {
+            self.binds[i].mods = self.usual(self.binds[i].mods);
         }
+        self.use_inputs(loaded.inputs);
         self.scripts.runtime = loaded.runtime;
         self.use_look(loaded.look);
         self.run_effects();
+    }
+
+    /// In a window, Alt takes the place of Super, which the desktop outside
+    /// keeps for itself.
+    pub fn usual(&self, mods: Mods) -> Mods {
+        if self.tty.is_some() {
+            mods
+        } else {
+            mods.super_to_alt()
+        }
     }
 
     /// Change settings by name, or none of them if one is wrong.
@@ -338,13 +352,13 @@ impl Knead {
                 }
             }
             Effect::Bind(mut bind) => {
-                bind.mods = bind.mods.super_to_alt();
+                bind.mods = self.usual(bind.mods);
                 self.binds
                     .retain(|b| b.mods != bind.mods || !b.trigger.same(&bind.trigger));
                 self.binds.push(bind);
             }
             Effect::Unbind(mods, trigger) => {
-                let mods = mods.super_to_alt();
+                let mods = self.usual(mods);
                 self.binds
                     .retain(|b| b.mods != mods || !b.trigger.same(&trigger));
             }

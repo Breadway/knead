@@ -10,21 +10,29 @@ mod scene;
 mod scenes;
 mod scripts;
 mod state;
+mod tty;
 mod wallpaper;
 
 use std::{
     io::{BufRead, BufReader, Write},
     os::unix::net::UnixStream,
     process::ExitCode,
+    time::Duration,
 };
 
-use anyhow::{Context, Result, bail};
-use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
+use anyhow::{Context, Result, anyhow, bail};
+use smithay::reexports::{
+    calloop::{EventLoop, LoopSignal},
+    wayland_server::Display,
+};
 
 use state::Knead;
 
 const USAGE: &str = "Usage:
-  knead [COMMAND...]   Run in a window, and start COMMAND inside it
+  knead [--quit-after SECONDS] [COMMAND...]
+                       Run, and start COMMAND inside. This opens a window on a
+                       desktop, and uses the whole screen on a console, where
+                       Ctrl+Alt+Backspace quits
   knead msg JSON       Send one request to a running Knead";
 
 /// By default the allocator holds on to big blocks once it has seen a few, so
@@ -46,7 +54,11 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Some("msg") => message(&args[1..]),
-        _ => run(&args),
+        Some("--quit-after") => match args.get(1).and_then(|n| n.parse().ok()) {
+            Some(seconds) => run(&args[2..], Some(Duration::from_secs(seconds))),
+            None => Err(anyhow!("{USAGE}")),
+        },
+        _ => run(&args, None),
     };
     match result {
         Ok(code) => code,
@@ -57,7 +69,22 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(command: &[String]) -> Result<ExitCode> {
+/// For tests on a real screen. This is a thread, so that it works even if
+/// everything else has stopped: a console cannot be left while it is stuck.
+fn quit_after(wait: Duration, signal: LoopSignal) {
+    std::thread::spawn(move || {
+        std::thread::sleep(wait);
+        eprintln!("knead: time is up");
+        signal.stop();
+        signal.wakeup();
+        std::thread::sleep(Duration::from_secs(3));
+        eprintln!("knead: it did not stop by itself");
+        // SAFETY: this ends the process without running anything else.
+        unsafe { libc::_exit(1) };
+    });
+}
+
+fn run(command: &[String], limit: Option<Duration>) -> Result<ExitCode> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("KNEAD_LOG")
@@ -65,11 +92,13 @@ fn run(command: &[String]) -> Result<ExitCode> {
         )
         .with_writer(std::io::stderr)
         .init();
-    if std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_none() {
-        bail!("Knead only runs in a window for now, so start it from a desktop");
-    }
+    let set = |name| std::env::var_os(name).is_some_and(|v: std::ffi::OsString| !v.is_empty());
+    let on_console = !set("WAYLAND_DISPLAY") && !set("DISPLAY");
     let mut events: EventLoop<Knead> = EventLoop::try_new()?;
-    let mut state = Knead::new(&events, Display::new()?)?;
+    if let Some(wait) = limit {
+        quit_after(wait, events.get_signal());
+    }
+    let mut state = Knead::new(&events, Display::new()?, on_console)?;
     state.start_shell();
     if !command.is_empty() {
         state.spawn(command);

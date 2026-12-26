@@ -1280,6 +1280,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "gbm"
+version = "0.18.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ce852e998d3ca5e4a97014fb31c940dc5ef344ec7d364984525fd11e8a547e6a"
+dependencies = [
+ "bitflags 2.13.2",
+ "drm",
+ "drm-fourcc",
+ "gbm-sys",
+ "libc",
+]
+
+[[package]]
+name = "gbm-sys"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c13a5f2acc785d8fb6bf6b7ab6bfb0ef5dad4f4d97e8e70bb8e470722312f76f"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "gethostname"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2224,6 +2246,7 @@ dependencies = [
  "anyhow",
  "smithay",
  "tracing",
+ "xcursor",
 ]
 
 [[package]]
@@ -4003,6 +4026,7 @@ dependencies = [
  "appendlist",
  "bitflags 2.13.2",
  "calloop 0.14.5",
+ "cc",
  "cursor-icon",
  "downcast-rs 2.0.2",
  "drm",
@@ -4010,11 +4034,15 @@ dependencies = [
  "drm-fourcc",
  "drm-sys",
  "errno",
+ "gbm",
  "gl_generator",
  "glam",
  "indexmap",
+ "input",
  "libc",
  "libloading 0.8.9",
+ "libseat",
+ "pkg-config",
  "portable-atomic",
  "profiling",
  "rand",
@@ -4025,6 +4053,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.24",
  "tracing",
+ "udev",
  "wayland-client",
  "wayland-cursor",
  "wayland-egl",

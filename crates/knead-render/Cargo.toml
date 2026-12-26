@@ -12,3 +12,4 @@ ab_glyph = "0.2"
 anyhow.workspace = true
 smithay.workspace = true
 tracing.workspace = true
+xcursor = "0.3"

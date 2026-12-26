@@ -1,0 +1,104 @@
+//! Pictures of the mouse pointer, from the user's cursor theme.
+
+use std::collections::HashMap;
+
+use smithay::{
+    backend::{allocator::Fourcc, renderer::element::memory::MemoryRenderBuffer},
+    input::pointer::CursorIcon,
+    utils::{Physical, Point, Transform},
+};
+use tracing::warn;
+use xcursor::{CursorTheme, parser::parse_xcursor};
+
+#[derive(Clone)]
+pub(crate) struct Shape {
+    pub picture: MemoryRenderBuffer,
+    pub tip: Point<i32, Physical>,
+}
+
+pub(crate) struct Pointers {
+    theme: CursorTheme,
+    size: u32,
+    /// By name, and size in pixels.
+    shapes: HashMap<(&'static str, u32), Shape>,
+}
+
+impl Pointers {
+    pub fn new() -> Self {
+        let name = std::env::var("XCURSOR_THEME").unwrap_or_else(|_| "default".into());
+        let size = std::env::var("XCURSOR_SIZE")
+            .ok()
+            .and_then(|s| s.parse().ok());
+        Self {
+            theme: CursorTheme::load(&name),
+            size: size.unwrap_or(24).clamp(8, 256),
+            shapes: HashMap::new(),
+        }
+    }
+
+    /// Moving pointers show their first picture only.
+    pub fn get(&mut self, icon: CursorIcon, scale: f64) -> Shape {
+        let size = (f64::from(self.size) * scale).round() as u32;
+        let key = (icon.name(), size);
+        if let Some(shape) = self.shapes.get(&key) {
+            return shape.clone();
+        }
+        let names = std::iter::once(icon.name())
+            .chain(icon.alt_names().iter().copied())
+            .chain(["default", "left_ptr"]);
+        let shape = names
+            .filter_map(|name| self.load(name, size))
+            .next()
+            .unwrap_or_else(|| {
+                warn!("the cursor theme has no {}", icon.name());
+                arrow(size)
+            });
+        self.shapes.insert(key, shape.clone());
+        shape
+    }
+
+    fn load(&self, name: &str, size: u32) -> Option<Shape> {
+        let file = std::fs::read(self.theme.load_icon(name)?).ok()?;
+        let all = parse_xcursor(&file)?;
+        let best = all.iter().min_by_key(|i| i.size.abs_diff(size))?;
+        Some(Shape {
+            picture: MemoryRenderBuffer::from_slice(
+                &best.pixels_rgba,
+                Fourcc::Abgr8888,
+                (best.width as i32, best.height as i32),
+                1,
+                Transform::Normal,
+                None,
+            ),
+            tip: (best.xhot as i32, best.yhot as i32).into(),
+        })
+    }
+}
+
+/// A plain arrow, for a computer without any cursor theme.
+fn arrow(size: u32) -> Shape {
+    let n = size.max(8) as i32;
+    let mut pixels = Vec::with_capacity((n * n * 4) as usize);
+    for y in 0..n {
+        for x in 0..n {
+            let inside = x * 10 <= y * 7 && (x + y * 7 / 10) <= n * 9 / 10;
+            let edge = x == 0 || (x + 1) * 10 > y * 7 || (x + 1 + y * 7 / 10) > n * 9 / 10;
+            pixels.extend(match (inside, edge) {
+                (true, true) => [0, 0, 0, 255],
+                (true, false) => [255; 4],
+                _ => [0; 4],
+            });
+        }
+    }
+    Shape {
+        picture: MemoryRenderBuffer::from_slice(
+            &pixels,
+            Fourcc::Abgr8888,
+            (n, n),
+            1,
+            Transform::Normal,
+            None,
+        ),
+        tip: (0, 0).into(),
+    }
+}

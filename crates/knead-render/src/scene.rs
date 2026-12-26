@@ -5,6 +5,7 @@ use smithay::{
         Texture,
         element::{
             Element, Id, Kind, RenderElement, UnderlyingStorage,
+            memory::MemoryRenderBufferRenderElement,
             surface::{
                 WaylandSurfaceRenderElement, WaylandSurfaceTexture,
                 render_elements_from_surface_tree,
@@ -18,6 +19,7 @@ use smithay::{
         utils::{CommitCounter, DamageSet, OpaqueRegions},
     },
     desktop::PopupManager,
+    input::pointer::CursorIcon,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     render_elements,
     utils::{
@@ -28,6 +30,7 @@ use tracing::warn;
 
 use crate::{
     blur::{Backdrop, Blur, Pipeline, SharedPipeline},
+    pointers::Pointers,
     shaders::{Rows, Shaders, Shape},
     text::TextCache,
 };
@@ -40,6 +43,17 @@ pub enum Item {
     Label(Label),
     /// Behind everything, wherever it comes in the order.
     Wallpaper(Wallpaper),
+    /// Where the pointer is pointing. Drawn by itself, so that moving it costs
+    /// next to nothing.
+    Pointer(Pointer),
+}
+
+#[derive(Debug, Clone)]
+pub struct Pointer {
+    pub at: Point<f64, Logical>,
+    pub shape: CursorIcon,
+    /// Drawn by an app instead, with the part of it that points.
+    pub surface: Option<(WlSurface, Point<i32, Logical>)>,
 }
 
 /// The picture last given to the renderer, cut to fill `area`.
@@ -156,6 +170,7 @@ render_elements! {
     Ring=Ring,
     Backdrop=Backdrop,
     Picture=Picture,
+    Pointer=MemoryRenderBufferRenderElement<GlesRenderer>,
 }
 
 struct WindowState {
@@ -209,6 +224,7 @@ pub(crate) struct SceneBuilder {
     blur_failed: bool,
     /// Newest first.
     pub wallpapers: Vec<(Id, GlesTexture)>,
+    pointers: Option<Pointers>,
 }
 
 impl SceneBuilder {
@@ -228,6 +244,7 @@ impl SceneBuilder {
             pipeline: None,
             blur_failed: false,
             wallpapers: Vec::new(),
+            pointers: None,
         })
     }
 
@@ -252,6 +269,7 @@ impl SceneBuilder {
                 Item::Panel(p) => physical(p.rect, scale),
                 Item::Label(_) => Rectangle::default(),
                 Item::Wallpaper(w) => physical(w.area, scale),
+                Item::Pointer(_) => Rectangle::default(),
             })
             .collect();
         let (mut out, mut under, mut back) = (Vec::new(), Vec::new(), Vec::new());
@@ -267,6 +285,10 @@ impl SceneBuilder {
                 }
                 Item::Label(label) => {
                     self.label(renderer, label, scale, &mut out);
+                    continue;
+                }
+                Item::Pointer(pointer) => {
+                    self.pointer(renderer, pointer, scale, &mut out);
                     continue;
                 }
                 Item::Wallpaper(wall) => {
@@ -446,6 +468,43 @@ impl SceneBuilder {
         out.extend(under);
         out.extend(back);
         out
+    }
+
+    fn pointer(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        pointer: &Pointer,
+        scale: f64,
+        out: &mut Vec<Drawable>,
+    ) {
+        let at = pointer.at.to_physical(scale);
+        if let Some((surface, tip)) = &pointer.surface {
+            let at = at - tip.to_f64().to_physical(scale);
+            out.extend(render_elements_from_surface_tree::<_, Drawable>(
+                renderer,
+                surface,
+                at.to_i32_round(),
+                Scale::from(scale),
+                1.0,
+                Kind::Cursor,
+            ));
+            return;
+        }
+        let pointers = self.pointers.get_or_insert_with(Pointers::new);
+        let shape = pointers.get(pointer.shape, scale);
+        let made = MemoryRenderBufferRenderElement::from_buffer(
+            renderer,
+            (at - shape.tip.to_f64()).to_i32_round::<i32>().to_f64(),
+            &shape.picture,
+            None,
+            None,
+            None,
+            Kind::Cursor,
+        );
+        match made {
+            Ok(element) => out.push(Drawable::Pointer(element)),
+            Err(error) => warn!("pointer: {error}"),
+        }
     }
 
     fn panel(
