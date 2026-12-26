@@ -175,6 +175,15 @@ pub fn parse_binds(text: &str) -> anyhow::Result<(Vec<Bind>, Vec<String>)> {
     Ok((binds, skipped))
 }
 
+/// When the keyboard goes to another window because of the mouse. The numbers
+/// are Hyprland's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Follow {
+    Moves = 1,
+    Clicks = 2,
+    Never = 3,
+}
+
 /// The parts of the shell that can look different from the rest.
 const PARTS: [&str; 5] = ["bar", "panel", "notices", "hints", "capture"];
 /// What can make a sound.
@@ -234,6 +243,10 @@ pub struct Look {
     pub wallpaper: String,
     /// Keep the bar away until the mouse reaches its edge of the screen.
     pub bar_autohide: bool,
+    /// When the keyboard follows the mouse to another window.
+    pub follow_mouse: Follow,
+    /// Windows can be resized by their borders.
+    pub resize_on_border: bool,
     /// The bar is along the bottom of the screen.
     pub bar_low: bool,
     /// Everything else Knead and the shell draw with.
@@ -300,6 +313,8 @@ impl Default for Look {
             spring: SpringConfig::default(),
             wallpaper: String::new(),
             bar_autohide: false,
+            follow_mouse: Follow::Moves,
+            resize_on_border: true,
             bar_low: false,
             theme: Theme::default(),
             theme_name: String::new(),
@@ -355,6 +370,19 @@ impl Look {
             "shadow_render_power" => self.shadow.power = number(1.0, 4.0)?,
             "blur_enabled" => self.blur_enabled = on()?,
             "bar_autohide" => self.bar_autohide = on()?,
+            "follow_mouse" => {
+                // BOS Settings has also written it as text.
+                let text = value.as_str().and_then(|t| t.parse().ok());
+                self.follow_mouse = match value.as_u64().or(text) {
+                    Some(0 | 2) => Follow::Clicks,
+                    Some(1) => Follow::Moves,
+                    Some(3) => Follow::Never,
+                    _ => return Err("follow_mouse must be 0, 1, 2 or 3".into()),
+                }
+            }
+            "resize_on_border" => self.resize_on_border = on()?,
+            "layout" if value == "dwindle" => {}
+            "layout" => return Err(format!("the layout {value} is not supported")),
             "bar_position" => {
                 self.bar_low = match value.as_str() {
                     Some("top") => false,
@@ -516,6 +544,8 @@ impl Look {
             "spring": self.spring,
             "wallpaper": self.wallpaper,
             "bar_autohide": self.bar_autohide,
+            "follow_mouse": self.follow_mouse as u8,
+            "resize_on_border": self.resize_on_border,
             "bar_position": if self.bar_low { "bottom" } else { "top" },
             "theme": self.theme_name,
             "tone": if self.day_side { "light" } else { "dark" },
@@ -666,10 +696,44 @@ pub fn add_inputs(inputs: &mut Inputs, text: &str) {
 /// that were left out.
 pub fn add_look(look: &mut Look, text: &str) -> anyhow::Result<Vec<String>> {
     let root: serde_json::Map<String, Value> = serde_json::from_str(text)?;
-    Ok(root
-        .iter()
-        .filter_map(|(key, value)| look.set(key, value).err())
-        .collect())
+    let mut wrong = Vec::new();
+    for (key, value) in &root {
+        match look.set(key, value) {
+            Ok(false) if !INPUTS.contains(&key.as_str()) => {
+                wrong.push(format!("{key} is not supported"));
+            }
+            Ok(_) => {}
+            Err(why) => wrong.push(why),
+        }
+    }
+    Ok(wrong)
+}
+
+/// What [`parse_inputs`] reads.
+const INPUTS: [&str; 6] = [
+    "kb_layout",
+    "kb_variant",
+    "kb_options",
+    "natural_scroll",
+    "tap_to_click",
+    "sensitivity",
+];
+
+/// What someone needs to use the computer at all, from `bos-settings-v2.json`.
+/// It wins over any theme.
+pub fn add_needs(look: &mut Look, text: &str) {
+    let all: Value = serde_json::from_str(text).unwrap_or_default();
+    if all["reduce_motion"] == true {
+        look.spring.instant = true;
+    }
+    if all["stronger_borders"] == true {
+        look.border = look.border.max(4.0);
+    }
+    // The file always holds a size, so the usual one says nothing.
+    if let Some(size) = all["cursor_size"].as_f64().filter(|s| *s != 24.0) {
+        look.theme.pointer_size = size.clamp(8.0, 256.0);
+    }
+    look.sync_derived();
 }
 
 /// What the wallpaper picker works out from a picture.
@@ -875,6 +939,35 @@ mod tests {
         );
         let wrong = map(serde_json::json!({ "radius_card": "big", "nonsense": 1 }));
         assert_eq!(dress(&mut look, &wrong, &Map::new()).len(), 2);
+    }
+
+    #[test]
+    fn what_settings_writes_is_used_or_reported() {
+        let text = r#"{"follow_mouse":"2","resize_on_border":false,"layout":"dwindle",
+            "kb_layout":"us","natural_scroll":true,"gaps_in":3}"#;
+        let (look, wrong) = parse_look(text).unwrap();
+        assert!(wrong.is_empty(), "{wrong:?}");
+        assert_eq!(
+            (look.follow_mouse, look.resize_on_border),
+            (Follow::Clicks, false)
+        );
+        let text = r#"{"layout":"master","toaster":1,"follow_mouse":9}"#;
+        assert_eq!(parse_look(text).unwrap().1.len(), 3);
+    }
+
+    #[test]
+    fn needs_win_over_a_theme() {
+        let mut look = Look::default();
+        add_needs(&mut look, r#"{"cursor_size":24}"#);
+        assert_eq!(look, Look::default());
+        let needs = r#"{"reduce_motion":true,"stronger_borders":true,"cursor_size":48}"#;
+        add_needs(&mut look, needs);
+        let all = look.all();
+        assert_eq!(
+            (&all["border_size"], &all["pointer_size"]),
+            (&4.0.into(), &48.0.into())
+        );
+        assert!(look.spring.instant);
     }
 
     #[test]

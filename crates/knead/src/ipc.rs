@@ -71,7 +71,22 @@ impl IpcServer {
     }
 }
 
+/// Whether the program at the other end is kept in a sandbox, which this
+/// socket would be a way out of.
+fn sandboxed(stream: &UnixStream) -> bool {
+    let Ok(peer) = rustix::net::sockopt::socket_peercred(stream) else {
+        return true;
+    };
+    let pid = peer.pid.as_raw_nonzero();
+    let groups = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default();
+    Path::new(&format!("/proc/{pid}/root/.flatpak-info")).exists() || groups.contains("/snap.")
+}
+
 fn connect(handle: &LoopHandle<'static, Knead>, stream: UnixStream) {
+    if sandboxed(&stream) {
+        warn!("control socket: refused an app in a sandbox");
+        return;
+    }
     if stream.set_nonblocking(true).is_err() {
         return;
     }

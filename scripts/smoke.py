@@ -7,6 +7,7 @@ Run it with: scripts/hidden.sh scripts/smoke.py [SCREENSHOT_DIR]
 import array
 import json
 import os
+import shutil
 import signal
 import socket
 import struct
@@ -500,6 +501,18 @@ def talking():
     do("panel", open="find")
     check("and about the panel", hears("panel")["open"] == "find")
 
+    if shutil.which("bwrap"):
+        # As much of a Flatpak as Knead can see from outside.
+        code = "import os,socket;s=socket.socket(socket.AF_UNIX);s.connect(os.environ['KNEAD_SOCKET']);"
+        code += "s.sendall(b'{\"request\":\"stats\"}\\n');s.settimeout(3);print(len(s.recv(99)))"
+        box = ["bwrap", "--ro-bind", "/usr", "/usr", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64"]
+        box += ["--dev", "/dev", "--proc", "/proc", "--bind", os.environ["XDG_RUNTIME_DIR"], os.environ["XDG_RUNTIME_DIR"]]
+        run = lambda *more: subprocess.run([*box, *more, "/usr/bin/python3", "-c", code], capture_output=True, text=True)
+        heard = run().stdout.strip()
+        check("a program in a box of its own can ask", heard not in ("", "0"), heard)
+        said = run("--dir", "/tmp", "--symlink", "/usr/bin/python3", "/.flatpak-info")
+        check("an app in a sandbox cannot", said.stdout.strip() in ("", "0"), said.stdout + said.stderr[-200:])
+
     slow = socket.socket(socket.AF_UNIX)
     slow.connect(os.environ["KNEAD_SOCKET"])
     slow.sendall(b'{"request":"subscribe"}\n')
@@ -513,6 +526,28 @@ def talking():
     ask({"request": "set", "values": before})
     do("focus", workspace=1)
     time.sleep(0.8)
+
+
+def following(pointer):
+    """When the keyboard follows the mouse, as BOS Settings can choose."""
+    if len(windows()) < 2:
+        terminal("other")
+    a, b = [w for w in windows().values() if w["rect"]["w"] > 100][:2]
+    spot = lambda w: (round(w["rect"]["x"] + w["rect"]["w"] / 2), round(w["rect"]["y"] + w["rect"]["h"] / 2))
+    before = ask({"request": "settings"})["data"]
+    ask({"request": "set", "values": {"follow_mouse": 1}})
+    pointer.move(*spot(a))
+    pointer.move(*spot(b))
+    check("the keyboard follows the mouse", focused() == b["id"], focused())
+    ask({"request": "set", "values": {"follow_mouse": 2}})
+    pointer.move(*spot(a))
+    check("or stays until a click", focused() == b["id"], focused())
+    pointer.click(*spot(a))
+    check("which moves it", focused() == a["id"], focused())
+    ask({"request": "set", "values": {"follow_mouse": 3}})
+    pointer.click(*spot(b))
+    check("or not even then", focused() == a["id"], focused())
+    ask({"request": "set", "values": before})
 
 
 def effects(pointer):
@@ -640,6 +675,7 @@ def main():
     scripting(pointer)
     arranging(pointer)
     talking()
+    following(pointer)
     locking(pointer)
     effects(pointer)
 

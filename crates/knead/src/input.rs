@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use knead_core::{
     Action, Direction, Rect, WindowId, WorkspaceRef,
-    config::{Bind, Mods, Trigger},
+    config::{Bind, Follow, Mods, Trigger},
 };
 use smithay::{
     backend::input::{
@@ -443,7 +443,8 @@ impl Knead {
             return;
         };
         // Focus follows the mouse, but only when the mouse really moves.
-        if let Some(Hit::Window(id, _)) = &under
+        if self.world.look.follow_mouse == Follow::Moves
+            && let Some(Hit::Window(id, _)) = &under
             && (moved.x, moved.y) != (0.0, 0.0)
             && !pointer.is_grabbed()
             && self.world.focused() != Some(*id)
@@ -581,13 +582,23 @@ impl Knead {
                 Some(Hit::Window(id, _) | Hit::Picture(id) | Hit::Tab(id)) => Some(*id),
                 _ => None,
             };
+            if let Some(Hit::Window(id, _)) = &hit
+                && self.world.look.follow_mouse != Follow::Never
+                && self.world.focused() != Some(*id)
+            {
+                self.world.focus(*id);
+                self.changed();
+                self.refocus();
+            }
             let action = bind.map(|b| b.action);
             match (action, hit, id) {
                 (Some(Action::Drag), _, Some(id)) => self.take_mouse(id, Mouse::Drag),
                 (Some(Action::Resize), Some(Hit::Window(id, _)), _) => self.grab_edge(id, false),
                 (Some(Action::Drag | Action::Resize), ..) => {}
                 (Some(other), ..) => self.act_or_warn(&other),
-                (None, Some(Hit::Window(id, None)), _) if button == LEFT => {
+                (None, Some(Hit::Window(id, None)), _)
+                    if button == LEFT && self.world.look.resize_on_border =>
+                {
                     self.grab_edge(id, true);
                 }
                 (None, Some(Hit::Workspace(n)), _) if button == LEFT => {

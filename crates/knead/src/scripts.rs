@@ -88,6 +88,11 @@ fn lua_dir() -> Option<PathBuf> {
     dir("KNEAD_LUA_DIR", "knead")
 }
 
+/// Only there once something in it was changed.
+fn preferences() -> Option<String> {
+    std::fs::read_to_string(json_dir()?.join(PREFERENCES)).ok()
+}
+
 /// Put the theme and what was chosen in the panel on top of `settings.json`.
 /// `theme` and `day` are for another theme or side of it than was chosen.
 fn dress(look: &mut Look, theme: Option<&str>, day: Option<bool>) -> Vec<String> {
@@ -134,6 +139,9 @@ fn dress(look: &mut Look, theme: Option<&str>, day: Option<bool>) -> Vec<String>
     for (side, why) in other_side.iter().filter(|(_, why)| !wrong.contains(why)) {
         problems.push(format!("theme {name}, {side}: {why}"));
     }
+    if let Some(text) = preferences() {
+        config::add_needs(look, &text);
+    }
     if look.wallpaper.is_empty() {
         look.wallpaper = breadpaper().unwrap_or_default();
     }
@@ -178,9 +186,7 @@ fn load(state: Value) -> Loaded {
             Err(error) => problems.push(format!("settings.json: {error}")),
         }
     }
-    // Only there once something in it was changed.
-    let preferences = json_dir().and_then(|d| std::fs::read_to_string(d.join(PREFERENCES)).ok());
-    if let Some(text) = preferences {
+    if let Some(text) = preferences() {
         config::add_inputs(&mut inputs, &text);
     }
     // Chosen in the panel, so it wins over the file above but not over Lua.

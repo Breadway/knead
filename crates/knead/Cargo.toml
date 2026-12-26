@@ -16,7 +16,7 @@ knead-ipc.workspace = true
 knead-lua.workspace = true
 knead-render.workspace = true
 libc = "0.2"
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["fs", "net"] }
 serde.workspace = true
 serde_json.workspace = true
 smithay.workspace = true
