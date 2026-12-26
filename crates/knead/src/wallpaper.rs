@@ -77,16 +77,19 @@ impl Knead {
             return self.queue_redraw();
         }
         let (send, made) = channel::channel();
-        let wanted = path.clone();
+        let (wanted, main) = (path.clone(), self.output.name());
         let added = self.handle.insert_source(made, move |event, (), state| {
-            if let channel::Event::Msg(made) = event
-                && (&state.wall.path, state.wall.size) == (&wanted, size)
-            {
-                match made {
-                    Ok(picture) => state.show_wallpaper(&picture, same),
-                    Err(error) => warn!("wallpaper {wanted}: {error}"),
+            let channel::Event::Msg(made) = event else {
+                return;
+            };
+            state.on(&main, |state| {
+                if (&state.wall.path, state.wall.size) == (&wanted, size) {
+                    match made {
+                        Ok(picture) => state.show_wallpaper(&picture, same),
+                        Err(error) => warn!("wallpaper {wanted}: {error}"),
+                    }
                 }
-            }
+            });
         });
         if let Err(error) = added {
             return warn!("wallpaper: {error}");
@@ -121,9 +124,12 @@ impl Knead {
         if let Some(token) = self.wall.waiting.take() {
             self.handle.remove(token);
         }
-        self.wall.waiting = self.timer(Duration::from_millis(400), |state| {
-            state.wall.waiting = None;
-            state.use_wallpaper();
+        let main = self.output.name();
+        self.wall.waiting = self.timer(Duration::from_millis(400), move |state| {
+            state.on(&main, |state| {
+                state.wall.waiting = None;
+                state.use_wallpaper();
+            });
             TimeoutAction::Drop
         });
     }

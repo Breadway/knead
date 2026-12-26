@@ -1,7 +1,7 @@
 //! Lets screenshot tools read the screen. Refused while it is locked.
 
 use smithay::{
-    output::Output,
+    output::{Output, WeakOutput},
     reexports::wayland_server::protocol::wl_shm,
     utils::Transform,
     wayland::{
@@ -24,7 +24,11 @@ pub struct Capture {
     pub copies: ImageCopyCaptureState,
     pub sessions: Vec<Session>,
     /// Filled from the next frame that is drawn.
-    pub frames: Vec<Frame>,
+    pub frames: Vec<(String, Frame)>,
+}
+
+fn output_of(source: &ImageCaptureSource) -> Option<Output> {
+    source.user_data().get::<WeakOutput>()?.upgrade()
 }
 
 impl ImageCaptureSourceHandler for Knead {}
@@ -34,7 +38,9 @@ impl OutputCaptureSourceHandler for Knead {
         &mut self.capture.outputs
     }
 
-    fn output_source_created(&mut self, _: ImageCaptureSource, _: &Output) {}
+    fn output_source_created(&mut self, source: ImageCaptureSource, output: &Output) {
+        source.user_data().insert_if_missing(|| output.downgrade());
+    }
 }
 
 impl ImageCopyCaptureHandler for Knead {
@@ -42,11 +48,11 @@ impl ImageCopyCaptureHandler for Knead {
         &mut self.capture.copies
     }
 
-    fn capture_constraints(&mut self, _: &ImageCaptureSource) -> Option<BufferConstraints> {
+    fn capture_constraints(&mut self, source: &ImageCaptureSource) -> Option<BufferConstraints> {
         if self.locked() {
             return None;
         }
-        let size = self.output.current_mode()?.size;
+        let size = output_of(source)?.current_mode()?.size;
         Some(BufferConstraints {
             size: (size.w, size.h).into(),
             shm: vec![wl_shm::Format::Xrgb8888, wl_shm::Format::Argb8888],
@@ -58,13 +64,13 @@ impl ImageCopyCaptureHandler for Knead {
         self.capture.sessions.push(session);
     }
 
-    fn frame(&mut self, _: &SessionRef, frame: Frame) {
-        if self.locked() {
-            frame.fail(CaptureFailureReason::Stopped);
-            return;
-        }
-        self.capture.frames.push(frame);
-        self.queue_redraw();
+    fn frame(&mut self, session: &SessionRef, frame: Frame) {
+        let output = output_of(&session.source()).filter(|_| !self.locked());
+        let Some(name) = output.map(|o| o.name()) else {
+            return frame.fail(CaptureFailureReason::Stopped);
+        };
+        self.capture.frames.push((name.clone(), frame));
+        self.on(&name, Self::queue_redraw);
     }
 
     fn session_destroyed(&mut self, session: SessionRef) {
@@ -78,7 +84,9 @@ impl Knead {
     pub fn deliver_captures(&mut self, picture: Option<&[u8]>) {
         let size = self.output.current_mode().map_or((0, 0).into(), |m| m.size);
         let locked = self.locked();
-        for frame in std::mem::take(&mut self.capture.frames) {
+        let here = self.output.name();
+        let ours = self.capture.frames.extract_if(.., |(on, _)| *on == here);
+        for (_, frame) in ours.collect::<Vec<_>>() {
             let Some(picture) = picture.filter(|_| !locked) else {
                 frame.fail(CaptureFailureReason::Unknown);
                 continue;

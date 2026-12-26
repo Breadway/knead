@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use knead_core::{
-    Action, Direction, WindowId, WorkspaceRef,
+    Action, Direction, Rect, WindowId, WorkspaceRef,
     config::{Bind, Mods, Trigger},
 };
 use smithay::{
@@ -19,7 +19,7 @@ use smithay::{
         calloop::{RegistrationToken, timer::TimeoutAction},
         wayland_server::protocol::wl_surface::WlSurface,
     },
-    utils::{Logical, Point, SERIAL_COUNTER},
+    utils::{Logical, Point, SERIAL_COUNTER, Size},
 };
 use tracing::warn;
 
@@ -40,6 +40,8 @@ pub struct Held {
     keys: Vec<Keycode>,
     repeat: Option<RegistrationToken>,
     pub mouse: Option<Mouse>,
+    /// How many mouse buttons are down.
+    buttons: u32,
     /// Part of a wheel click, for touchpads and fine wheels.
     wheel: f64,
     /// Where a button was last pressed, unless a key was pressed since. New
@@ -102,9 +104,10 @@ fn to_core(p: Point<f64, Logical>) -> knead_core::Point {
 }
 
 impl Knead {
+    /// Apps and Smithay count from the corner of the desk.
     fn target_of(&self, hit: Option<Hit>) -> Option<(Under, Point<f64, Logical>)> {
         let (surface, at) = surface_of(hit)?;
-        Some((self.target(surface), at))
+        Some((self.target(surface), at + self.corner()))
     }
 
     fn find_bind(&self, wanted: Mods, is: impl Fn(&Trigger) -> bool) -> Option<Bind> {
@@ -147,14 +150,18 @@ impl Knead {
                 if self.locked() => {}
             InputEvent::Keyboard { event } => self.key(&event),
             InputEvent::PointerMotionAbsolute { event } => {
-                let size = self.screen_size().to_i32_round();
-                self.pointer(event.position_transformed(size), event.time());
+                // A drawing tablet, or a virtual machine: across every screen.
+                let places = self.places();
+                let least = |f: fn(&Rect) -> f64| places.iter().map(f).fold(f64::MAX, f64::min);
+                let most = |f: fn(&Rect) -> f64| places.iter().map(f).fold(f64::MIN, f64::max);
+                let (x, y) = (least(|r| r.x), least(|r| r.y));
+                let size = (most(|r| r.x + r.w) - x, most(|r| r.y + r.h) - y);
+                let at = event.position_transformed(Size::from(size).to_i32_round());
+                let at = self.travel(at + Point::from((x, y)));
+                self.pointer(at, event.time());
             }
             InputEvent::PointerMotion { event } => {
-                let size = self.screen_size();
-                let mut at = self.pointer_at + event.delta();
-                at.x = at.x.clamp(0.0, size.w - 1.0);
-                at.y = at.y.clamp(0.0, size.h - 1.0);
+                let at = self.travel(self.corner() + self.pointer_at + event.delta());
                 self.pointer(at, event.time());
             }
             InputEvent::PointerButton { event } => {
@@ -198,6 +205,21 @@ impl Knead {
         self.world
             .swipe_by(dx * self.screen_size().w / SWIPE_LENGTH);
         self.changed();
+    }
+
+    /// Whether the mouse can go to another screen, with what it holds.
+    pub fn may_leave(&self) -> bool {
+        match self.held.mouse {
+            Some(Mouse::Drag) => !self.world.overview(),
+            Some(_) => false,
+            None => self.carrying.is_some() || self.held.buttons == 0,
+        }
+    }
+
+    pub fn stop_swiping(&mut self) {
+        if self.held.swiping.is_some() || self.held.gesture.take().is_some() {
+            self.swipe_end();
+        }
     }
 
     fn swipe_end(&mut self) {
@@ -404,7 +426,7 @@ impl Knead {
             self,
             target,
             &MotionEvent {
-                location: at,
+                location: at + self.corner(),
                 serial: SERIAL_COUNTER.next_serial(),
                 time: time.into(),
             },
@@ -415,6 +437,10 @@ impl Knead {
     /// Windows moved under a still pointer: tell the app now beneath it, and
     /// leave the keyboard where it was.
     pub fn repoint(&mut self) {
+        if self.active.is_some() {
+            self.repoint_later = true;
+            return;
+        }
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
@@ -427,7 +453,7 @@ impl Knead {
             self,
             surface,
             &MotionEvent {
-                location: at,
+                location: at + self.corner(),
                 serial: SERIAL_COUNTER.next_serial(),
                 time: smithay::backend::input::InputTime::now(),
             },
@@ -500,6 +526,10 @@ impl Knead {
         let (Some(pointer), Some(keyboard)) = (self.seat.get_pointer(), self.seat.get_keyboard())
         else {
             return;
+        };
+        self.held.buttons = match state {
+            ButtonState::Pressed => self.held.buttons + 1,
+            ButtonState::Released => self.held.buttons.saturating_sub(1),
         };
         if state == ButtonState::Pressed {
             self.held.pressed_at = Some(self.pointer_at);

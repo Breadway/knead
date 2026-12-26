@@ -48,7 +48,8 @@ impl Knead {
     }
 
     pub fn scene(&self) -> Vec<Item> {
-        let mut items: Vec<Item> = self.carried().into_iter().collect();
+        let carried = self.carried().filter(|_| self.is_active());
+        let mut items: Vec<Item> = carried.into_iter().collect();
         self.draw_layers(&[Layer::Overlay, Layer::Top], &mut items);
         self.draw_loose_x11(&mut items);
         let mut preview = self.preview();
@@ -117,7 +118,7 @@ impl Knead {
         let look = &self.world.look;
         let border = (!placed.fullscreen).then_some(Border {
             width: look.border * placed.scale,
-            colour: if placed.focused {
+            colour: if placed.focused && self.is_active() {
                 look.active_border
             } else {
                 look.inactive_border

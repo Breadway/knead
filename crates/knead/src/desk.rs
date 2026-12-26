@@ -7,11 +7,12 @@
 
 use std::time::Instant;
 
-use knead_core::{Rect, WindowId, World};
+use knead_core::{Direction, Rect, WindowId, World, desk};
 use smithay::{
-    desktop::layer_map_for_output,
+    desktop::{find_popup_root_surface, layer_map_for_output},
     output::Output,
     reexports::wayland_server::{backend::GlobalId, protocol::wl_surface::WlSurface},
+    utils::{Logical, Point},
     wayland::session_lock::LockSurface,
 };
 
@@ -59,6 +60,8 @@ pub struct Frames {
     pub layout_dirty: bool,
     pub last: Option<Instant>,
     pub timer: bool,
+    /// The last one showed only the lock screen.
+    pub covered: bool,
 }
 
 impl Knead {
@@ -83,11 +86,137 @@ impl Knead {
         if before == screen {
             return Some(work(self));
         }
-        self.go_to(screen).then(|| {
-            let made = work(self);
-            self.go_to(&before);
-            made
-        })
+        if !self.go_to(screen) {
+            return None;
+        }
+        let outermost = self.active.is_none();
+        self.active.get_or_insert_with(|| before.clone());
+        let made = work(self);
+        self.go_to(&before);
+        if outermost {
+            self.active = None;
+            if std::mem::take(&mut self.refocus_later) {
+                self.refocus();
+            }
+            if std::mem::take(&mut self.repoint_later) {
+                self.repoint();
+            }
+        }
+        Some(made)
+    }
+
+    /// Whether the current screen is the one the user is on, and not only
+    /// being looked after by [`Self::on`].
+    pub fn is_active(&self) -> bool {
+        let here = |active: &String| *active == self.output.name();
+        self.active.as_ref().is_none_or(here)
+    }
+
+    /// The user went to another screen.
+    pub fn switch_to(&mut self, screen: &str) {
+        if self.active.is_some() || self.output.name() == screen {
+            return;
+        }
+        self.stop_swiping();
+        self.changed();
+        if self.go_to(screen) {
+            self.changed();
+            self.refocus();
+        }
+    }
+
+    /// Where every screen is, in the order of [`Self::screens`].
+    pub fn places(&self) -> Vec<Rect> {
+        let others = self.others.iter().map(|m| m.place);
+        std::iter::once(self.place).chain(others).collect()
+    }
+
+    /// From the corner of this screen to the corner of the desk.
+    pub fn corner(&self) -> Point<f64, Logical> {
+        (self.place.x, self.place.y).into()
+    }
+
+    /// Move the mouse to a point on the desk, onto another screen if it is
+    /// there. Returns where that is on the screen it ends up on.
+    pub fn travel(&mut self, to: Point<f64, Logical>) -> Point<f64, Logical> {
+        let places = self.places();
+        let to = knead_core::Point { x: to.x, y: to.y };
+        let (screen, at) = desk::cross(&places, 0, to).unwrap_or((0, to));
+        if screen == 0 || !self.may_leave() {
+            let at = desk::cross(&places[..1], 0, to).map_or(to, |(_, at)| at);
+            return Point::from((at.x, at.y)) - self.corner();
+        }
+        let name = self.screens().swap_remove(screen);
+        let carried = self.world.dragging();
+        let luggage = carried.and_then(|id| self.world.send_away(id));
+        self.switch_to(&name);
+        let here = Point::from((at.x, at.y)) - self.corner();
+        if let (Some(id), Some(luggage)) = (carried, luggage) {
+            self.world.receive(luggage);
+            let at = knead_core::Point {
+                x: here.x,
+                y: here.y,
+            };
+            self.world.drag_start(id, at);
+            self.windows_moved();
+        }
+        here
+    }
+
+    /// Windows are on other screens than before: tell them.
+    pub fn windows_moved(&mut self) {
+        self.on_each(|state| {
+            state.tell_scale();
+            state.changed();
+        });
+        self.refocus();
+    }
+
+    /// The nearest screen in a direction.
+    pub fn screen_beside(&self, direction: Direction) -> Option<String> {
+        let from = self.place.centre();
+        let mut best: Option<(f64, String)> = None;
+        for m in &self.others {
+            let to = m.place.centre();
+            let (x, y) = (to.x - from.x, to.y - from.y);
+            let (along, across) = match direction {
+                Direction::Left => (-x, y.abs()),
+                Direction::Right => (x, y.abs()),
+                Direction::Up => (-y, x.abs()),
+                Direction::Down => (y, x.abs()),
+            };
+            let far = along + across * 2.0;
+            if along > 1.0 && best.as_ref().is_none_or(|(b, _)| far < *b) {
+                best = Some((far, m.output.name()));
+            }
+        }
+        best.map(|(_, name)| name)
+    }
+
+    /// Go to another screen without the mouse, which is taken along.
+    pub fn jump_to(&mut self, screen: &str) {
+        self.switch_to(screen);
+        let c = self.place.centre();
+        self.pointer_at = Point::from((c.x, c.y)) - self.corner();
+        self.repoint();
+        self.queue_redraw();
+    }
+
+    /// Do something on the screen a window, bar or popup is on.
+    pub fn on_screen_of<T>(
+        &mut self,
+        surface: &WlSurface,
+        work: impl FnOnce(&mut Self) -> T,
+    ) -> Option<T> {
+        let popup = self.popups.find_popup(surface);
+        let root = popup.and_then(|p| find_popup_root_surface(&p).ok());
+        let root = root.unwrap_or_else(|| surface.clone());
+        let screen = match self.id_of(&root) {
+            Some(id) => self.screen_of(id),
+            None => self.screen_of_layer(&root),
+        };
+        let screen = screen.unwrap_or_else(|| self.output.name());
+        self.on(&screen, work)
     }
 
     /// Make a screen the current one. Returns false if it is gone.

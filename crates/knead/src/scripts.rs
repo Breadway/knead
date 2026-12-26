@@ -6,7 +6,10 @@ use std::{
     time::Duration,
 };
 
-use knead_core::config::{self, Bind, Inputs, Look, Mods};
+use knead_core::{
+    config::{self, Bind, Inputs, Look, Mods},
+    world::WorkspaceState,
+};
 use knead_lua::{Effect, Runtime};
 use rustix::fs::inotify;
 use serde_json::{Value, json};
@@ -226,13 +229,15 @@ impl Knead {
     fn use_look(&mut self, look: Look) {
         if self.world.look != look {
             let bar = self.world.look.bar_autohide != look.bar_autohide;
-            self.world.set_look(look);
-            if bar {
-                self.layers_changed();
-            }
+            self.on_each(|state| {
+                state.world.set_look(look.clone());
+                if bar {
+                    state.layers_changed();
+                }
+                state.use_wallpaper();
+                state.changed();
+            });
             self.apply_effects();
-            self.use_wallpaper();
-            self.changed();
             let all = self.world.look.all();
             self.broadcast("settings", &all);
         }
@@ -417,13 +422,13 @@ impl Knead {
         }
         self.tell_subscribers();
         let mut now = Seen::default();
-        for space in self.world.state() {
-            if space.active {
+        for (here, space) in self.every_space() {
+            if space.active && here {
                 now.workspace = space.number;
             }
             for window in space.windows {
                 now.windows.insert(window.id.0, space.number);
-                if window.focused {
+                if window.focused && here {
                     now.focused = Some(window.id.0);
                 }
             }
@@ -463,6 +468,13 @@ impl Knead {
         self.run_effects();
     }
 
+    /// Every workspace, and whether it is on the current screen.
+    fn every_space(&self) -> Vec<(bool, WorkspaceState)> {
+        let here = self.world.state().into_iter().map(|s| (true, s));
+        let others = self.others.iter().flat_map(|m| m.world.state());
+        here.chain(others.map(|s| (false, s))).collect()
+    }
+
     fn name_of(&self, id: u64) -> Value {
         let (class, title) = self.names(knead_core::WindowId(id));
         json!({ "class": class, "title": title })
@@ -471,8 +483,8 @@ impl Knead {
     fn script_state(&self) -> Value {
         let (mut windows, mut active_window, mut active_workspace) = (Vec::new(), Value::Null, 1);
         let mut workspaces = Vec::new();
-        for space in self.world.state() {
-            if space.active {
+        for (here, space) in self.every_space() {
+            if space.active && here {
                 active_workspace = space.number;
             }
             workspaces.push(json!({ "id": space.number, "windows": space.windows.len() }));
@@ -483,7 +495,7 @@ impl Knead {
                 entry["floating"] = json!(window.floating);
                 entry["fullscreen"] = json!(window.fullscreen);
                 entry["rect"] = json!(window.rect);
-                if window.focused {
+                if window.focused && here {
                     active_window = entry.clone();
                 }
                 windows.push(entry);

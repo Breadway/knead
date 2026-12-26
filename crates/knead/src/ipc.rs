@@ -10,10 +10,13 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow};
-use knead_core::{Rect, config::Trigger};
+use knead_core::{Rect, World, config::Trigger};
 use knead_ipc::{Event, MAX_LINE, Reply, Request};
 use serde_json::{Value, json};
-use smithay::reexports::calloop::{Interest, LoopHandle, Mode, PostAction, generic::Generic};
+use smithay::{
+    output::Output,
+    reexports::calloop::{Interest, LoopHandle, Mode, PostAction, generic::Generic},
+};
 use tracing::warn;
 
 use crate::state::Knead;
@@ -237,7 +240,18 @@ impl Knead {
                 (id.0.to_string(), json!({ "app": app, "title": title }))
             })
             .collect();
-        json!({ "workspaces": self.world.state(), "windows": titles, "config_error": self.scripts.error,
+        let screen = |output: &Output, world: &World, place: &Rect, active: bool| {
+            json!({ "name": output.name(), "active": active, "rect": place,
+                "scale": output.current_scale().fractional_scale(),
+                "workspaces": world.state(), "shelf": world.shelf() })
+        };
+        let others = self.others.iter();
+        let others = others.map(|m| screen(&m.output, &m.world, &m.place, false));
+        let screens = [screen(&self.output, &self.world, &self.place, true)];
+        let mut screens: Vec<Value> = screens.into_iter().chain(others).collect();
+        // Always in the same order, whichever is the current one.
+        screens.sort_by_key(|s| s["name"].as_str().unwrap_or_default().to_owned());
+        json!({ "screens": screens, "workspaces": self.world.state(), "windows": titles, "config_error": self.scripts.error,
             "shelf": self.world.shelf(), "overview": self.world.overview(),
             "pips": self.world.pips().iter().map(|(id, _)| id).collect::<Vec<_>>() })
     }

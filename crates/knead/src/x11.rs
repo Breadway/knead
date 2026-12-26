@@ -237,8 +237,15 @@ impl Knead {
         self.x11.server = added.ok();
     }
 
+    /// X11 apps know only one scale. The largest is sharp everywhere.
+    fn largest_scale(&self) -> f64 {
+        let others = self.others.iter();
+        let others = others.map(|m| m.output.current_scale().fractional_scale());
+        others.fold(self.scale(), f64::max)
+    }
+
     fn x11_dpi(&self) -> i32 {
-        (96.0 * self.scale()).round() as i32
+        (96.0 * self.largest_scale()).round() as i32
     }
 
     /// X11 apps draw in the screen's own pixels, so that they stay sharp. They
@@ -248,7 +255,7 @@ impl Knead {
             return;
         };
         self.client_compositor_state(&client)
-            .set_client_scale(self.scale());
+            .set_client_scale(self.largest_scale());
         let dpi = self.x11_dpi();
         if let Some(wm) = &mut self.x11.wm {
             let settings = [("Xft/DPI".to_owned(), Value::Integer(dpi * 1024))];
@@ -301,6 +308,11 @@ impl Knead {
         }
     }
 
+    fn floats(&self, id: WindowId) -> bool {
+        let others = self.others.iter().map(|m| &m.world);
+        others.chain([&self.world]).any(|w| w.is_floating(id))
+    }
+
     fn id_of_x11(&self, window: &X11Surface) -> Option<WindowId> {
         let found = self
             .windows
@@ -316,15 +328,15 @@ impl Knead {
         let size = self.content_size(rect, fullscreen);
         let border = if fullscreen { 0.0 } else { self.border() };
         let at = (
-            (rect.x + border).round() as i32,
-            (rect.y + border).round() as i32,
+            (self.place.x + rect.x + border).round() as i32,
+            (self.place.y + rect.y + border).round() as i32,
         );
         let wanted = Rectangle::new(at.into(), size.into());
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
             if window.is_fullscreen() != fullscreen {
                 window.set_fullscreen(fullscreen)?;
             }
-            let focused = self.world.focused() == Some(id);
+            let focused = self.world.focused() == Some(id) && self.is_active();
             if window.is_activated() != focused {
                 window.set_activated(focused)?;
             }
@@ -370,7 +382,10 @@ impl Knead {
             self.content_size(self.world.next_size(), false).into()
         };
         let area = self.world.area();
-        let at = (area.x.round() as i32, area.y.round() as i32);
+        let at = (
+            (self.place.x + area.x).round() as i32,
+            (self.place.y + area.y).round() as i32,
+        );
         let _ = window.configure(Rectangle::new(at.into(), size));
     }
 
@@ -404,10 +419,12 @@ impl Knead {
                 continue;
             };
             let place = surface.last_configure();
+            let mut rect = place.to_f64();
+            rect.loc -= self.corner();
             items.push(Item::Window(Drawn {
                 key: LOOSE | u64::from(surface.window_id()),
                 surface: Some(content.into_owned()),
-                rect: place.to_f64(),
+                rect,
                 geometry: Rectangle::from_size(place.size),
                 stretch: false,
                 alpha: 1.0,
@@ -421,7 +438,7 @@ impl Knead {
 
     pub fn loose_x11_under(&self, at: Point<f64, Logical>) -> Option<Hit> {
         self.loose_shown().rev().find_map(|(window, surface)| {
-            let corner = surface.last_configure().loc.to_f64();
+            let corner = surface.last_configure().loc.to_f64() - self.corner();
             let (found, offset) = window.surface_under(at - corner, WindowSurfaceType::ALL)?;
             Some(Hit::Layer(found, offset.to_f64() + corner))
         })
@@ -445,12 +462,17 @@ impl Knead {
     }
 
     fn x11_fullscreen(&mut self, window: &X11Surface, on: bool) {
-        if let Some(id) = self.id_of_x11(window)
-            && self.world.is_fullscreen(id) != on
-            && self.world.focused() == Some(id)
-        {
-            let _ = self.act(&Action::Fullscreen);
-        }
+        let Some(id) = self.id_of_x11(window) else {
+            return;
+        };
+        let Some(screen) = self.screen_of(id) else {
+            return;
+        };
+        self.on(&screen, |state| {
+            if state.world.is_fullscreen(id) != on && state.world.focused() == Some(id) {
+                let _ = state.act(&Action::Fullscreen);
+            }
+        });
     }
 
     fn forget_x11(&mut self, window: &X11Surface) {
@@ -534,11 +556,14 @@ impl XwmHandler for Knead {
             h.map_or(place.size.h, |h| h as i32),
         );
         match self.id_of_x11(&window) {
-            Some(id) if self.world.is_floating(id) => {
+            Some(id) if self.floats(id) => {
                 let more = (wanted.0 - place.size.w, wanted.1 - place.size.h);
                 let (dx, dy) = (f64::from(more.0), f64::from(more.1));
-                self.world.resize_edge(id, dx, dy, false, false);
-                self.changed();
+                let screen = self.screen_of(id).unwrap_or_default();
+                self.on(&screen, |state| {
+                    state.world.resize_edge(id, dx, dy, false, false);
+                    state.changed();
+                });
             }
             // The layout decides, and the app is told so.
             Some(_) => {

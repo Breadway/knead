@@ -164,7 +164,14 @@ impl Knead {
             Err(error) => return warn!("could not change the screens: {error:#}"),
         };
         let shown = screen.pictures();
-        let places: Vec<_> = names.into_iter().zip(desk::arrange(&wishes)).collect();
+        let mut places = desk::arrange(&wishes);
+        // X11 has nothing left of or above zero.
+        let least = |f: fn(&Rect) -> f64| places.iter().map(f).fold(f64::MAX, f64::min);
+        let (left, top) = (least(|r| r.x), least(|r| r.y));
+        for r in &mut places {
+            (r.x, r.y) = (r.x - left, r.y - top);
+        }
+        let places: Vec<_> = names.into_iter().zip(places).collect();
         let place = |name: &str| places.iter().find(|(n, _)| n == name).map(|(_, r)| *r);
         let moved = |m: &str, now: Rect| place(m).is_some_and(|r| r != now);
         let stays = !moved(&self.output.name(), self.place)
@@ -183,6 +190,8 @@ impl Knead {
                 state.queue_redraw();
             });
         }
+        self.pointer_at = self.travel(self.corner() + self.pointer_at);
+        self.repoint();
     }
 
     /// Have one [`Monitor`] for each picture. Windows on a screen that has
