@@ -472,6 +472,7 @@ impl Knead {
         self.tell_scale();
         let size = self.screen_size();
         self.world.set_screen(Rect::new(0.0, 0.0, size.w, size.h));
+        (self.place.w, self.place.h) = (size.w, size.h);
         self.arrange_layers();
         self.resize_lock();
         self.refit_wallpaper();
