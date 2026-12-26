@@ -7,6 +7,7 @@ pub mod action;
 pub mod config;
 pub mod geom;
 pub mod layout;
+pub mod mirror;
 mod motion;
 pub mod spring;
 pub mod tree;
