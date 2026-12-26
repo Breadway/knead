@@ -287,9 +287,10 @@ cargo test --workspace
 cargo build --release -p bread-shell --example locker
 scripts/hidden.sh scripts/smoke.py
 scripts/panel.sh
+KNEAD_KEEP=1 scripts/hidden.sh scripts/crash.py
 ```
 
-The second drives a real build with keyboard and mouse events inside a hidden
+`smoke.py` drives a real build with keyboard and mouse events inside a hidden
 Sway. It needs a GPU, `sway`, `kitty` and `xkbcli`, uses the binds BOS ships
 (set `KNEAD_CONFIG_DIR` if yours differ), and does not touch your desktop.
 
