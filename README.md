@@ -351,16 +351,22 @@ end)
 | | |
 |---|---|
 | `bread.knead` | `set`, `bind`, `unbind`, `act` |
-| Events | `bread.on`, `once`, `off`, `emit`, `wait`, `spawn` |
+| Events | `bread.on`, `once`, `off`, `emit`, `wait`, `wait_any`, `wait_all`, `spawn` |
 | Timers | `bread.after`, `every`, `cancel`, `debounce` |
 | State | `bread.state.get`, `active_window`, `active_workspace` |
-| Other | `bread.exec`, `notify`, `log`, `warn`, `error`, `fs.read`, `fs.exists`, `fs.expand`, `json.decode`, `machine.name` |
+| Other | `bread.exec`, `notify`, `log`, `warn`, `error`, `fs.read`, `exists`, `readlink`, `expand`, `json.decode`, `machine.name`, `tags`, `has_tag` |
 
 `set` takes the names used in `settings.json`, plus `spring`. `act` and `bind`
 take the same actions as `binds.json`. Knead sends `bread.system.startup`,
 `bread.knead.window.opened`, `closed`, `moved` and `focused`, and
 `bread.knead.workspace.changed`. Everything outside `bread.knead` works as it
 does in breadd, which has many more functions.
+
+A script runs in one place, and its folder says which: `~/.config/knead` in
+Knead, for keys, rules, looks and what has to happen within a frame, and
+`~/.config/bread` in breadd, for devices, widgets, workflows and anything slow.
+The common part comes from the `bread-lua` crate in the bread repo, and both run
+its `same.lua` in their tests.
 
 Loading may take 500 ms and each handler 50 ms, with 64 MB of memory between
 them. A handler that runs over is stopped and turned off. The limit is checked
