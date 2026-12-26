@@ -182,6 +182,19 @@ Apps such as Discord and browsers share a screen or a window through
 `xdg-desktop-portal-hyprland`, which Knead speaks the protocols of. Copy
 `data/knead-portals.conf` to `~/.config/xdg-desktop-portal/` so that it is used.
 
+To choose in the panel, with pictures of each screen and window, link
+`knead-share-picker` to `bread-shell` and name it in `~/.config/hypr/xdph.conf`:
+
+```
+screencopy {
+    allow_token_by_default = true
+    custom_picker_binary = /home/you/.local/bin/knead-share-picker
+}
+```
+
+The first setting is for Electron apps, which ask twice for each share. In
+Hyprland, or if the panel does not answer, `hyprland-share-picker` opens instead.
+
 The bar says "Sharing" while an app is watching. A shared window keeps updating
 on another workspace, and nothing is sent while the screen is locked. If another
 desktop is running on another console, the portal belongs to that one, so log out

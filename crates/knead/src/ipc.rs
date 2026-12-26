@@ -10,7 +10,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow};
-use knead_core::{Rect, World, config::Trigger};
+use knead_core::{Rect, WindowId, World, config::Trigger};
 use knead_ipc::{Event, MAX_LINE, Reply, Request};
 use serde_json::{Value, json};
 use smithay::{
@@ -162,6 +162,12 @@ impl Knead {
                 self.preview_of = Some((workspace, Rect::new(x, y, w, h)));
                 self.queue_redraw();
                 Reply::done(None)
+            }
+            Request::Picture { window, most, file } => {
+                match self.picture_of(WindowId(window), most, &file) {
+                    Ok((w, h)) => Reply::done(Some(json!({ "w": w, "h": h }))),
+                    Err(why) => Reply::failed(why),
+                }
             }
             Request::Binds => Reply::done(Some(self.describe_binds())),
             Request::SaveScene => match self.save_scene() {

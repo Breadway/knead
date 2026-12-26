@@ -107,7 +107,7 @@ fn grab() -> Result<RgbImage> {
     from_ppm(&out.stdout).context("grim sent something strange")
 }
 
-fn from_ppm(bytes: &[u8]) -> Option<RgbImage> {
+pub fn from_ppm(bytes: &[u8]) -> Option<RgbImage> {
     let mut rest = bytes.strip_prefix(b"P6")?;
     let mut numbers = [0u32; 3];
     for n in &mut numbers {
