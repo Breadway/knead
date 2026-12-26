@@ -577,6 +577,54 @@ def menus(pointer):
     time.sleep(0.8)
 
 
+def rules(pointer):
+    """How chosen windows open and look."""
+    lua = os.environ["KNEAD_LUA_DIR"]
+    colour = (0xC0, 0x40, 0x20)
+    options = ("--class", "ruled", "-o", "background=#c04020", "-o", "background_opacity=1")
+    error = lambda: ask({"request": "state"})["data"]["config_error"]
+
+    def save(name, text):
+        with open(f"{lua}/{name}.new", "w") as f:
+            f.write(text)
+        os.rename(f"{lua}/{name}.new", f"{lua}/{name}")
+        time.sleep(0.6)
+
+    do("focus", workspace=99)
+    time.sleep(0.8)
+    terminal("ruled", *options)
+    id = focused()
+    r = windows()[id]["rect"]
+    at = lambda: pixels(round(r["x"] + r["w"] / 2), round(r["y"] + r["h"] / 2), 1, 1)[0][0]
+    check("without a rule it is tiled and solid", not windows()[id]["floating"] and at() == colour, at())
+    save("rules.json", '[{ "app": "ruled", "opacity": 0.5, "float": true, "size": [640, 400], "workspace": "Rules" }]')
+    seen = at()
+    check("opacity changes a window that is open", all(abs(a - b) > 20 for a, b in zip(seen[:1], colour[:1])), seen)
+    check("but it stays where it is", not windows()[id]["floating"])
+    leave(apps[-1])
+    terminal("ruled", *options)
+    new = windows()[focused()]
+    size = [new["rect"][k] - 4 for k in "wh"]
+    check("a rule makes it float, at its size", new["floating"] and size == [640, 400], new)
+    names = [s.get("name") for s in spaces()]
+    check("on its own workspace", names[active() - 1] == "Rules", (names, active()))
+    shot("ruled")
+    save("rules.json", '[{ "app": "ruled", "pin": true }]')
+    check("a mistake is reported", "rule 1" in (error() or ""), error())
+    save("rules.json", "[]")
+    check("and gone when it is put right", not error(), error())
+    init = open(f"{lua}/init.lua").read() if os.path.exists(f"{lua}/init.lua") else ""
+    save("init.lua", 'bread.knead.rule({ app = "ruled", float = false, opacity = 1 })')
+    leave(apps[-1])
+    terminal("ruled", *options)
+    check("Lua has rules too", not windows()[focused()]["floating"], error())
+    save("init.lua", init)
+    leave(apps[-1])
+    do("name_workspace", name="")
+    do("focus", workspace=1)
+    time.sleep(0.8)
+
+
 def locking(pointer):
     """Uses examples/locker.rs, which needs no password."""
     colour = (0x60, 0x20, 0x80)
@@ -861,6 +909,7 @@ def main():
     naming()
     following(pointer)
     menus(pointer)
+    rules(pointer)
     locking(pointer)
     effects(pointer)
 

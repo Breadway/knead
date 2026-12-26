@@ -468,6 +468,7 @@ impl Knead {
                 }),
                 lifted: false,
                 frame_scale: placed.scale.max(0.4),
+                opacity: 1.0,
                 blur: false,
             }));
         }
@@ -512,7 +513,8 @@ impl Knead {
                     border: None,
                     lifted: false,
                     frame_scale: 1.0,
-                    blur: false,
+                    opacity: 1.0,
+                    blur: self.rules.blurs_layer(e.surface.namespace()),
                 }));
                 let look = self.world.look.part(part_of(e.surface.namespace()));
                 let radius = look.theme.panel_radius;

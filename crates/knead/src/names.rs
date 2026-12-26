@@ -80,6 +80,13 @@ impl Knead {
         }
     }
 
+    /// Make a workspace with this name, if there is none.
+    pub fn have_named(&mut self, name: &str) {
+        if self.screen_with(name).is_none() {
+            self.world.add_named(name.to_owned(), None);
+        }
+    }
+
     fn screen_with(&self, name: &str) -> Option<String> {
         if self.world.has_name(name) {
             return Some(self.output.name());

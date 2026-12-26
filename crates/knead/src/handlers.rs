@@ -171,17 +171,23 @@ impl Knead {
         let Some(toplevel) = window.toplevel() else {
             return;
         };
-        let float = wants_to_float(toplevel, self.world.area());
+        let ruling = self.ruling(&window);
+        let float = ruling
+            .float
+            .unwrap_or_else(|| wants_to_float(toplevel, self.world.area()));
+        let asked = ruling.size.filter(|_| float);
         let full = toplevel
             .with_pending_state(|state| state.states.contains(xdg_toplevel::State::Fullscreen));
         if !toplevel.is_initial_configure_sent() {
             let size = if full {
                 self.screen_size().to_i32_round()
+            } else if let Some((w, h)) = asked {
+                (w.round() as i32, h.round() as i32).into()
             } else {
                 Size::from(self.content_size(self.world.next_size(), false))
             };
             toplevel.with_pending_state(|state| {
-                state.size = (full || !float).then_some(size);
+                state.size = (full || !float || asked.is_some()).then_some(size);
                 state.states.set(xdg_toplevel::State::Activated);
                 set_tiled(state, !float);
             });
@@ -191,7 +197,8 @@ impl Knead {
             let window = self.waiting.swap_remove(at);
             let size = window.geometry().size;
             let border = 2.0 * self.world.look.border;
-            let float = float.then(|| (f64::from(size.w) + border, f64::from(size.h) + border));
+            let (w, h) = asked.unwrap_or((f64::from(size.w), f64::from(size.h)));
+            let float = float.then_some((w + border, h + border));
             let surface = toplevel.clone();
             self.show_window(window, float);
             if full {
@@ -273,8 +280,11 @@ impl XdgShellHandler for Knead {
         }
     }
 
-    fn app_id_changed(&mut self, _: ToplevelSurface) {
+    fn app_id_changed(&mut self, surface: ToplevelSurface) {
         self.scripts.dirty = true;
+        if let Some(id) = self.id_of(surface.wl_surface()) {
+            self.redress(id);
+        }
     }
 
     fn move_request(&mut self, surface: ToplevelSurface, _: WlSeat, serial: Serial) {
@@ -337,6 +347,7 @@ impl Knead {
     /// A window has a new title, which its tab or the overview may show.
     pub fn retitled(&mut self, id: knead_core::WindowId) {
         self.scripts.dirty = true;
+        self.redress(id);
         let Some(screen) = self.screen_of(id) else {
             return;
         };

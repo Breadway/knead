@@ -113,6 +113,9 @@ pub struct Knead {
 
     pub world: World,
     pub windows: HashMap<WindowId, Window>,
+    pub rules: knead_core::rules::Rules,
+    /// The ones that rules have drawn differently.
+    pub drawn: HashMap<WindowId, crate::rules::Drawn>,
     /// Windows that exist but have not shown anything yet.
     pub waiting: Vec<Window>,
     /// The names of workspaces as last written down, once they were read.
@@ -299,6 +302,8 @@ impl Knead {
             signal: events.get_signal(),
             world: World::new(Rect::new(0.0, 0.0, 1.0, 1.0), Look::default()),
             windows: HashMap::new(),
+            rules: knead_core::rules::Rules::usual(),
+            drawn: HashMap::new(),
             waiting: Vec::new(),
             names: None,
             next_id: 1,
@@ -554,8 +559,13 @@ impl Knead {
             },
             |p| knead_core::Point { x: p.x, y: p.y },
         );
+        // Those that closed have faded out by now.
+        self.drawn.retain(|id, _| self.windows.contains_key(id));
         self.world.open(id, float, Some(from));
-        self.place_in_scene(id);
+        self.redress(id);
+        if !self.place_in_scene(id) {
+            self.send_by_rule(id);
+        }
         self.changed();
         self.refocus();
     }

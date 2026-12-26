@@ -8,6 +8,7 @@ use std::{
 
 use knead_core::{
     config::{self, Bind, Inputs, Look, Mods, Trigger},
+    rules::Rules,
     world::WorkspaceState,
 };
 use knead_lua::{Effect, Runtime};
@@ -26,6 +27,7 @@ const SETTLE: Duration = Duration::from_millis(100);
 const MAX_ROUNDS: usize = 32;
 /// Written by the wallpaper picker, beside the user's Lua.
 const LOOK_FILE: &str = "look.json";
+const RULES_FILE: &str = "rules.json";
 const PREFERENCES: &str = "bos-settings-v2.json";
 const JSON_FILES: [&str; 4] = ["binds.json", "settings.json", "monitors.json", PREFERENCES];
 
@@ -62,6 +64,7 @@ struct Loaded {
     binds: Vec<Bind>,
     look: Look,
     inputs: Inputs,
+    rules: Rules,
     runtime: Option<Runtime>,
     problems: Vec<String>,
 }
@@ -191,6 +194,14 @@ fn load(state: Value) -> Loaded {
     }
     // Chosen in the panel, so it wins over the file above but not over Lua.
     problems.extend(dress(&mut look, None, None));
+    let mut rules = Rules::usual();
+    let text = lua_dir().and_then(|d| std::fs::read_to_string(d.join(RULES_FILE)).ok());
+    if let Some(text) = text {
+        match Rules::parse(&text) {
+            Ok(more) => rules.extend(more),
+            Err(why) => problems.push(format!("{RULES_FILE}: {why}")),
+        }
+    }
     let runtime = lua_dir()
         .map_or(Ok(None), |dir| Runtime::load(&dir, state))
         .unwrap_or_else(|error| {
@@ -201,6 +212,7 @@ fn load(state: Value) -> Loaded {
         binds,
         look,
         inputs,
+        rules,
         runtime,
         problems,
     }
@@ -258,9 +270,11 @@ impl Knead {
             self.binds[i].mods = self.usual(self.binds[i].mods);
         }
         self.use_inputs(loaded.inputs);
+        self.rules = loaded.rules;
         self.scripts.runtime = loaded.runtime;
         self.use_look(loaded.look);
         self.run_effects();
+        self.redress_all();
     }
 
     /// In a window, Alt takes the place of Super, which the desktop outside
@@ -381,7 +395,7 @@ impl Knead {
                 ours |= name.is_some_and(|name| {
                     (json == Some(event.wd()) && JSON_FILES.contains(&name))
                         || (lua == Some(event.wd())
-                            && (name == LOOK_FILE
+                            && ([LOOK_FILE, RULES_FILE].contains(&name)
                                 || Path::new(name).extension().is_some_and(|e| e == "lua")))
                         || (themes == Some(event.wd())
                             && Path::new(name).extension().is_some_and(|e| e == "json"))
@@ -460,6 +474,7 @@ impl Knead {
                 }
             }
             Effect::Bind(bind) => self.bind(bind),
+            Effect::Rule(rule) => self.add_rule(rule),
             Effect::Unbind(mods, trigger) => self.unbind(mods, &trigger),
             Effect::Act(action) => {
                 if let Err(why) = self.act(&action) {

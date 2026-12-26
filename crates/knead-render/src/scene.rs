@@ -132,6 +132,8 @@ pub struct Window {
     /// Scales the corners, border and shadow.
     pub frame_scale: f64,
     /// Blur what is behind its see-through parts.
+    /// How solid the app itself is. What is blurred behind it stays whole.
+    pub opacity: f32,
     pub blur: bool,
 }
 
@@ -389,35 +391,41 @@ impl SceneBuilder {
                 rows,
             };
 
-            let before =
-                match &item.surface {
-                    Some(surface) => {
-                        if item.frame_scale == 1.0 {
-                            popups(renderer, item, surface, area, scale, &mut out);
-                        }
-                        let before = out.len();
-                        let program = &self.shaders.rounded;
-                        state.last = contents(
-                            renderer,
-                            item,
-                            surface,
-                            shape,
-                            scale,
-                            program,
-                            std::mem::take(&mut state.last),
-                            &mut out,
-                        );
-                        before
+            let app = Window {
+                alpha: item.alpha * item.opacity,
+                ..item.clone()
+            };
+            let before = match &item.surface {
+                Some(surface) => {
+                    if item.frame_scale == 1.0 {
+                        popups(renderer, &app, surface, area, scale, &mut out);
                     }
-                    None => {
-                        let before = out.len();
-                        let program = &self.shaders.rounded;
-                        out.extend(state.last.iter().filter_map(|shot| {
-                            shot.draw(shape, item.alpha, item.stretch, program)
-                        }));
-                        before
-                    }
-                };
+                    let before = out.len();
+                    let program = &self.shaders.rounded;
+                    state.last = contents(
+                        renderer,
+                        &app,
+                        surface,
+                        shape,
+                        scale,
+                        program,
+                        std::mem::take(&mut state.last),
+                        &mut out,
+                    );
+                    before
+                }
+                None => {
+                    let before = out.len();
+                    let program = &self.shaders.rounded;
+                    out.extend(
+                        state
+                            .last
+                            .iter()
+                            .filter_map(|shot| shot.draw(shape, app.alpha, item.stretch, program)),
+                    );
+                    before
+                }
+            };
             let see_through = !Rectangle::subtract_rects_many(
                 [area],
                 out[before..].iter().flat_map(|piece| {

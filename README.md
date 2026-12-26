@@ -125,6 +125,33 @@ offers to annotate, copy the text (this needs `tesseract`), or pin the picture
 above every window. Drag a pin to move it, scroll to resize it, and double
 click to annotate it. Files go to `~/Pictures/Screenshots`.
 
+## Window rules
+
+`~/.config/knead/rules.json` is a list of rules for how windows open and look.
+Changes apply when you save it.
+
+```json
+[
+  { "app": "mpv|vlc", "float": true, "size": [1280, 720] },
+  { "app": "discord", "workspace": "Chat" },
+  { "title": "Picture.in.[Pp]icture", "float": true, "opacity": 0.9 },
+  { "layer": "waybar", "blur": true }
+]
+```
+
+- **Which windows:** `app`, `title`, `type` (`dialog` or `normal`) and `x11`.
+  `app` and `title` are regular expressions for the whole name. A window has to
+  fit all that a rule names.
+- **What to do:** `float`, `size` for the ones that float, `workspace` by number
+  or name, `opacity` from 0 to 1, and `blur` behind it. A named workspace is made
+  if it is not there. `opacity` and `blur` also change windows that are open.
+- `layer` is for bars and panels of other programs, by their layer-shell name,
+  and only takes `blur`.
+
+Where two rules disagree the later one wins. Lua adds its own after these, with
+`bread.knead.rule({ app = "mpv", float = true })`. The names of open windows
+are in `knead msg '{"request":"state"}'`.
+
 ## Named workspaces
 
 Type `name workspace Mail` in the search to name the one you are on, or

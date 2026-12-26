@@ -14,6 +14,7 @@ mod layers;
 mod lock;
 mod monitors;
 mod names;
+mod rules;
 mod scene;
 mod scenes;
 mod scripts;

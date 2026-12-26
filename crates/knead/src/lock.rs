@@ -274,6 +274,7 @@ impl Knead {
             border: None,
             lifted: false,
             frame_scale: 1.0,
+            opacity: 1.0,
             blur: false,
         })
     }
