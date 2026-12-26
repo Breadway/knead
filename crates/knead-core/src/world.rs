@@ -318,7 +318,7 @@ impl World {
         self.windows.get(&id).is_some_and(|w| w.float.is_some())
     }
 
-    fn area(&self) -> Rect {
+    pub fn area(&self) -> Rect {
         let ([top, right, bottom, left], s) = (self.reserved, self.screen);
         Rect::new(
             s.x + left,

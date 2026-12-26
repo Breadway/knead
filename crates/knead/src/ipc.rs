@@ -13,10 +13,7 @@ use anyhow::{Context, Result, anyhow};
 use knead_core::{Rect, config::Trigger};
 use knead_ipc::{Event, MAX_LINE, Reply, Request};
 use serde_json::{Value, json};
-use smithay::{
-    reexports::calloop::{Interest, LoopHandle, Mode, PostAction, generic::Generic},
-    wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
-};
+use smithay::reexports::calloop::{Interest, LoopHandle, Mode, PostAction, generic::Generic};
 use tracing::warn;
 
 use crate::state::Knead;
@@ -234,18 +231,10 @@ impl Knead {
     pub fn describe(&self) -> Value {
         let titles: serde_json::Map<String, Value> = self
             .windows
-            .iter()
-            .filter_map(|(id, window)| {
-                let surface = window.toplevel()?.wl_surface().clone();
-                let (app, title) = with_states(&surface, |states| {
-                    let data = states
-                        .data_map
-                        .get::<XdgToplevelSurfaceData>()?
-                        .lock()
-                        .ok()?;
-                    Some((data.app_id.clone(), data.title.clone()))
-                })?;
-                Some((id.0.to_string(), json!({ "app": app, "title": title })))
+            .keys()
+            .map(|id| {
+                let (app, title) = self.names(*id);
+                (id.0.to_string(), json!({ "app": app, "title": title }))
             })
             .collect();
         json!({ "workspaces": self.world.state(), "windows": titles, "config_error": self.scripts.error,

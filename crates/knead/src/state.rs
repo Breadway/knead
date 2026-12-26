@@ -47,6 +47,7 @@ use smithay::{
         image_capture_source::{ImageCaptureSourceState, OutputCaptureSourceState},
         image_copy_capture::ImageCopyCaptureState,
         output::OutputManagerState,
+        seat::WaylandFocus,
         selection::{
             data_device::DataDeviceState, ext_data_control,
             primary_selection::PrimarySelectionState, wlr_data_control,
@@ -60,12 +61,14 @@ use smithay::{
         single_pixel_buffer::SinglePixelBufferState,
         socket::ListeningSocketSource,
         viewporter::ViewporterState,
+        xwayland_shell::XWaylandShellState,
     },
 };
 use tracing::{info, warn};
 
 use crate::{
     capture::Capture,
+    focus::Focus,
     input::Held,
     ipc::IpcServer,
     layers::Layers,
@@ -75,6 +78,7 @@ use crate::{
     scripts::json_dir,
     tty::{self, Tty},
     wallpaper::Wall,
+    x11::X11,
 };
 
 /// How long to wait before telling apps to carry on when there was nothing
@@ -116,6 +120,8 @@ pub struct Knead {
     pub layers: Layers,
     pub lock: Lock,
     pub wall: Wall,
+    pub x11: X11,
+    pub xwayland_shell: XWaylandShellState,
     /// A workspace shown small in the panel, and where in the panel.
     pub preview_of: Option<(usize, Rect)>,
     /// The mouse is where a hidden bar would be.
@@ -276,6 +282,8 @@ impl Knead {
             layers: Layers::default(),
             lock: Lock::default(),
             wall: Wall::default(),
+            x11: X11::default(),
+            xwayland_shell: XWaylandShellState::new::<Self>(&dh),
             preview_of: None,
             at_top: false,
             carrying: None,
@@ -435,6 +443,7 @@ impl Knead {
             None,
         );
         self.output.set_preferred(mode);
+        self.scale_x11();
         let size = self.screen_size();
         self.world.set_screen(Rect::new(0.0, 0.0, size.w, size.h));
         self.arrange_layers();
@@ -447,7 +456,7 @@ impl Knead {
     pub fn id_of(&self, surface: &WlSurface) -> Option<WindowId> {
         self.windows
             .iter()
-            .find(|(_, w)| w.toplevel().is_some_and(|t| t.wl_surface() == surface))
+            .find(|(_, w)| w.wl_surface().as_deref() == Some(surface))
             .map(|(id, _)| *id)
     }
 
@@ -481,7 +490,7 @@ impl Knead {
         Some(window)
     }
 
-    fn border(&self) -> f64 {
+    pub fn border(&self) -> f64 {
         self.world.look.border
     }
 
@@ -505,7 +514,14 @@ impl Knead {
     fn configure_windows(&mut self) {
         let focused = self.world.focused();
         for (id, window) in &self.windows {
-            let (Some(toplevel), Some(rect)) = (window.toplevel(), self.world.app_size(*id)) else {
+            let Some(rect) = self.world.app_size(*id) else {
+                continue;
+            };
+            if let Some(x11) = window.x11_surface() {
+                self.configure_x11(*id, x11, rect);
+                continue;
+            }
+            let Some(toplevel) = window.toplevel() else {
                 continue;
             };
             let fullscreen = self.world.is_fullscreen(*id);
@@ -523,18 +539,27 @@ impl Knead {
 
     /// Give the keyboard to the window the layout says is focused.
     pub fn refocus(&mut self) {
-        let window = self.world.focused().and_then(|id| self.toplevel(id));
+        let window = self.world.focused().and_then(|id| self.windows.get(&id));
+        let x11 = window.and_then(|w| w.x11_surface().cloned());
         let surface = if self.locked() {
-            self.lock_surface()
+            self.lock_surface().map(Focus::from)
+        } else if let Some(layer) = self.layer_focus() {
+            Some(layer.into())
+        } else if let Some(x11) = &x11 {
+            Some(Focus::X11(Box::new(x11.clone())))
         } else {
-            self.layer_focus()
-                .or_else(|| window.map(|t| t.wl_surface().clone()))
+            window
+                .and_then(|w| w.wl_surface())
+                .map(|s| s.into_owned().into())
         };
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
         if keyboard.current_focus() != surface {
             keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
+            if let Some(x11) = x11 {
+                self.raise_x11(&x11);
+            }
         }
     }
 
@@ -578,6 +603,8 @@ impl Knead {
                 let id = self.world.focused().ok_or("no window is focused")?;
                 if let Some(toplevel) = self.toplevel(id) {
                     toplevel.send_close();
+                } else if let Some(x11) = self.windows.get(&id).and_then(Window::x11_surface) {
+                    x11.close().map_err(|e| e.to_string())?;
                 }
             }
             other => {
@@ -607,7 +634,7 @@ impl Knead {
             .env("WAYLAND_DISPLAY", &self.socket)
             .env("KNEAD_SOCKET", self.ipc.path())
             .env("XDG_CURRENT_DESKTOP", "Knead")
-            .env_remove("DISPLAY")
+            .env("DISPLAY", self.x11_display())
             .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
             .stdin(Stdio::null());
         std::thread::spawn(move || {
@@ -653,6 +680,12 @@ impl Knead {
         });
     }
 
+    /// Where X11 apps should connect, or nowhere.
+    fn x11_display(&self) -> String {
+        let display = self.x11.display;
+        display.map_or(String::new(), |n| format!(":{n}"))
+    }
+
     pub fn spawn(&self, command: &[String]) {
         // The outer shell exits at once, so nothing is left for us to reap.
         let result = Command::new("sh")
@@ -661,7 +694,7 @@ impl Knead {
             .env("WAYLAND_DISPLAY", &self.socket)
             .env("KNEAD_SOCKET", self.ipc.path())
             .env("XDG_CURRENT_DESKTOP", "Knead")
-            .env_remove("DISPLAY")
+            .env("DISPLAY", self.x11_display())
             .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
             .stdin(Stdio::null())
             .status();
@@ -678,6 +711,9 @@ impl Knead {
             return found.map(|(s, p)| Hit::Layer(s, p.to_f64()));
         }
         if let Some(hit) = self.layer_under(at, &[Layer::Overlay, Layer::Top]) {
+            return Some(hit);
+        }
+        if let Some(hit) = self.loose_x11_under(at) {
             return Some(hit);
         }
         let point = knead_core::Point { x: at.x, y: at.y };
@@ -857,6 +893,7 @@ impl Knead {
                 window.send_frame(&self.output, time, None, |_, _| Some(self.output.clone()));
             }
         }
+        self.release_loose_x11(time);
         for placed in self.previewed() {
             if let Some(window) = self.windows.get(&placed.id) {
                 window.send_frame(&self.output, time, None, |_, _| Some(self.output.clone()));

@@ -47,8 +47,13 @@ impl Knead {
 
     /// The command a window's program was started with, and where.
     fn origin_of(&self, id: WindowId) -> Option<(Vec<String>, String)> {
-        let client = self.toplevel(id)?.wl_surface().client()?;
-        let pid = client.get_credentials(&self.display).ok()?.pid;
+        let pid = match self.windows.get(&id)?.x11_surface() {
+            Some(x11) => i32::try_from(x11.pid()?).ok()?,
+            None => {
+                let client = self.toplevel(id)?.wl_surface().client()?;
+                client.get_credentials(&self.display).ok()?.pid
+            }
+        };
         let line = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
         let words = line.split(|b| *b == 0).filter(|w| !w.is_empty());
         let command = words.map(|w| String::from_utf8_lossy(w).into_owned());
