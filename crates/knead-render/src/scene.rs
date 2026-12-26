@@ -107,6 +107,8 @@ pub struct Label {
     pub at: Point<f64, Logical>,
     pub align: Align,
     pub size: f64,
+    /// Space between the letters, as a part of the size.
+    pub spacing: f64,
     /// Longer text is cut short. Before scaling.
     pub width: f64,
     /// Shrinks the finished text, so that zooming does not draw it again.
@@ -694,6 +696,7 @@ impl SceneBuilder {
             &label.text,
             (label.size * scale) as f32,
             (label.width * scale) as f32,
+            (label.spacing * label.size * scale) as f32,
             label.colour,
         ) else {
             return;

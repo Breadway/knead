@@ -327,9 +327,11 @@ theme! {
         overview_border: 3.0, 0.0, 500.0;
         preview_fill_alpha: 0.28, 0.0, 1.0;
         preview_border: 2.0, 0.0, 500.0;
-        lock_clock_at: 0.313, 0.0, 1.0;
-        lock_clock_size: 60.0, 4.0, 300.0;
-        lock_clock_width: 400.0, 0.0, 3000.0;
+        // With these it is where breadlock has its clock.
+        lock_clock_at: 0.408, 0.0, 1.0;
+        lock_clock_size: 142.0, 4.0, 300.0;
+        lock_clock_spacing: -0.0166, -0.5, 0.5;
+        lock_clock_width: 600.0, 0.0, 3000.0;
         panel_radius: 20.0, 0.0, 500.0;
         curve: 16.0, 0.0, 500.0;
         // How much text stands out from what is behind it, as the web's

@@ -240,6 +240,7 @@ impl Knead {
                 .into(),
             align: Align::Centre,
             size: clock_size,
+            spacing: theme.lock_clock_spacing,
             width: theme.lock_clock_width,
             scale: along(theme.text_clock / clock_size, 1.0),
             colour: look.text,
