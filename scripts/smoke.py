@@ -185,16 +185,28 @@ def check(what, ok, detail=""):
         failures.append(what)
 
 
+def grim(*args):
+    """Runs grim, which sometimes waits for ever on the hidden screen."""
+    for tries in range(3):
+        try:
+            return subprocess.run(
+                ["grim", *args], env=OUTER, capture_output=True, check=True, timeout=8
+            ).stdout
+        except subprocess.TimeoutExpired:
+            if tries == 2:
+                raise
+            time.sleep(0.2)
+
+
 def shot(name):
     if SHOTS:
         os.makedirs(SHOTS, exist_ok=True)
-        subprocess.run(["grim", f"{SHOTS}/{name}.png"], env=OUTER, check=True)
+        grim(f"{SHOTS}/{name}.png")
 
 
 def pixels(x, y, w, h):
     """Rows of (r, g, b) from the hidden screen."""
-    command = ["grim", "-t", "ppm", "-g", f"{x},{y} {w}x{h}", "-"]
-    data = subprocess.check_output(command, env=OUTER)
+    data = grim("-t", "ppm", "-g", f"{x},{y} {w}x{h}", "-")
     data = data[len(data) - w * h * 3 :]
     return [[tuple(data[i : i + 3]) for i in range(r * w * 3, (r + 1) * w * 3, 3)] for r in range(h)]
 
