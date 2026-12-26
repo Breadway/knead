@@ -134,8 +134,7 @@ fn write_dpi(display: u32, dpi: i32) -> Option<()> {
     change.ok()?.check().ok()
 }
 
-/// Dialogs, and windows that cannot change size, are left to float.
-fn wants_to_float(window: &X11Surface) -> bool {
+pub fn is_dialog(window: &X11Surface) -> bool {
     let kind = matches!(
         window.window_type(),
         Some(
@@ -145,9 +144,13 @@ fn wants_to_float(window: &X11Surface) -> bool {
                 | WmWindowType::Utility
         )
     );
+    kind || window.is_modal() || window.is_transient_for().is_some()
+}
+
+/// Dialogs, and windows that cannot change size, are left to float.
+fn wants_to_float(window: &X11Surface) -> bool {
     let (min, max) = (window.min_size(), window.max_size());
-    let fixed = min.is_some() && min == max;
-    kind || fixed || window.is_modal() || window.is_transient_for().is_some()
+    is_dialog(window) || min.is_some() && min == max
 }
 
 impl Knead {
@@ -325,8 +328,8 @@ impl Knead {
     /// because it opens its menus from there.
     pub fn configure_x11(&self, id: WindowId, window: &X11Surface, rect: Rect) {
         let fullscreen = self.world.is_fullscreen(id);
-        let size = self.content_size(rect, fullscreen);
-        let border = if fullscreen { 0.0 } else { self.border() };
+        let border = if fullscreen { 0.0 } else { self.border_of(id) };
+        let size = Self::content_size(rect, border);
         let at = (
             (self.place.x + rect.x + border).round() as i32,
             (self.place.y + rect.y + border).round() as i32,
@@ -369,17 +372,24 @@ impl Knead {
             return;
         };
         let size = surface.geometry().size;
-        let border = 2.0 * self.border();
-        let float = wants_to_float(&surface)
-            .then(|| (f64::from(size.w) + border, f64::from(size.h) + border));
+        let ruling = self.ruling(&window);
+        let border = 2.0 * ruling.border.unwrap_or(self.world.look.border);
+        let float = ruling.floats().unwrap_or_else(|| wants_to_float(&surface));
+        let asked = ruling.size;
+        let (w, h) = asked.unwrap_or((f64::from(size.w), f64::from(size.h)));
+        let float = float.then_some((w + border, h + border));
         self.show_window(window, float);
+        // How many games start.
+        if surface.is_fullscreen() {
+            self.x11_fullscreen(&surface, true);
+        }
     }
 
     fn suggest_size(&self, window: &X11Surface) {
         let size = if wants_to_float(window) {
             window.last_configure().size
         } else {
-            self.content_size(self.world.next_size(), false).into()
+            Self::content_size(self.world.next_size(), self.world.look.border).into()
         };
         let area = self.world.area();
         let at = (
@@ -431,6 +441,9 @@ impl Knead {
                 border: None,
                 lifted: true,
                 frame_scale: 1.0,
+                opacity: 1.0,
+                rounding: None,
+                shadow: true,
                 blur: false,
             }));
         }
@@ -463,6 +476,8 @@ impl Knead {
 
     fn x11_fullscreen(&mut self, window: &X11Surface, on: bool) {
         let Some(id) = self.id_of_x11(window) else {
+            // Not open yet, so this is how it wants to start.
+            let _ = window.set_fullscreen(on);
             return;
         };
         let Some(screen) = self.screen_of(id) else {

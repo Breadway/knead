@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use knead_core::{
     Action, Direction, Rect, WindowId, WorkspaceRef,
-    config::{Bind, Mods, Trigger},
+    config::{Bind, Follow, Mods, Trigger},
 };
 use smithay::{
     backend::input::{
@@ -405,9 +405,9 @@ impl Knead {
         }
         // The very edge brings the bar, and it stays while the mouse is on it.
         let below = self.world.look.theme.bar_height + 16.0;
-        let at_top = at.y < if self.at_top { below } else { 2.0 };
-        if self.at_top != at_top {
-            self.at_top = at_top;
+        let at_bar = self.world.from_bar_edge(at.y) < if self.at_bar { below } else { 2.0 };
+        if self.at_bar != at_bar {
+            self.at_bar = at_bar;
             if self.world.look.bar_autohide {
                 self.queue_redraw();
             }
@@ -443,25 +443,28 @@ impl Knead {
             return;
         };
         // Focus follows the mouse, but only when the mouse really moves.
-        if let Some(Hit::Window(id, _)) = &under
+        if self.world.look.follow_mouse == Follow::Moves
+            && let Some(Hit::Window(id, _)) = &under
             && (moved.x, moved.y) != (0.0, 0.0)
             && !pointer.is_grabbed()
             && self.world.focused() != Some(*id)
+            && self.world.takes_focus(*id)
         {
             self.world.focus(*id);
             self.changed();
             self.refocus();
         }
         let target = self.target_of(under);
-        pointer.motion(
-            self,
-            target,
-            &MotionEvent {
-                location: at + self.corner(),
-                serial: SERIAL_COUNTER.next_serial(),
-                time: time.into(),
-            },
-        );
+        let event = MotionEvent {
+            location: at + self.corner(),
+            serial: SERIAL_COUNTER.next_serial(),
+            time: time.into(),
+        };
+        pointer.motion(self, target.clone(), &event);
+        // The first one after a menu has closed only ends its grab.
+        if pointer.current_location() != event.location {
+            pointer.motion(self, target, &event);
+        }
         pointer.frame(self);
         self.give_mouse();
     }
@@ -581,13 +584,24 @@ impl Knead {
                 Some(Hit::Window(id, _) | Hit::Picture(id) | Hit::Tab(id)) => Some(*id),
                 _ => None,
             };
+            if let Some(Hit::Window(id, _)) = &hit
+                && self.world.look.follow_mouse != Follow::Never
+                && self.world.focused() != Some(*id)
+                && self.world.takes_focus(*id)
+            {
+                self.world.focus(*id);
+                self.changed();
+                self.refocus();
+            }
             let action = bind.map(|b| b.action);
             match (action, hit, id) {
                 (Some(Action::Drag), _, Some(id)) => self.take_mouse(id, Mouse::Drag),
                 (Some(Action::Resize), Some(Hit::Window(id, _)), _) => self.grab_edge(id, false),
                 (Some(Action::Drag | Action::Resize), ..) => {}
                 (Some(other), ..) => self.act_or_warn(&other),
-                (None, Some(Hit::Window(id, None)), _) if button == LEFT => {
+                (None, Some(Hit::Window(id, None)), _)
+                    if button == LEFT && self.world.look.resize_on_border =>
+                {
                     self.grab_edge(id, true);
                 }
                 (None, Some(Hit::Workspace(n)), _) if button == LEFT => {

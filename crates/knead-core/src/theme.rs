@@ -90,6 +90,40 @@ fn is_light(colour: [f32; 4]) -> bool {
     0.3 * byte(r) + 0.59 * byte(g) + 0.11 * byte(b) > 115.0
 }
 
+/// How bright a colour looks, from 0 to 1.
+fn brightness(colour: [f32; 4]) -> f64 {
+    let [r, g, b, _] = unpremultiply(colour).map(f64::from);
+    let line = |c: f64| {
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * line(r) + 0.7152 * line(g) + 0.0722 * line(b)
+}
+
+fn contrast(a: [f32; 4], b: [f32; 4]) -> f64 {
+    let (a, b) = (brightness(a), brightness(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// `colour`, made lighter or darker until it can be read on `behind`.
+pub(crate) fn readable(colour: [f32; 4], behind: [f32; 4], least: f64) -> [f32; 4] {
+    if contrast(colour, behind) >= least {
+        return colour;
+    }
+    let ends = [[1.0; 4], [0.0, 0.0, 0.0, 1.0]];
+    let far = if contrast(ends[0], behind) > contrast(ends[1], behind) {
+        ends[0]
+    } else {
+        ends[1]
+    };
+    let steps = (1..20).map(|i| mix(far, colour, f64::from(i) / 20.0));
+    let mut good = steps.filter(|c| contrast(*c, behind) >= least);
+    good.next().unwrap_or(far)
+}
+
 fn opaque(hex: u32) -> [f32; 4] {
     [
         ((hex >> 16) & 0xff) as f32 / 255.0,
@@ -297,6 +331,21 @@ theme! {
         lock_clock_width: 400.0, 0.0, 3000.0;
         panel_radius: 20.0, 0.0, 500.0;
         curve: 16.0, 0.0, 500.0;
+        // How much text stands out from what is behind it, as the web's
+        // accessibility rules count it. 1 leaves every colour alone.
+        contrast: 4.5, 1.0, 21.0;
+        // The least room a press is taken in, however small the thing looks.
+        touch_target: 36.0, 0.0, 200.0;
+        size_button: 34.0, 16.0, 200.0;
+        size_button_small: 28.0, 16.0, 200.0;
+        size_row: 42.0, 16.0, 300.0;
+        size_field: 46.0, 16.0, 300.0;
+        size_tile: 54.0, 16.0, 300.0;
+        size_bar_item: 30.0, 16.0, 300.0;
+        icon_line: 2.0, 0.25, 8.0;
+        // 0 is what the environment says.
+        pointer_size: 0.0, 0.0, 256.0;
+        sound_volume: 1.0, 0.0, 1.0;
     }
 }
 
@@ -305,6 +354,7 @@ impl Theme {
     /// unless that role itself was set.
     pub(crate) fn sync(&mut self, panel: [f32; 4], text: [f32; 4], accent: [f32; 4]) {
         let (bg, fg, accent) = (quantize(panel), quantize(text), quantize(accent));
+        let least = self.contrast;
         if !self.own.contains("day") {
             self.day = is_light(bg);
         }
@@ -314,6 +364,7 @@ impl Theme {
             } else {
                 [1.0; 4]
             };
+            self.on_accent = readable(self.on_accent, accent, least);
         }
         if !self.own.contains("raise") {
             self.raise = mix(bg, accent, self.tint_surface);
@@ -322,7 +373,7 @@ impl Theme {
             self.raise2 = mix(bg, accent, self.tint_surface_high);
         }
         if !self.own.contains("mute") {
-            self.mute = mix(fg, bg, self.tint_muted);
+            self.mute = readable(mix(fg, bg, self.tint_muted), bg, least);
         }
         let day = self.day;
         let roles: [(&str, [f32; 4], [f32; 4]); 6] = [
@@ -335,7 +386,7 @@ impl Theme {
         ];
         for (name, light, dark) in roles {
             if !self.own.contains(name) {
-                let value = if day { light } else { dark };
+                let value = readable(if day { light } else { dark }, bg, least);
                 match name {
                     "red" => self.red = value,
                     "amber" => self.amber = value,
@@ -368,28 +419,43 @@ impl Theme {
 
 /// Read one theme file under `dir/themes`, following `extends` so a theme
 /// can build on another. Returns the merged settings; anything left out keeps
-/// its default. Errors name the file and what is wrong with it.
-pub fn load_theme(dir: &Path, name: &str) -> Result<Map<String, Value>, String> {
+/// its default. What is under `light` or `dark` counts for that side only.
+/// Errors name the file and what is wrong with it.
+pub fn load_theme(dir: &Path, name: &str, day: bool) -> Result<Map<String, Value>, String> {
     let mut visiting = Vec::new();
     let mut chain = Vec::new();
     let mut seen = BTreeSet::new();
     collect_theme(
         &dir.join("themes"),
         name,
+        day,
         &mut visiting,
         &mut seen,
         &mut chain,
     )?;
-    let mut merged = Map::new();
+    let mut merged: Map<String, Value> = Map::new();
     for map in chain {
-        merged.extend(map);
+        lay_over(&mut merged, map);
     }
     Ok(merged)
+}
+
+/// Tables add to the ones below, value by value. All else takes their place.
+fn lay_over(under: &mut Map<String, Value>, over: Map<String, Value>) {
+    for (key, value) in over {
+        match (under.get_mut(&key), value) {
+            (Some(Value::Object(old)), Value::Object(new)) => lay_over(old, new),
+            (_, value) => {
+                under.insert(key, value);
+            }
+        }
+    }
 }
 
 fn collect_theme(
     themes: &Path,
     name: &str,
+    day: bool,
     visiting: &mut Vec<String>,
     seen: &mut BTreeSet<String>,
     chain: &mut Vec<Map<String, Value>>,
@@ -436,14 +502,30 @@ fn collect_theme(
             }
         };
         for parent in parents {
-            collect_theme(themes, parent, visiting, seen, chain)?;
+            collect_theme(themes, parent, day, visiting, seen, chain)?;
         }
     }
     visiting.pop();
     seen.insert(name.to_owned());
     let mut flat = Map::new();
     flatten_theme("", root, &mut flat);
+    let sides = [false, true].map(|day| flat.remove(if day { "light" } else { "dark" }));
     chain.push(flat);
+    for (of_day, side) in [false, true].into_iter().zip(sides) {
+        match side {
+            None => {}
+            Some(Value::Object(side)) => {
+                let mut flat = Map::new();
+                flatten_theme("", &side, &mut flat);
+                if of_day == day {
+                    chain.push(flat);
+                }
+            }
+            Some(_) => {
+                return Err(format!("{}: light and dark must be tables", path.display()));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -459,7 +541,7 @@ fn flatten_theme(prefix: &str, object: &Map<String, Value>, out: &mut Map<String
         };
         if let Value::Object(inner) = value
             && full != "spring"
-            && full != "monitor_overrides"
+            && !["parts", "light", "dark", "sounds", "glyphs"].contains(&full.as_str())
         {
             flatten_theme(&full, inner, out);
         } else {
@@ -492,7 +574,7 @@ mod tests {
             r#"{"extends":"base","radius_card":16}"#,
         )
         .unwrap();
-        let merged = load_theme(&dir, "child").unwrap();
+        let merged = load_theme(&dir, "child", false).unwrap();
         assert_eq!(merged["panel_colour"], "rgba(eeeeeeff)");
         assert_eq!(merged["radius_card"], 16);
         assert_eq!(merged["bar_height"], 48);
@@ -500,16 +582,52 @@ mod tests {
     }
 
     #[test]
+    fn a_theme_can_have_two_sides() {
+        let dir = dir_with(
+            "both",
+            r#"{"radius":{"card":3},"light":{"radius":{"card":4},"parts":{"bar":{"text_body":9}}},
+                "dark":{"text_body":20},"parts":{"bar":{"radius_card":1}}}"#,
+        );
+        let child = r#"{"extends":"both","radius_card":7}"#;
+        std::fs::write(dir.join("themes/child.json"), child).unwrap();
+        let (light, dark) = (
+            load_theme(&dir, "both", true),
+            load_theme(&dir, "both", false),
+        );
+        let (light, dark) = (light.unwrap(), dark.unwrap());
+        assert_eq!(
+            (&light["radius_card"], light.get("text_body")),
+            (&4.into(), None)
+        );
+        assert_eq!(light["parts"]["bar"].as_object().unwrap().len(), 2);
+        assert_eq!(
+            (&dark["radius_card"], &dark["text_body"]),
+            (&3.into(), &20.into())
+        );
+        let child = load_theme(&dir, "child", true).unwrap();
+        assert_eq!(child["radius_card"], 7, "the child comes after both sides");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn text_can_always_be_read() {
+        let (dark, grey) = (opaque(0x0b1013), opaque(0x333333));
+        assert!(contrast(readable(grey, dark, 4.5), dark) >= 4.5);
+        assert_eq!(readable(grey, dark, 1.0), grey);
+        assert!(contrast(readable(grey, opaque(0x777777), 4.5), opaque(0x777777)) >= 4.0);
+    }
+
+    #[test]
     fn bad_themes_are_named_and_cycles_stop() {
         let dir = dir_with("self", r#"{"extends":"self"}"#);
-        let error = load_theme(&dir, "self").unwrap_err();
+        let error = load_theme(&dir, "self", false).unwrap_err();
         assert!(error.contains("theme loop"), "{error}");
         std::fs::write(dir.join("themes/broken.json"), "{not json").unwrap();
-        let error = load_theme(&dir, "broken").unwrap_err();
+        let error = load_theme(&dir, "broken", false).unwrap_err();
         assert!(error.contains("broken.json"), "{error}");
-        let error = load_theme(&dir, "missing").unwrap_err();
+        let error = load_theme(&dir, "missing", false).unwrap_err();
         assert!(error.contains("missing.json"), "{error}");
-        let error = load_theme(&dir, "../outside").unwrap_err();
+        let error = load_theme(&dir, "../outside", false).unwrap_err();
         assert!(error.contains("bad theme name"), "{error}");
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -27,7 +27,7 @@ pub struct Monitor {
     pub wall: Wall,
     pub lock_surface: Option<LockSurface>,
     pub preview_of: Option<(usize, Rect)>,
-    pub at_top: bool,
+    pub at_bar: bool,
     /// Where it is on the desk.
     pub place: Rect,
     pub frames: Frames,
@@ -43,7 +43,7 @@ impl Monitor {
             wall: Wall::default(),
             lock_surface: None,
             preview_of: None,
-            at_top: false,
+            at_bar: false,
             place: Rect::new(0.0, 0.0, 1.0, 1.0),
             frames: Frames {
                 layout_dirty: true,
@@ -74,7 +74,7 @@ impl Knead {
         swap(&mut self.wall, &mut other.wall);
         swap(&mut self.lock.surface, &mut other.lock_surface);
         swap(&mut self.preview_of, &mut other.preview_of);
-        swap(&mut self.at_top, &mut other.at_top);
+        swap(&mut self.at_bar, &mut other.at_bar);
         swap(&mut self.place, &mut other.place);
         swap(&mut self.frames, &mut other.frames);
     }

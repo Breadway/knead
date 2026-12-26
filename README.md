@@ -125,6 +125,50 @@ offers to annotate, copy the text (this needs `tesseract`), or pin the picture
 above every window. Drag a pin to move it, scroll to resize it, and double
 click to annotate it. Files go to `~/Pictures/Screenshots`.
 
+## Window rules
+
+`~/.config/knead/rules.json` is a list of rules for how windows open and look.
+Changes apply when you save it.
+
+```json
+[
+  { "app": "mpv|vlc", "float": true, "size": [1280, 720] },
+  { "app": "discord", "workspace": "Chat" },
+  { "title": "Picture.in.[Pp]icture", "pin": true, "position": [-20, -20] },
+  { "layer": "waybar", "blur": true }
+]
+```
+
+- **Which windows:** `app`, `title`, `type` (`dialog` or `normal`) and `x11`.
+  `app` and `title` are regular expressions for the whole name. A window has to
+  fit all that a rule names.
+- **What to do:** `float`, `size` for the ones that float, `workspace` by number
+  or name, `opacity` from 0 to 1, and `blur` behind it. A named workspace is made
+  if it is not there.
+- `position` is where a floating window's corner goes, from the left and the top
+  of the screen. Numbers below 0 count from the right and the bottom.
+- `pin` keeps a window on every workspace, above all others, and makes it float.
+  The `pin` action does the same for the focused window.
+- `"focus": false` never gives a window the keyboard. The mouse still works in it.
+- `border_size`, `rounding` and `"shadow": false` change the frame of one window.
+  These, `opacity` and `blur` also change windows that are already open.
+- `layer` is for bars and panels of other programs, by their layer-shell name,
+  and only takes `blur`.
+
+Where two rules disagree the later one wins. Lua adds its own after these, with
+`bread.knead.rule({ app = "mpv", float = true })`. The names of open windows
+are in `knead msg '{"request":"state"}'`.
+
+## Named workspaces
+
+Type `name workspace Mail` in the search to name the one you are on, or
+`name workspace` to take its name away. A workspace with a name stays while it
+is empty, and is still there after a restart. The search finds it on any screen,
+and `focus` and `move` take a name in place of a number:
+`{"action": "focus", "workspace": "Mail"}`. `name_workspace` with a `name` does
+the naming over the socket, from a key or from Lua. The names are kept in
+`~/.local/state/knead/workspaces.json`.
+
 ## Wallpaper and colours
 
 Super+Shift+W shows the pictures in `~/Pictures/Wallpapers` and
@@ -153,6 +197,54 @@ A theme's own colours win over the wallpaper's. One without colours follows the
 wallpaper. To try a theme until the config is next loaded, use
 `knead msg '{"request":"set","values":{"theme":"<name>"}}'`, or `""` for none.
 
+### The bar, single parts and motion
+
+These work in a theme, in `look.json`, over the socket and from Lua. What is in
+`look.json` wins over the theme:
+
+- `bar_position` is `"top"` or `"bottom"`. Panels and notifications follow it.
+- `bar_left`, `bar_middle` and `bar_right` list what is in the bar, in order.
+  `bar_hidden` lists what to leave out, whatever the theme's order is, such as
+  `["system", "automations"]`. The names are `workspaces`, `search`, `media`,
+  `shelf`, `held`, `live`, `clock`, `automations`, `system`, `bluetooth`,
+  `wifi`, `battery` and `control`. breadd's widgets go where
+  `right_of_workspaces`, `left_of_clock`, `right_of_clock` and `left_of_stats`
+  are.
+- `parts` changes values for one part only: `bar`, `panel`, `notices`, `hints`
+  or `capture`. For example `{"parts": {"bar": {"panel_colour":
+  "rgba(203040ff)", "radius_control": 4}}}`. The rest of that part follows the
+  whole.
+- `motion` is `"usual"`, `"calm"`, `"quick"`, `"bouncy"` or `"none"`. `spring`
+  sets the stiffness and damping by hand.
+
+### Icons, pointer and sounds
+
+- `icon_theme` is an installed icon theme, such as `"Papirus"`, for the icons of
+  apps. `glyphs` redraws the shell's own icons, as SVG paths on a 24 by 24
+  grid: `{"glyphs": {"search": "M4 4h16v16H4z"}}`. `icon_line` is how thick
+  their lines are.
+- `pointer_theme` and `pointer_size` change the mouse pointer at once. Apps that
+  draw it themselves follow when they are next started.
+- `sound_theme` is an installed sound theme, such as `"ocean"`. There are no
+  sounds without one. `sounds` chooses others for `notice`, `urgent`, `timer`,
+  `shot` and `volume`, by name or path, or `""` for none. `sound_volume` goes
+  from 0 to 1. Do not disturb silences all but urgent notifications.
+
+### Light and dark in one theme
+
+What a theme has under `"light"` or `"dark"` counts for that side only. Dark,
+Light and With the sun in the wallpaper panel choose the side, and `"tone"` does
+over the socket.
+
+### Easy to read and to press
+
+Text that is too close to what is behind it is made lighter or darker until it
+can be read. `contrast` is how much it has to stand out, usually 4.5, and 1
+leaves every colour as it is. A colour other than the text's that a theme sets
+itself is never changed. Small things take a press a little beside them as well,
+within `touch_target`, usually 36. `size_button`, `size_row`, `size_field`,
+`size_tile` and `size_bar_item` make them larger.
+
 ## Drop shelf and automations
 
 Drag files, text or images onto the bar to hold them there, and drag them out
@@ -167,7 +259,7 @@ that is switched off is kept there as `[[rule-off]]`, which breadd ignores.
 Super+Shift+R records the screen to `~/Videos/Recordings`, without sound, and
 stops again. This needs `ffmpeg`, and uses the graphics chip to encode if it
 can. "Hide the bar" in the control panel, or `bar_autohide` in the settings,
-keeps the bar away until the mouse reaches the top.
+keeps the bar away until the mouse reaches its edge of the screen.
 
 ## Widgets and builds
 

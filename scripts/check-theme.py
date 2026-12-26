@@ -11,7 +11,7 @@ THEME = UI / "theme.slint"
 
 theme = THEME.read_text()
 tokens = set(re.findall(r"in-out property <[^>]+>\s+([a-z0-9-]+)\s*:", theme))
-tokens.add("named")
+tokens.update(("named", "glyph"))
 problems = []
 for path in sorted(UI.glob("*.slint")):
     if path == THEME:
@@ -45,11 +45,11 @@ for path in sorted(UI.glob("*.slint")):
                 break
         if re.search(r"with-alpha\([^)]*\d", line) or re.search(r"\.mix\([^)]*\d", line):
             problems.append(f"{where}: fixed opacity or mix in {raw.strip()!r} (use Theme.*)")
-for token in sorted(tokens - {"named"}):
+for token in sorted(tokens - {"named", "glyph"}):
     used = any(re.search(rf"Theme\.{token}(?![a-z0-9-])", p.read_text()) for p in UI.glob("*.slint"))
     if not used and len(re.findall(rf"(?<![a-z-]){token}(?![a-z0-9-])", theme)) < 2:
         problems.append(f"theme.slint: nothing uses {token}")
 if problems:
     print("\n".join(problems))
     sys.exit(1)
-print(f"check-theme: OK; {len(tokens) - 1} theme values used by the shell")
+print(f"check-theme: OK; {len(tokens) - 2} theme values used by the shell")

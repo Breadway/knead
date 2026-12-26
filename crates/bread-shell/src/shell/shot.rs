@@ -411,7 +411,7 @@ impl Shell {
         self.close_editor(host);
         let made = component(Capture::new).and_then(|(ui, window)| {
             wire(&ui.global::<Act>(), &self.to);
-            Self::paint(&ui.global::<Theme>(), &self.look);
+            Self::paint(&ui.global::<Theme>(), super::dressed(&self.look, "capture"));
             ui.set_mode(mode.into());
             ui.set_picture(shown(&self.shots.picture));
             let size = (host.width.max(1) as u32, host.height.max(1) as u32);
@@ -572,6 +572,7 @@ impl Shell {
                 title,
                 body: place,
                 actions,
+                sound: Some("shot"),
                 ..Notice::default()
             },
         );
@@ -858,7 +859,7 @@ impl Shell {
         let id = self.shots.next;
         let made = component(Pinned::new).and_then(|(ui, window)| {
             wire(&ui.global::<Act>(), &self.to);
-            Self::paint(&ui.global::<Theme>(), &self.look);
+            Self::paint(&ui.global::<Theme>(), super::dressed(&self.look, "capture"));
             ui.set_id(id.to_string().into());
             ui.set_picture(shown(picture));
             ui.show()?;
@@ -930,10 +931,13 @@ impl Shell {
 
     pub(super) fn paint_shots(&self) {
         if let Some((ui, _)) = &self.shots.ui {
-            Self::paint(&ui.global::<Theme>(), &self.look);
+            Self::paint(&ui.global::<Theme>(), super::dressed(&self.look, "capture"));
         }
         for pin in &self.shots.pins {
-            Self::paint(&pin.ui.global::<Theme>(), &self.look);
+            Self::paint(
+                &pin.ui.global::<Theme>(),
+                super::dressed(&self.look, "capture"),
+            );
         }
     }
 }

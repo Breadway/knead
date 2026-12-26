@@ -44,6 +44,7 @@ struct Workspace {
     was_shown: bool,
     /// Windows are on their way to it.
     expected: bool,
+    name: Option<String>,
 }
 
 impl Workspace {
@@ -57,6 +58,7 @@ impl Workspace {
             home: None,
             was_shown: false,
             expected: false,
+            name: None,
         }
     }
 
@@ -67,6 +69,23 @@ impl Workspace {
     fn is_empty(&self) -> bool {
         self.history.is_empty()
     }
+
+    /// Empty, and nobody would miss it.
+    fn is_spare(&self) -> bool {
+        self.is_empty() && self.name.is_none()
+    }
+}
+
+/// What is special about a window from the start.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Opening {
+    /// It never has the keyboard.
+    pub quiet: bool,
+    /// It is on every workspace, above the rest.
+    pub pinned: bool,
+    /// Where its corner goes, if it floats. Below 0 counts from the right or
+    /// the bottom of the screen.
+    pub at: Option<(f64, f64)>,
 }
 
 #[derive(Debug, Clone)]
@@ -76,6 +95,9 @@ struct Win {
     alpha: Spring,
     float: Option<Rect>,
     pseudo: bool,
+    quiet: bool,
+    /// Only counts while it floats. See [`World::is_pinned`].
+    pinned: bool,
     /// Its motion is in screen coordinates, not its workspace's.
     loose: bool,
     /// The size its app keeps while it is only a picture.
@@ -150,6 +172,7 @@ pub struct Plate {
     pub alpha: f32,
     /// The current one, or the one a window is being dragged over.
     pub lit: bool,
+    pub name: Option<String>,
     pub windows: Vec<WindowId>,
 }
 
@@ -194,11 +217,14 @@ pub struct WindowState {
     pub stack: Vec<WindowId>,
     /// Behind another window in its stack.
     pub hidden: bool,
+    pub pinned: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct WorkspaceState {
     pub number: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub active: bool,
     pub windows: Vec<WindowState>,
 }
@@ -298,7 +324,68 @@ impl World {
     }
 
     pub fn focused(&self) -> Option<WindowId> {
-        self.workspaces[self.active].focused()
+        self.focused_on(&self.workspaces[self.active])
+    }
+
+    fn focused_on(&self, workspace: &Workspace) -> Option<WindowId> {
+        let mut latest = workspace.history.iter().rev();
+        latest.find(|id| self.takes_focus(**id)).copied()
+    }
+
+    pub fn takes_focus(&self, id: WindowId) -> bool {
+        self.windows.get(&id).is_some_and(|w| !w.quiet)
+    }
+
+    /// Whether it is on every workspace.
+    pub fn is_pinned(&self, id: WindowId) -> bool {
+        self.windows
+            .get(&id)
+            .is_some_and(|w| w.pinned && w.float.is_some())
+            && self.stack_of(id).is_none()
+    }
+
+    /// A window fills the screen, whichever has the keyboard.
+    pub fn is_covered(&self) -> bool {
+        self.workspaces[self.active].fullscreen.is_some()
+    }
+
+    /// Nobody would miss it. What is pinned goes wherever the user does.
+    fn is_spare(&self, workspace: &Workspace) -> bool {
+        workspace.name.is_none() && workspace.history.iter().all(|id| self.is_pinned(*id))
+    }
+
+    /// Bring what is pinned to the workspace on show.
+    fn gather(&mut self) {
+        let held = self.drag.map(|d| d.id);
+        let elsewhere = self.workspaces.iter().enumerate();
+        let elsewhere = elsewhere.filter(|(index, _)| *index != self.active);
+        let away: Vec<WindowId> = elsewhere
+            .flat_map(|(_, w)| &w.history)
+            .filter(|id| Some(**id) != held && self.is_pinned(**id))
+            .copied()
+            .collect();
+        for id in away {
+            self.loosen(id);
+            self.detach(id);
+            self.settle_in(id, self.active);
+            let workspace = &mut self.workspaces[self.active];
+            workspace.floating.push(id);
+            // The keyboard stays with the windows that are there.
+            workspace.history.insert(0, id);
+        }
+    }
+
+    /// Where a window is drawn from. What is pinned stays while its workspace
+    /// slides.
+    fn pose_of(&self, id: WindowId, index: usize) -> Pose {
+        if self.over.value == 0.0 && self.is_pinned(id) {
+            return Pose {
+                x: 0.0,
+                y: 0.0,
+                scale: 1.0,
+            };
+        }
+        self.pose(index)
     }
 
     pub fn contains(&self, id: WindowId) -> bool {
@@ -372,7 +459,13 @@ impl World {
         let (c, r) = (columns as f64, rows as f64);
         let (side, between, below) = (60.0, 30.0, 54.0);
         let top = self.reserved[0] + 66.0;
-        let room = s.h - top - 24.0;
+        // The bar shows here even if it usually hides.
+        let bar = if self.look.bar_low {
+            self.look.theme.bar_height
+        } else {
+            0.0
+        };
+        let room = s.h - top - 24.0 - bar.max(self.reserved[2]);
         let scale = ((s.w - 2.0 * side - (c - 1.0) * between) / c / s.w)
             .min((room - (r - 1.0) * below) / r / s.h)
             .clamp(0.05, 0.62);
@@ -398,7 +491,7 @@ impl World {
         let Some(win) = self.windows.get(&id).filter(|w| !w.loose) else {
             return;
         };
-        let pose = self.pose(self.index_of(win.workspace));
+        let pose = self.pose_of(id, self.index_of(win.workspace));
         if let Some(win) = self.windows.get_mut(&id) {
             win.motion.map(pose.scale, pose.x, pose.y);
             win.loose = true;
@@ -408,7 +501,7 @@ impl World {
     /// Give a window back to a workspace, from wherever it is on screen.
     fn settle_in(&mut self, id: WindowId, index: usize) {
         self.loosen(id);
-        let (pose, workspace) = (self.pose(index), self.workspaces[index].id);
+        let (pose, workspace) = (self.pose_of(id, index), self.workspaces[index].id);
         if let Some(win) = self.windows.get_mut(&id) {
             let s = 1.0 / pose.scale;
             win.motion.map(s, -pose.x * s, -pose.y * s);
@@ -474,19 +567,37 @@ impl World {
     /// Show a new window. A `float` size opens it floating in the middle.
     /// It grows out of `from`, or appears in place without one.
     pub fn open(&mut self, id: WindowId, float: Option<(f64, f64)>, from: Option<Point>) {
+        self.open_as(id, float, from, Opening::default());
+    }
+
+    pub fn open_as(
+        &mut self,
+        id: WindowId,
+        float: Option<(f64, f64)>,
+        from: Option<Point>,
+        how: Opening,
+    ) {
         if self.windows.contains_key(&id) {
             return;
         }
         self.set_overview(false);
-        let area = self.area();
+        let (area, screen) = (self.area(), self.screen);
         let float = float.map(|(w, h)| {
             let (w, h) = (w.min(area.w), h.min(area.h));
-            Rect::new(
-                area.x + (area.w - w) / 2.0,
-                area.y + (area.h - h) / 2.0,
-                w,
-                h,
-            )
+            let Some((x, y)) = how.at else {
+                return Rect::new(
+                    area.x + (area.w - w) / 2.0,
+                    area.y + (area.h - h) / 2.0,
+                    w,
+                    h,
+                );
+            };
+            let within = |at: f64, room: f64| {
+                let at = if at < 0.0 { room + at } else { at };
+                at.min(room).max(0.0)
+            };
+            let (x, y) = (within(x, screen.w - w), within(y, screen.h - h));
+            Rect::new(screen.x + x, screen.y + y, w, h)
         });
         let workspace = &self.workspaces[self.active];
         let (ws, focus) = (workspace.id, workspace.focused());
@@ -496,7 +607,10 @@ impl World {
         }
         let workspace = &mut self.workspaces[self.active];
         workspace.tree = tree;
-        workspace.fullscreen = None;
+        // These can be above a full screen window, or leave it alone.
+        if float.is_none() || !(how.quiet || how.pinned) {
+            workspace.fullscreen = None;
+        }
         if float.is_some() {
             workspace.floating.push(id);
         }
@@ -510,6 +624,8 @@ impl World {
                 alpha: Spring::at(0.0, FRACTION),
                 float,
                 pseudo: false,
+                quiet: how.quiet,
+                pinned: how.pinned,
                 loose: false,
                 kept: None,
             },
@@ -567,7 +683,7 @@ impl World {
     }
 
     pub fn focus(&mut self, id: WindowId) {
-        let Some(win) = self.windows.get(&id) else {
+        let Some(win) = self.windows.get(&id).filter(|w| !w.quiet) else {
             return;
         };
         let index = self.index_of(win.workspace);
@@ -797,13 +913,14 @@ impl World {
         self.save_one(&self.workspaces[self.active])
     }
 
-    /// The same for every workspace with windows, and whether it is shown.
-    pub fn save_all(&self) -> Vec<(bool, Vec<WindowId>, Layout)> {
+    /// The same for every workspace with windows, whether it is shown, and its
+    /// name.
+    pub fn save_all(&self) -> Vec<(bool, Vec<WindowId>, Layout, Option<String>)> {
         let shown = self.workspaces[self.active].id;
         let all = self.workspaces.iter();
         all.filter_map(|w| {
             let (ids, layout) = self.save_one(w)?;
-            Some((w.id == shown, ids, layout))
+            Some((w.id == shown, ids, layout, w.name.clone()))
         })
         .collect()
     }
@@ -824,6 +941,47 @@ impl World {
         }
         self.view.snap(self.active as f64);
         ids
+    }
+
+    /// Name a workspace by its lasting id.
+    pub fn give_name(&mut self, workspace: u64, name: Option<String>) {
+        if let Some(w) = self.workspaces.iter_mut().find(|w| w.id == workspace) {
+            w.name = name;
+        }
+        self.tidy();
+    }
+
+    pub fn has_name(&self, name: &str) -> bool {
+        self.named(name).is_some()
+    }
+
+    fn named(&self, name: &str) -> Option<usize> {
+        let same = |w: &Workspace| w.name.as_deref() == Some(name);
+        self.workspaces.iter().position(same)
+    }
+
+    /// Every name, with the monitor the workspace goes back to if it is only
+    /// staying here.
+    pub fn names(&self) -> Vec<(String, Option<String>)> {
+        let all = self.workspaces.iter();
+        all.filter_map(|w| Some((w.name.clone()?, w.home.clone())))
+            .collect()
+    }
+
+    /// Make an empty workspace with a name, before the spare one at the end.
+    pub fn add_named(&mut self, name: String, home: Option<String>) {
+        let id = self.expect(1)[0];
+        if let Some(w) = self.workspaces.iter_mut().find(|w| w.id == id) {
+            (w.expected, w.name, w.home) = (false, Some(name), home);
+        }
+        self.relayout();
+    }
+
+    /// Start on the first workspace instead of the spare one.
+    pub fn show_first(&mut self) {
+        if self.is_spare(&self.workspaces[self.active]) {
+            self.show_at_once(self.workspaces[0].id);
+        }
     }
 
     pub fn stop_expecting(&mut self) {
@@ -868,7 +1026,8 @@ impl World {
     pub fn empty_workspace(&mut self) -> u64 {
         self.drag_end();
         self.set_overview(false);
-        if !self.workspaces[self.active].is_empty() {
+        let used = |id: &WindowId| !self.is_pinned(*id);
+        if self.workspaces[self.active].history.iter().any(used) {
             self.tidy();
             // There is always an empty one at the end.
             self.show(self.workspaces.len() - 1);
@@ -1054,7 +1213,7 @@ impl World {
                 id,
                 rect: pose.apply(win.motion.target()),
                 alpha: 1.0,
-                focused: w.focused() == Some(id),
+                focused: self.focused_on(w) == Some(id),
                 fullscreen: false,
                 moving: false,
                 lifted: false,
@@ -1085,6 +1244,7 @@ impl World {
                     scale: pose.scale,
                     alpha: self.over.value.clamp(0.0, 1.0) as f32,
                     lit: i + 1 == hot,
+                    name: w.name.clone(),
                     windows: w.history.clone(),
                 }
             })
@@ -1098,12 +1258,13 @@ impl World {
         self.last = self.focused().or(self.last);
         self.active = index;
         self.view.target = index as f64;
+        self.gather();
     }
 
     /// Workspaces appear as needed: there is always one empty one at the end,
     /// and empty ones elsewhere go away once they are out of sight.
     fn tidy(&mut self) {
-        if self.workspaces.last().is_none_or(|w| !w.is_empty()) {
+        if self.workspaces.last().is_none_or(|w| !self.is_spare(w)) {
             self.workspaces.push(Workspace::new(self.next_workspace));
             self.next_workspace += 1;
         }
@@ -1115,7 +1276,7 @@ impl World {
         let mut index = 0;
         while index + 1 < self.workspaces.len() {
             let w = &self.workspaces[index];
-            if index != self.active && w.is_empty() && !w.expected {
+            if index != self.active && w.is_spare() && !w.expected {
                 self.workspaces.remove(index);
                 if index < self.active {
                     self.active -= 1;
@@ -1128,6 +1289,7 @@ impl World {
     }
 
     fn relayout(&mut self) {
+        self.gather();
         let (area, gap, screen) = (self.area(), self.gap(), self.screen);
         let mut targets = Vec::new();
         for w in &self.workspaces {
@@ -1306,15 +1468,16 @@ impl World {
             });
         }
         for (index, w) in self.workspaces.iter().enumerate() {
-            let pose = self.pose(index);
             let mut order: Vec<WindowId> = Vec::new();
+            let pinned = |id: &&WindowId| w.fullscreen != Some(**id) && self.is_pinned(**id);
+            order.extend(w.floating.iter().rev().filter(pinned));
             order.extend(w.fullscreen);
             order.extend(w.floating.iter().rev());
             // Tiles keep a fixed order, because reordering them means drawing
             // them all again. The focused one goes on top only while it moves.
             let mut tiles = w.history.clone();
             tiles.sort_by_key(|id| {
-                let on_top = w.focused() == Some(*id) && self.windows[id].motion.moving();
+                let on_top = self.focused_on(w) == Some(*id) && self.windows[id].motion.moving();
                 std::cmp::Reverse((on_top, *id))
             });
             order.extend(tiles);
@@ -1325,6 +1488,7 @@ impl World {
                     continue;
                 }
                 seen.push(id);
+                let pose = self.pose_of(id, index);
                 let rect = pose.apply(win.motion.now());
                 if rect.overlaps(&self.screen) {
                     out.push(Placed {
@@ -1371,7 +1535,7 @@ impl World {
         self.workspaces[self.active]
             .history
             .iter()
-            .filter(|id| !self.hidden(**id))
+            .filter(|id| !self.hidden(**id) && self.takes_focus(**id))
             .filter_map(|id| {
                 let to = self.target(*id)?.centre();
                 let (x, y) = (to.x - from.x, to.y - from.y);
@@ -1383,12 +1547,15 @@ impl World {
             .map(|(id, _)| id)
     }
 
-    fn resolve(&self, workspace: WorkspaceRef) -> usize {
+    fn resolve(&self, workspace: &WorkspaceRef) -> Result<usize, String> {
         let last = self.workspaces.len() - 1;
-        match workspace {
-            WorkspaceRef::Number(n) => (n as usize).saturating_sub(1).min(last),
-            WorkspaceRef::Relative(n) => self.active.saturating_add_signed(n as isize).min(last),
-        }
+        Ok(match workspace {
+            WorkspaceRef::Number(n) => (*n as usize).saturating_sub(1).min(last),
+            WorkspaceRef::Relative(n) => self.active.saturating_add_signed(*n as isize).min(last),
+            WorkspaceRef::Named(name) => self
+                .named(name)
+                .ok_or_else(|| format!("no workspace is called \"{name}\""))?,
+        })
     }
 
     /// Carry out a window action. An error says why nothing happened.
@@ -1401,7 +1568,7 @@ impl World {
                 workspace: Some(to),
                 direction: None,
             } => {
-                let to = self.resolve(*to);
+                let to = self.resolve(to)?;
                 self.set_overview(false);
                 self.show(to);
             }
@@ -1427,7 +1594,7 @@ impl World {
             }
             Action::Move { workspace } => {
                 let id = focused()?;
-                let to = self.resolve(*workspace);
+                let to = self.resolve(workspace)?;
                 if to == self.active {
                     return Ok(());
                 }
@@ -1452,6 +1619,21 @@ impl World {
             Action::Float => {
                 let id = focused()?;
                 self.toggle_float(id);
+            }
+            Action::Pin => {
+                let id = focused()?;
+                let pin = !self.is_pinned(id);
+                if pin && self.stack_of(id).is_some() {
+                    self.detach(id);
+                    self.insert_at(id, self.active);
+                }
+                if pin && !self.is_floating(id) {
+                    self.toggle_float(id);
+                }
+                if let Some(win) = self.windows.get_mut(&id) {
+                    win.pinned = pin;
+                }
+                self.focus(id);
             }
             Action::Fullscreen => {
                 let id = focused()?;
@@ -1530,6 +1712,7 @@ impl World {
             Action::Exec { .. }
             | Action::Close
             | Action::Exit
+            | Action::NameWorkspace { .. }
             | Action::Lock
             | Action::Panel { .. }
             | Action::Scene { .. }
@@ -1548,6 +1731,18 @@ impl World {
         self.send_only(&members, id, to);
         self.show(to);
         self.focus(id);
+    }
+
+    /// Put a window on another workspace without going there.
+    pub fn send_unseen(&mut self, id: WindowId, to: &WorkspaceRef) -> Result<(), String> {
+        let to = self.resolve(to)?;
+        if self.windows.contains_key(&id) && self.index_of(self.windows[&id].workspace) != to {
+            let members = self.members(id);
+            self.send_only(&members, id, to);
+            self.relayout();
+            self.tidy();
+        }
+        Ok(())
     }
 
     fn send_only(&mut self, members: &[WindowId], id: WindowId, to: usize) {
@@ -1698,8 +1893,18 @@ impl World {
         self.relayout();
     }
 
+    /// How far down the screen something is, or up it if the bar is there.
+    pub fn from_bar_edge(&self, y: f64) -> f64 {
+        if self.look.bar_low {
+            self.screen.h - y
+        } else {
+            y
+        }
+    }
+
     fn to_bar(&self, d: &Drag) -> bool {
-        !self.over_open && !self.is_pip(d.id) && d.pointer.y < self.look.theme.bar_height + BAR_EDGE
+        let from_edge = self.from_bar_edge(d.pointer.y);
+        !self.over_open && !self.is_pip(d.id) && from_edge < self.look.theme.bar_height + BAR_EDGE
     }
 
     /// What dropping at a point would do: the workspace, how, and the space
@@ -1801,6 +2006,7 @@ impl World {
             .enumerate()
             .map(|(index, w)| WorkspaceState {
                 number: index + 1,
+                name: w.name.clone(),
                 active: index == self.active,
                 windows: w
                     .history
@@ -1810,12 +2016,13 @@ impl World {
                         rect: self.windows[id].motion.target(),
                         floating: self.windows[id].float.is_some(),
                         fullscreen: w.fullscreen == Some(*id),
-                        focused: index == self.active && w.focused() == Some(*id),
+                        focused: index == self.active && self.focused_on(w) == Some(*id),
                         stack: self
                             .stack_of(*id)
                             .map(|i| self.stacks[i].members.clone())
                             .unwrap_or_default(),
                         hidden: self.hidden(*id),
+                        pinned: self.is_pinned(*id),
                     })
                     .collect(),
             })
@@ -1945,6 +2152,61 @@ mod tests {
         assert_eq!(state.len(), 2, "the empty first workspace went away");
         assert!(state[0].active);
         assert_eq!(w.focused(), Some(B));
+    }
+
+    #[test]
+    fn a_named_workspace_stays_and_is_found() {
+        let named = |name: &str| Action::Focus {
+            direction: None,
+            workspace: Some(WorkspaceRef::Named(name.into())),
+        };
+        let mut w = world(&[A]);
+        w.give_name(w.shown(), Some("mail".into()));
+        w.apply(&go(2)).unwrap();
+        w.open(B, None, None);
+        w.close(A);
+        settle(&mut w);
+        let state = w.state();
+        assert_eq!(state.len(), 3, "named, used, spare");
+        assert_eq!(
+            (state[0].name.as_deref(), state[0].windows.len()),
+            (Some("mail"), 0)
+        );
+        w.apply(&Action::Move {
+            workspace: WorkspaceRef::Named("mail".into()),
+        })
+        .unwrap();
+        settle(&mut w);
+        assert_eq!(w.state().len(), 2);
+        w.apply(&go(2)).unwrap();
+        settle(&mut w);
+        w.apply(&named("mail")).unwrap();
+        assert_eq!(w.focused(), Some(B));
+        assert!(w.apply(&named("post")).is_err());
+        // Without its name it goes away like any other.
+        w.close(B);
+        w.give_name(w.shown(), None);
+        w.apply(&go(2)).unwrap();
+        settle(&mut w);
+        assert_eq!(w.state().len(), 1);
+    }
+
+    #[test]
+    fn a_named_workspace_goes_with_its_monitor() {
+        let mut here = world(&[A]);
+        let mut there = world(&[]);
+        there.add_named("chat".into(), None);
+        there.show_first();
+        assert!(there.state()[0].active);
+        here.unpack(there.pack_all(), Some("DP-1"));
+        settle(&mut here);
+        assert_eq!(here.names(), [("chat".into(), Some("DP-1".into()))]);
+        let mut back = world(&[]);
+        back.move_in(here.pack_for("DP-1"));
+        settle(&mut back);
+        assert_eq!(back.names(), [("chat".into(), None)]);
+        assert!(!here.has_name("chat"));
+        assert_eq!(back.state().len(), 2);
     }
 
     #[test]
@@ -2225,6 +2487,77 @@ mod tests {
     }
 
     #[test]
+    fn a_pinned_window_is_on_every_workspace() {
+        let mut w = world(&[A]);
+        let how = Opening {
+            pinned: true,
+            at: Some((-20.0, 60.0)),
+            ..Opening::default()
+        };
+        w.open_as(B, Some((300.0, 200.0)), None, how);
+        settle(&mut w);
+        let place = |w: &World| w.visible().iter().find(|p| p.id == B).unwrap().rect;
+        let before = place(&w);
+        assert_eq!((before.x, before.y), (1920.0 - 300.0 - 20.0, 60.0));
+        w.apply(&go(2)).unwrap();
+        w.step(0.02);
+        assert_eq!(place(&w), before, "it stays while the workspace slides");
+        settle(&mut w);
+        assert_eq!((place(&w), w.state().len()), (before, 2));
+        assert_eq!(w.focused(), Some(B), "nothing else is there");
+        w.apply(&go(1)).unwrap();
+        settle(&mut w);
+        assert_eq!(w.focused(), Some(A), "the keyboard is for what lives there");
+        w.apply(&Action::Fullscreen).unwrap();
+        settle(&mut w);
+        assert_eq!(w.visible()[0].id, B, "above a full screen window");
+        assert!(w.is_covered());
+        w.focus(B);
+        w.apply(&Action::Pin).unwrap();
+        w.apply(&go(2)).unwrap();
+        settle(&mut w);
+        assert!(w.visible().is_empty(), "let go of again");
+    }
+
+    #[test]
+    fn a_pinned_window_goes_along_when_its_monitor_does() {
+        let mut here = world(&[A]);
+        let mut there = world(&[]);
+        let how = Opening {
+            pinned: true,
+            ..Opening::default()
+        };
+        there.open_as(B, Some((300.0, 200.0)), None, how);
+        here.unpack(there.pack_all(), Some("DP-1"));
+        settle(&mut here);
+        assert_eq!((here.state().len(), here.visible().len()), (2, 2));
+        assert!(!there.contains(B));
+    }
+
+    #[test]
+    fn some_windows_never_have_the_keyboard() {
+        let mut w = world(&[A]);
+        w.apply(&Action::Fullscreen).unwrap();
+        let how = Opening {
+            quiet: true,
+            ..Opening::default()
+        };
+        w.open_as(B, Some((300.0, 200.0)), None, how);
+        assert_eq!(w.focused(), Some(A));
+        assert!(w.is_fullscreen(A), "and disturb nothing");
+        w.focus(B);
+        w.drag_start(B, Point { x: 960.0, y: 600.0 });
+        w.drag_end();
+        assert_eq!(w.focused(), Some(A));
+        w.send_unseen(B, &WorkspaceRef::Number(2)).unwrap();
+        settle(&mut w);
+        assert!(w.state()[0].active && w.state()[1].windows.len() == 1);
+        w.close(A);
+        w.apply(&go(1)).unwrap();
+        assert_eq!(w.focused(), None);
+    }
+
+    #[test]
     fn anything_in_any_order_keeps_the_layout_sound() {
         let mut w = world(&[]);
         let mut seed = 7u64;
@@ -2238,7 +2571,7 @@ mod tests {
         for step in 0..6000 {
             let p = at(roll(1920) as f64, roll(1200) as f64);
             let some = WindowId(1 + roll(next));
-            let _ = match roll(24) {
+            let _ = match roll(27) {
                 0 | 1 if w.windows.len() < 9 => {
                     w.open(
                         WindowId(next),
@@ -2283,6 +2616,19 @@ mod tests {
                     Ok(())
                 }
                 20 => w.apply(&Action::Pseudo),
+                24 | 25 => w.apply(&Action::Pin),
+                26 => {
+                    let how = Opening {
+                        quiet: roll(2) == 0,
+                        pinned: roll(2) == 0,
+                        at: Some((roll(99) as f64 - 50.0, roll(99) as f64)),
+                    };
+                    if w.windows.len() < 9 {
+                        w.open_as(WindowId(next), Some((300.0, 200.0)), None, how);
+                        next += 1;
+                    }
+                    Ok(())
+                }
                 21 => {
                     if let Some((ids, layout)) = w.save() {
                         let slots: Vec<_> = ids
@@ -2336,6 +2682,7 @@ mod tests {
                 front.sort();
                 assert_eq!(placed, front, "step {step}");
             }
+            assert!(w.focused().is_none_or(|id| w.takes_focus(id)));
             for stack in &w.stacks {
                 assert!(stack.members.len() > 1 && stack.members.contains(&stack.active));
             }
@@ -2372,7 +2719,7 @@ mod tests {
         settle(&mut new);
         let mut slots: Vec<Vec<Option<WindowId>>> = saved
             .iter()
-            .map(|(_, ids, _)| vec![None; ids.len()])
+            .map(|(_, ids, ..)| vec![None; ids.len()])
             .collect();
         for n in (0..saved.len()).rev() {
             for slot in 0..slots[n].len() {

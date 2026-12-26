@@ -40,6 +40,7 @@ pub enum Effect {
     /// Already checked, so applying it cannot fail.
     Set(Map<String, Value>),
     Bind(Bind),
+    Rule(knead_core::rules::Rule),
     Unbind(Mods, Trigger),
     Act(Action),
     Timer {
@@ -465,6 +466,15 @@ fn knead<'lua>(lua: &'lua Lua, shared: &Handle) -> mlua::Result<Table<'lua>> {
         Ok(())
     };
     knead.set("bind", lua.create_function(bind)?)?;
+
+    let handle = shared.clone();
+    let rule = move |lua: &Lua, spec: Table| {
+        let entry: Map<String, Value> = lua.from_value(LuaValue::Table(spec))?;
+        let rule = knead_core::rules::Rule::parse(&entry).map_err(fail)?;
+        handle.borrow_mut().effects.push(Effect::Rule(rule));
+        Ok(())
+    };
+    knead.set("rule", lua.create_function(rule)?)?;
 
     let handle = shared.clone();
     let unbind = move |lua: &Lua, spec: LuaValue| {

@@ -30,10 +30,18 @@ fn faded(colour: [f32; 4], by: f32) -> [f32; 4] {
 impl Knead {
     /// An app's name and its window's title.
     pub fn names(&self, id: WindowId) -> (Option<String>, Option<String>) {
-        if let Some(x11) = self.windows.get(&id).and_then(|w| w.x11_surface()) {
+        self.windows
+            .get(&id)
+            .map(Self::names_of)
+            .unwrap_or_default()
+    }
+
+    pub fn names_of(window: &smithay::desktop::Window) -> (Option<String>, Option<String>) {
+        if let Some(x11) = window.x11_surface() {
             return (Some(x11.class()), Some(x11.title()));
         }
-        self.toplevel(id)
+        window
+            .toplevel()
             .and_then(|toplevel| {
                 with_states(toplevel.wl_surface(), |states| {
                     let data = states
@@ -110,6 +118,9 @@ impl Knead {
             border: None,
             lifted: false,
             frame_scale: 1.0,
+            opacity: 1.0,
+            rounding: None,
+            shadow: true,
             blur: false,
         }))
     }
@@ -117,7 +128,7 @@ impl Knead {
     fn window(&self, placed: &Placed) -> Option<Window> {
         let look = &self.world.look;
         let border = (!placed.fullscreen).then_some(Border {
-            width: look.border * placed.scale,
+            width: self.border_of(placed.id) * placed.scale,
             colour: if placed.focused && self.is_active() {
                 look.active_border
             } else {
@@ -129,6 +140,7 @@ impl Knead {
         if window.is_none() && !placed.closed {
             return None;
         }
+        let drawn = self.drawn.get(&placed.id).copied().unwrap_or_default();
         Some(Window {
             key: placed.id.0,
             surface: match window {
@@ -142,7 +154,15 @@ impl Knead {
             border,
             lifted: placed.lifted,
             frame_scale: placed.scale,
-            blur: true,
+            // Nothing is behind one that fills the screen.
+            opacity: if placed.fullscreen {
+                1.0
+            } else {
+                drawn.opacity
+            },
+            blur: drawn.blur,
+            rounding: drawn.rounding,
+            shadow: drawn.shadow,
         })
     }
 
@@ -251,10 +271,11 @@ impl Knead {
                     apps.push(app);
                 }
             }
-            let names = if apps.is_empty() {
-                "Empty".into()
-            } else {
-                apps.join(", ")
+            let names = match (&plate.name, apps.is_empty()) {
+                (None, true) => "Empty".into(),
+                (None, false) => apps.join(", "),
+                (Some(name), true) => name.clone(),
+                (Some(name), false) => format!("{name}: {}", apps.join(", ")),
             };
             let (tall, wide) = (theme.overview_number_height, theme.overview_number_width);
             let inset = theme.overview_number_inset;

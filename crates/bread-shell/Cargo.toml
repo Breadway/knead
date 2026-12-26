@@ -16,6 +16,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 knead-core.workspace = true
 knead-ipc.workspace = true
 libc = "0.2"
+resvg = { version = "0.49", default-features = false }
 rusqlite = { version = "0.31", features = ["bundled"] }
 serde.workspace = true
 serde_json.workspace = true

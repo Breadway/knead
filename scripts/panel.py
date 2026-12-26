@@ -528,6 +528,197 @@ def wallpapers(keys):
     print(f"      Knead went from {memory:.0f} to {smoke.memory():.0f} MB")
 
 
+def arranged(keys):
+    """The bar at the bottom, its items elsewhere, and parts of their own."""
+    under = (0x20, 0x50, 0x60)
+    at = lambda x, y: pixels(x, y, 1, 1)[0][0]
+    rect = lambda: windows()[1]["rect"]
+
+    def put(**values):
+        reply = ask({"request": "set", "values": values})
+        time.sleep(0.9)
+        return reply
+
+    keys.move(700, 600)
+    reply = put(bar_position="bottom")
+    check("the bar goes to the bottom", reply["ok"] and rect()["y"] == 10, (reply, rect()))
+    check("and windows make room there", rect()["y"] + rect()["h"] == 1150, rect())
+    check("it is drawn there", at(700, 1180) != under and at(700, 20) == under)
+    shot("low")
+    for name in ("control", "find", "clock"):
+        do("panel", open=name)
+        time.sleep(0.9)
+        shot(f"low-{name}")
+        if name == "find":
+            check("panels rise out of it", at(960, 1130) != under and at(960, 60) == under)
+        do("panel", open=name)
+        time.sleep(0.6)
+    notify("-t", "1500", "Down here", "Beside the bar")
+    time.sleep(0.9)
+    shot("low-notice")
+    check("notifications too", at(1800, 1140) != under, at(1800, 1140))
+    time.sleep(1.5)
+    put(bar_autohide=True)
+    check("it can hide there", at(700, 1175) == under, at(700, 1175))
+    keys.move(700, 1199)
+    time.sleep(0.8)
+    check("the bottom edge brings it", at(700, 1175) != under)
+    keys.move(700, 600)
+    put(bar_autohide=False)
+    do("overview")
+    time.sleep(0.9)
+    shot("low-overview")
+    do("overview")
+    time.sleep(0.7)
+
+    put(bar_position="top", bar_left=["clock"], bar_middle=["workspaces"], bar_right=["control", "battery"])
+    shot("rearranged")
+    put(bar_position="top", bar_right=["control", "battery"], bar_hidden=["control", "clock"])
+    shot("hidden-items")
+    ink = lambda x, w: sum(p != at(500, 20) for row in pixels(x, 8, w, 24) for p in row)
+    check("items can be left out of any order", ink(10, 180) == 0 and ink(1800, 110) > 0, (ink(10, 180), ink(1800, 110)))
+    put(bar_hidden=[])
+    check("and come back", ink(10, 180) > 0)
+    reply = put(bar_right=["toaster"])
+    check("the bar refuses what it does not have", "toaster" in reply.get("error", ""), reply)
+    parts = {"bar": {"panel_colour": "rgba(e8e4dcff)", "text_colour": "rgba(202020ff)"}, "panel": {"radius_card": 2}}
+    reply = put(parts=parts)
+    check("what is read can be set again", put(**ask({"request": "settings"})["data"])["ok"])
+    check("the bar alone has another colour", at(500, 20) == (0xE8, 0xE4, 0xDC), (reply, at(500, 20)))
+    do("panel", open="control")
+    time.sleep(0.9)
+    shot("parts")
+    check("and the panel keeps its own", at(1890, 60) != (0xE8, 0xE4, 0xDC), at(1890, 60))
+    do("panel", open="control")
+    time.sleep(0.6)
+    put(motion="none")
+    do("panel", open="find")
+    time.sleep(0.25)
+    first = pixels(960, 40, 1, 500)
+    time.sleep(0.5)
+    check("without motion a panel is there at once", first == pixels(960, 40, 1, 500))
+    do("panel", open="find")
+    put(theme="")
+    check("and all of it goes back", rect()["y"] == 50 and at(500, 20) != (0xE8, 0xE4, 0xDC), rect())
+
+
+def dressed(keys):
+    """Icons, the pointer, sounds, both sides of a theme, and what keeps it usable."""
+    lua = os.environ["KNEAD_LUA_DIR"]
+    settings = lambda: ask({"request": "settings"})["data"]
+
+    def put(**values):
+        reply = ask({"request": "set", "values": values})
+        time.sleep(0.9)
+        return reply
+
+    # Icons
+    icons = f"{DATA}/icons"
+    for name, size, colour in (("Odd", "32x32", "00ff00"), ("Base", "scalable", "ff00ff")):
+        os.makedirs(f"{icons}/{name}/{size}/apps")
+        with open(f"{icons}/{name}/index.theme", "w") as f:
+            f.write(f"[Icon Theme]\nName={name}\nInherits={'Base' if name == 'Odd' else 'hicolor'}\n")
+            f.write(f"Directories={size}/apps\n\n[{size}/apps]\nContext=Applications\nSize=32\nType=Fixed\n")
+        with open(f"{icons}/{name}/{size}/apps/{'kitty' if name == 'Odd' else 'zzicon'}.svg", "w") as f:
+            f.write(f'<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="#{colour}"/></svg>')
+    with open(DATA + "/applications/zzicon.desktop", "w") as f:
+        f.write("[Desktop Entry]\nType=Application\nName=Zzicon\nIcon=zzicon\nExec=true\n")
+    reply = put(icon_theme="Odd")
+    for query, colour, what in (("kitty", (0, 255, 0), "an icon theme is used"), ("zzicon", (255, 0, 255), "and the one it builds on")):
+        do("panel", open="find")
+        time.sleep(0.7)
+        write(keys, query)
+        time.sleep(0.7)
+        shot(f"icons-{query}")
+        seen = {p for row in pixels(600, 40, 300, 400) for p in row}
+        check(what, colour in seen, reply)
+        do("panel", open="find")
+        time.sleep(0.6)
+
+    # The shell's own icons
+    before = pixels(195, 5, 40, 30)
+    put(glyphs={"search": "M4 4h16v16H4z"})
+    check("the shell's icons can be redrawn", pixels(195, 5, 40, 30) != before)
+    check("but only with drawings", not put(glyphs={"search": "<svg>"})["ok"])
+
+    # The pointer. Not drawn by Knead itself while it runs in a window.
+    seen = f"{HOME}/pointer"
+    put(pointer_theme="Odd", pointer_size=96)
+    do("exec", command=f"echo $XCURSOR_THEME $XCURSOR_SIZE > {seen}")
+    time.sleep(0.6)
+    said = open(seen).read().split() if os.path.exists(seen) else None
+    check("and new apps are told", said == ["Odd", "96"], said)
+
+    # Sounds
+    played = lambda: open(os.environ["PLAYED"]).read().splitlines() if os.path.exists(os.environ["PLAYED"]) else []
+    notify("-t", "1500", "Silent")
+    time.sleep(0.5)
+    check("there are no sounds unless a theme is chosen", not played(), played())
+    os.makedirs(f"{DATA}/sounds/Odd/stereo")
+    for name in ("message-new-instant", "mine"):
+        open(f"{DATA}/sounds/Odd/stereo/{name}.oga", "w").close()
+    put(sound_theme="Odd", sound_volume=0.5, sounds={"urgent": "mine"})
+    first = notify("-p", "-t", "1500", "Heard").strip()
+    time.sleep(0.5)
+    notify("-r", first, "-t", "1500", "Changed")
+    notify("-t", "1500", "-h", "boolean:suppress-sound:true", "Hush")
+    time.sleep(0.5)
+    check("a notification is heard once", [p.split("/")[-1] for p in played()] == ["message-new-instant.oga"], played())
+    check("as loud as asked", played() and "--volume 0.5" in played()[0], played())
+    notify("-u", "critical", "-t", "1500", "Loud")
+    time.sleep(0.5)
+    check("and an urgent one with a sound of its own", played()[-1].endswith("/mine.oga"), played())
+    do("panel", open="clock")
+    time.sleep(0.7)
+    do("panel", open="clock")
+    time.sleep(0.5)
+
+    # Both sides of a theme
+    with open(f"{lua}/themes/sides.json", "w") as f:
+        json.dump({
+            "radius": {"card": 3},
+            "light": {"panel_colour": "rgba(f4efe6ff)", "text_colour": "rgba(b0b0b0ff)"},
+            "dark": {"panel_colour": "rgba(101820ff)"},
+        }, f)
+    time.sleep(1)
+    put(theme="sides", tone="dark")
+    check("a theme has a dark side", settings()["panel_colour"] == "rgba(101820ff)" and not settings()["day"])
+    put(tone="light")
+    now = settings()
+    check("and a light one", now["panel_colour"] == "rgba(f4efe6ff)" and now["day"], now["panel_colour"])
+    check("with the rest of it kept", now["theme"] == "sides" and now["radius_card"] == 3)
+    check("weak text is made readable", now["text_colour"] != "rgba(b0b0b0ff)", now["text_colour"])
+    shot("sides-light")
+    put(contrast=1)
+    check("unless the theme says not to", settings()["text_colour"] == "rgba(b0b0b0ff)")
+
+    # Sizes
+    put(theme="", tone="dark")
+    keys.move(700, 600)
+    keys.click(1892, 3)
+    time.sleep(0.8)
+    check("a press just beside a small thing counts", at_panel(), at_panel())
+    do("panel", open="control")
+    time.sleep(0.6)
+    put(touch_target=0)
+    keys.click(1892, 3)
+    time.sleep(0.8)
+    check("but not without that room", not at_panel())
+    put(bar_height=60, size_bar_item=48, size_button=48, size_row=60, icon_line=3)
+    do("panel", open="control")
+    time.sleep(0.9)
+    shot("large")
+    do("panel", open="control")
+    time.sleep(0.6)
+    put(theme="")
+    keys.move(700, 600)
+
+
+def at_panel():
+    """The control panel is open at the right, below where notifications are."""
+    return pixels(1890, 300, 1, 1)[0][0] not in ((0x20, 0x50, 0x60), (0x60, 0x20, 0x50))
+
+
 def main():
     global BREADD
     BREADD = Breadd()
@@ -634,6 +825,8 @@ def main():
     breadds(keys)
     recording(keys)
     bar(keys)
+    arranged(keys)
+    dressed(keys)
     wallpapers(keys)
 
     pid = subprocess.check_output(["pgrep", "-n", "bread-shell"], text=True).strip()

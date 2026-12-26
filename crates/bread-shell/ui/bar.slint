@@ -4,6 +4,7 @@ import { Theme } from "theme.slint";
 export struct Space {
     windows: int,
     active: bool,
+    name: string,
 }
 
 component Cell inherits Rectangle {
@@ -15,7 +16,7 @@ component Cell inherits Rectangle {
     in property <bool> open;
     in property <bool> filled;
     callback clicked(length);
-    height: 30px;
+    height: Theme.size-bar-item;
     border-radius: Theme.radius-control;
     background: open || press.has-hover ? Theme.raise2 : filled ? Theme.raise : transparent;
     accessible-role: button;
@@ -28,12 +29,12 @@ component Cell inherits Rectangle {
         if root.icon != "": VerticalLayout { alignment: center; Glyph { name: root.icon; picture: root.picture; tint: root.tint; } }
         if root.text != "": Words { text: root.text; color: root.tint; }
     }
-    press := Press { clicked => { root.clicked(root.absolute-position.x + root.width / 2); } }
+    press := Press { y: (parent.height - self.height) / 2; height: max(parent.height, Theme.touch-target); clicked => { root.clicked(root.absolute-position.x + root.width / 2); } }
 }
 
 component Placed inherits Rectangle {
     in property <Widget> widget;
-    height: 30px;
+    height: Theme.size-bar-item;
     accessible-role: text;
     accessible-label: widget.label;
     HorizontalLayout {
@@ -43,46 +44,220 @@ component Placed inherits Rectangle {
     }
 }
 
-export component Bar inherits Window {
-    in property <[Space]> spaces;
+// What the bar shows, for whichever side each thing is on.
+export global Showing {
+    in-out property <[Space]> spaces;
     // Counting from 0.
-    in property <int> active;
-    in property <[Item]> shelf;
-    in property <int> held;
-    in property <string> clock;
-    in property <string> date;
-    in property <int> count;
-    in property <bool> quiet;
-    in property <string> media;
-    in property <bool> playing;
-    in property <[Widget]> by-spaces;
-    in property <[Widget]> before-clock;
-    in property <[Widget]> after-clock;
-    in property <[Widget]> by-stats;
-    in property <string> vitals;
-    in property <string> wifi: "wifi";
-    in property <bool> bluetooth;
-    in property <string> battery;
-    in property <bool> low;
-    in property <[Item]> live;
+    in-out property <int> active;
+    in-out property <[Item]> shelf;
+    in-out property <int> held;
+    in-out property <string> clock;
+    in-out property <string> date;
+    in-out property <int> count;
+    in-out property <bool> quiet;
+    in-out property <string> media;
+    in-out property <bool> playing;
+    in-out property <[Widget]> by-spaces;
+    in-out property <[Widget]> before-clock;
+    in-out property <[Widget]> after-clock;
+    in-out property <[Widget]> by-stats;
+    in-out property <string> vitals;
+    in-out property <string> wifi: "wifi";
+    in-out property <bool> bluetooth;
+    in-out property <string> battery;
+    in-out property <bool> low;
+    in-out property <[Item]> live;
     // Shown in place of the clock while the volume or brightness changes.
-    in property <bool> leveling;
-    in property <float> level;
-    in property <string> level-icon;
-    in property <string> level-text;
-    in property <string> open;
-    in property <bool> automations;
+    in-out property <bool> leveling;
+    in-out property <float> level;
+    in-out property <string> level-icon;
+    in-out property <string> level-text;
+    in-out property <string> open;
+    in-out property <bool> automations;
     // Something that can be dropped here is above.
-    in property <bool> catching;
+    in-out property <bool> catching;
     // What was clicked, and where its middle is.
     callback pressed(string, length);
+}
+
+// One thing in the bar, by name.
+component Thing inherits HorizontalLayout {
+    in property <string> name;
+    spacing: Theme.space-tight;
+    if root.name == "workspaces": HorizontalLayout {
+        spacing: Theme.space-adjacent;
+        for item[i] in Showing.spaces: Rectangle {
+            width: max(item.active ? 46px : 30px, item.name == "" ? 0px : title.preferred-width + 20px);
+            height: Theme.size-bar-item;
+            border-radius: Theme.radius-control;
+            background: item.active ? Theme.accent : touch.has-hover ? Theme.raise2 : transparent;
+            accessible-role: button;
+            accessible-label: "Workspace " + (i + 1) + (item.name == "" ? "" : ", " + item.name);
+            accessible-action-default => { Act.run("space:" + (i + 1)); }
+            title := Words {
+                y: 0;
+                width: 100%;
+                height: Theme.size-bar-item - 4px;
+                horizontal-alignment: center;
+                text: item.name == "" ? i + 1 : item.name;
+                color: item.active ? Theme.on : Theme.mute;
+            }
+            HorizontalLayout {
+                width: 100%;
+                y: Theme.size-bar-item - 7px;
+                height: 3px;
+                spacing: Theme.space-adjacent;
+                alignment: center;
+                for _ in min(item.windows, 5): Rectangle {
+                    width: 3px;
+                    border-radius: Theme.radius-dot;
+                    background: item.active ? Theme.on : Theme.mute;
+                }
+            }
+            touch := Press {
+                y: (parent.height - self.height) / 2;
+                height: max(parent.height, Theme.touch-target);
+                clicked => { Act.run("space:" + (i + 1)); }
+                changed has-hover => { Act.run(self.has-hover ? "peek:" + (i + 1) : "peek:"); }
+            }
+        }
+    }
+    if root.name == "search": Cell { icon: "search"; label: "Search"; open: Showing.open == "find"; clicked(x) => { Showing.pressed("find", x); } }
+    for widget in root.name == "right_of_workspaces" ? Showing.by-spaces : []: Placed { widget: widget; }
+    if root.name == "media" && (Showing.media != ""): Cell {
+        icon: Showing.playing ? "music" : "play";
+        text: Showing.media;
+        open: Showing.open == "media";
+        clicked(x) => { Showing.pressed("media", x); }
+    }
+    for item in root.name == "shelf" ? Showing.shelf : []: Cell {
+        icon: item.icon;
+        picture: item.picture;
+        label: "Bring back " + item.title;
+        tint: Theme.accent;
+        filled: true;
+        clicked => { Act.run("show:" + item.id); }
+    }
+    if root.name == "held" && (Showing.held > 0 || Showing.catching): Cell {
+        icon: "tray";
+        text: Showing.catching ? "Drop here to keep it" : Showing.held;
+        tint: Showing.catching ? Theme.accent : Theme.fg;
+        label: "Drop shelf";
+        filled: true;
+        open: Showing.open == "hold" || Showing.catching;
+        clicked(x) => { Showing.pressed("hold", x); }
+    }
+    for item in root.name == "live" ? Showing.live : []: Cell {
+        icon: item.icon;
+        text: item.title;
+        filled: true;
+        open: Showing.open == "live:" + item.id;
+        clicked(x) => { Showing.pressed("live:" + item.id, x); }
+    }
+    for widget in root.name == "left_of_clock" ? Showing.before-clock : []: Placed { widget: widget; }
+    if root.name == "clock" && (Showing.leveling): Rectangle {
+        width: 230px;
+        HorizontalLayout {
+            padding-left: Theme.space-large;
+            padding-right: Theme.space-large;
+            spacing: Theme.space-large;
+            VerticalLayout { alignment: center; Glyph { name: Showing.level-icon; } }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Rectangle {
+                    height: 6px;
+                    border-radius: Theme.radius-bar;
+                    background: Theme.raise2;
+                    Rectangle {
+                        x: 0;
+                        width: parent.width * clamp(Showing.level, 0, 1);
+                        border-radius: Theme.radius-bar;
+                        background: Theme.accent;
+                    }
+                }
+            }
+            Words { text: Showing.level-text; width: 44px; horizontal-alignment: right; }
+        }
+    }
+    if root.name == "clock" && (!Showing.leveling): clock-cell := Rectangle {
+        border-radius: Theme.radius-control;
+        background: Showing.open == "clock" || clock-press.has-hover ? Theme.raise2 : transparent;
+        accessible-role: button;
+        accessible-label: Showing.clock + ", " + Showing.date + ", " + Showing.count + " notifications";
+        HorizontalLayout {
+            padding-left: Theme.space-wide;
+            padding-right: Theme.space-wide;
+            spacing: Theme.space-medium;
+            Words { text: Showing.clock; font-size: Theme.text-clock; }
+            Words { text: Showing.date; color: Theme.mute; }
+            if Showing.quiet: VerticalLayout { alignment: center; Glyph { name: "moon"; } }
+            if Showing.count > 0: VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 18px;
+                    width: max(18px, badge.preferred-width + 10px);
+                    border-radius: Theme.radius-chip;
+                    background: Theme.accent;
+                    badge := Words { text: Showing.count; color: Theme.on; font-size: Theme.text-badge; horizontal-alignment: center; }
+                }
+            }
+        }
+        clock-press := Press {
+            y: (parent.height - self.height) / 2;
+            height: max(parent.height, Theme.touch-target);
+            clicked => { Showing.pressed("clock", clock-cell.absolute-position.x + clock-cell.width / 2); }
+        }
+    }
+    for widget in root.name == "right_of_clock" ? Showing.after-clock : []: Placed { widget: widget; }
+    if root.name == "automations" && (Showing.automations): Cell { icon: "bolt"; label: "Automations"; open: Showing.open == "auto" || Showing.open == "log" || Showing.open == "build"; clicked(x) => { Showing.pressed("auto", x); } }
+    for widget in root.name == "left_of_stats" ? Showing.by-stats : []: Placed { widget: widget; }
+    if root.name == "system": Cell { icon: "cpu"; text: Showing.vitals; label: "System, " + Showing.vitals; open: Showing.open == "system"; clicked(x) => { Showing.pressed("system", x); } }
+    if root.name == "bluetooth": Cell { icon: "bt"; label: "Bluetooth"; tint: Showing.bluetooth ? Theme.fg : Theme.mute; open: Showing.open == "bt"; clicked(x) => { Showing.pressed("bt", x); } }
+    if root.name == "wifi": Cell { icon: Showing.wifi; label: "Wi-Fi"; open: Showing.open == "wifi"; clicked(x) => { Showing.pressed("wifi", x); } }
+    if root.name == "battery" && (Showing.battery != ""): Cell { text: Showing.battery; label: "Battery, " + Showing.battery; tint: Showing.low ? Theme.red : Theme.fg; open: Showing.open == "power"; clicked(x) => { Showing.pressed("system", x); } }
+    if root.name == "control": Cell { icon: "panel"; label: "Control panel"; open: Showing.open == "control"; clicked(x) => { Showing.pressed("control", x); } }
+}
+
+export component Bar inherits Window {
+    // The names of what is on each side.
+    in-out property <[string]> left;
+    in-out property <[string]> middle;
+    in-out property <[string]> right;
+    in-out property <[Space]> spaces <=> Showing.spaces;
+    in-out property <int> active <=> Showing.active;
+    in-out property <[Item]> shelf <=> Showing.shelf;
+    in-out property <int> held <=> Showing.held;
+    in-out property <string> clock <=> Showing.clock;
+    in-out property <string> date <=> Showing.date;
+    in-out property <int> count <=> Showing.count;
+    in-out property <bool> quiet <=> Showing.quiet;
+    in-out property <string> media <=> Showing.media;
+    in-out property <bool> playing <=> Showing.playing;
+    in-out property <[Widget]> by-spaces <=> Showing.by-spaces;
+    in-out property <[Widget]> before-clock <=> Showing.before-clock;
+    in-out property <[Widget]> after-clock <=> Showing.after-clock;
+    in-out property <[Widget]> by-stats <=> Showing.by-stats;
+    in-out property <string> vitals <=> Showing.vitals;
+    in-out property <string> wifi <=> Showing.wifi;
+    in-out property <bool> bluetooth <=> Showing.bluetooth;
+    in-out property <string> battery <=> Showing.battery;
+    in-out property <bool> low <=> Showing.low;
+    in-out property <[Item]> live <=> Showing.live;
+    in-out property <bool> leveling <=> Showing.leveling;
+    in-out property <float> level <=> Showing.level;
+    in-out property <string> level-icon <=> Showing.level-icon;
+    in-out property <string> level-text <=> Showing.level-text;
+    in-out property <string> open <=> Showing.open;
+    in-out property <bool> automations <=> Showing.automations;
+    in-out property <bool> catching <=> Showing.catching;
 
     title: "Bar";
     background: transparent;
     default-font-family: Theme.font;
     preferred-height: Theme.bar-height;
-    // Over and under everything in it, which is 30 tall.
-    property <length> above: max(0px, (Theme.bar-height - 30px) / 2);
+    // Over and under everything in it.
+    property <length> above: max(0px, (Theme.bar-height - Theme.size-bar-item) / 2);
 
     HorizontalLayout {
         padding-top: root.above;
@@ -91,135 +266,16 @@ export component Bar inherits Window {
         padding-right: Theme.space-compact;
         spacing: Theme.space-tight;
         alignment: start;
-        Rectangle {
-            width: root.spaces.length * 32px + 14px;
-            for item[i] in root.spaces: Rectangle {
-                x: i * 32px + (root.active < i ? 16px : 0px);
-                width: item.active ? 46px : 30px;
-                height: 30px;
-                border-radius: Theme.radius-control;
-                background: item.active ? Theme.accent : touch.has-hover ? Theme.raise2 : transparent;
-                accessible-role: button;
-                accessible-label: "Workspace " + (i + 1);
-                accessible-action-default => { Act.run("space:" + (i + 1)); }
-                Words {
-                    y: 0;
-                    height: 26px;
-                    horizontal-alignment: center;
-                    text: i + 1;
-                    color: item.active ? Theme.on : Theme.mute;
-                }
-                HorizontalLayout {
-                    y: 23px;
-                    height: 3px;
-                    spacing: Theme.space-adjacent;
-                    alignment: center;
-                    for _ in min(item.windows, 5): Rectangle {
-                        width: 3px;
-                        border-radius: Theme.radius-dot;
-                        background: item.active ? Theme.on : Theme.mute;
-                    }
-                }
-                touch := Press {
-                    clicked => { Act.run("space:" + (i + 1)); }
-                    changed has-hover => { Act.run(self.has-hover ? "peek:" + (i + 1) : "peek:"); }
-                }
-            }
-        }
-        Cell { icon: "search"; label: "Search"; open: root.open == "find"; clicked(x) => { root.pressed("find", x); } }
-        for widget in root.by-spaces: Placed { widget: widget; }
-        if root.media != "": Cell {
-            icon: root.playing ? "music" : "play";
-            text: root.media;
-            open: root.open == "media";
-            clicked(x) => { root.pressed("media", x); }
-        }
-        for item in root.shelf: Cell {
-            icon: item.icon;
-            picture: item.picture;
-            label: "Bring back " + item.title;
-            tint: Theme.accent;
-            filled: true;
-            clicked => { Act.run("show:" + item.id); }
-        }
-        if root.held > 0 || root.catching: Cell {
-            icon: "tray";
-            text: root.catching ? "Drop here to keep it" : root.held;
-            tint: root.catching ? Theme.accent : Theme.fg;
-            label: "Drop shelf";
-            filled: true;
-            open: root.open == "hold" || root.catching;
-            clicked(x) => { root.pressed("hold", x); }
-        }
+        for name in root.left: Thing { name: name; }
     }
 
-    middle := HorizontalLayout {
+    HorizontalLayout {
         x: (parent.width - self.width) / 2;
         width: self.preferred-width;
         padding-top: root.above;
         padding-bottom: root.above;
         spacing: Theme.space-snug;
-        for item in root.live: Cell {
-            icon: item.icon;
-            text: item.title;
-            filled: true;
-            open: root.open == "live:" + item.id;
-            clicked(x) => { root.pressed("live:" + item.id, x); }
-        }
-        for widget in root.before-clock: Placed { widget: widget; }
-        if root.leveling: Rectangle {
-            width: 230px;
-            HorizontalLayout {
-                padding-left: Theme.space-large;
-                padding-right: Theme.space-large;
-                spacing: Theme.space-large;
-                VerticalLayout { alignment: center; Glyph { name: root.level-icon; } }
-                VerticalLayout {
-                    alignment: center;
-                    horizontal-stretch: 1;
-                    Rectangle {
-                        height: 6px;
-                        border-radius: Theme.radius-bar;
-                        background: Theme.raise2;
-                        Rectangle {
-                            x: 0;
-                            width: parent.width * clamp(root.level, 0, 1);
-                            border-radius: Theme.radius-bar;
-                            background: Theme.accent;
-                        }
-                    }
-                }
-                Words { text: root.level-text; width: 44px; horizontal-alignment: right; }
-            }
-        }
-        if !root.leveling: clock-cell := Rectangle {
-            border-radius: Theme.radius-control;
-            background: root.open == "clock" || clock-press.has-hover ? Theme.raise2 : transparent;
-            accessible-role: button;
-            accessible-label: root.clock + ", " + root.date + ", " + root.count + " notifications";
-            HorizontalLayout {
-                padding-left: Theme.space-wide;
-                padding-right: Theme.space-wide;
-                spacing: Theme.space-medium;
-                Words { text: root.clock; font-size: Theme.text-clock; }
-                Words { text: root.date; color: Theme.mute; }
-                if root.quiet: VerticalLayout { alignment: center; Glyph { name: "moon"; } }
-                if root.count > 0: VerticalLayout {
-                    alignment: center;
-                    Rectangle {
-                        height: 18px;
-                        width: max(18px, badge.preferred-width + 10px);
-                        border-radius: Theme.radius-chip;
-                        background: Theme.accent;
-                        badge := Words { text: root.count; color: Theme.on; font-size: Theme.text-badge; horizontal-alignment: center; }
-                    }
-                }
-            }
-            clock-press := Press {
-                clicked => { root.pressed("clock", clock-cell.absolute-position.x + clock-cell.width / 2); }
-            }
-        }
-        for widget in root.after-clock: Placed { widget: widget; }
+        for name in root.middle: Thing { name: name; }
     }
 
     HorizontalLayout {
@@ -229,13 +285,6 @@ export component Bar inherits Window {
         padding-right: Theme.space-large;
         spacing: Theme.space-tight;
         alignment: end;
-        if root.automations: Cell { icon: "bolt"; label: "Automations"; open: root.open == "auto" || root.open == "log" || root.open == "build"; clicked(x) => { root.pressed("auto", x); } }
-        for widget in root.by-stats: Placed { widget: widget; }
-        Cell { icon: "cpu"; text: root.vitals; label: "System, " + root.vitals; open: root.open == "system"; clicked(x) => { root.pressed("system", x); } }
-        Cell { icon: "bt"; label: "Bluetooth"; tint: root.bluetooth ? Theme.fg : Theme.mute; open: root.open == "bt"; clicked(x) => { root.pressed("bt", x); } }
-        Cell { icon: root.wifi; label: "Wi-Fi"; open: root.open == "wifi"; clicked(x) => { root.pressed("wifi", x); } }
-        if root.battery != "": Cell { text: root.battery; label: "Battery, " + root.battery; tint: root.low ? Theme.red : Theme.fg; open: root.open == "power"; clicked(x) => { root.pressed("system", x); } }
-        Cell { icon: "panel"; label: "Control panel"; open: root.open == "control"; clicked(x) => { root.pressed("control", x); } }
+        for name in root.right: Thing { name: name; }
     }
-
 }

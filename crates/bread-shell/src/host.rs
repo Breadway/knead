@@ -139,6 +139,8 @@ pub struct Host<A: App> {
     /// The size of the screen being used, which panels open on.
     pub width: i32,
     pub height: i32,
+    /// The bar is at the bottom.
+    low: bool,
 }
 
 pub fn run<A: App>(
@@ -172,6 +174,7 @@ pub fn run<A: App>(
         held: Modifiers::default(),
         width: 1920,
         height: 1080,
+        low: false,
     };
     // The screens have to be known before the first bar is made.
     let mut queue = queue;
@@ -295,20 +298,25 @@ impl<A: App> Host<A> {
             configured: false,
         };
         use_scale(window, self.scale);
-        surface.arrange();
+        surface.arrange(self.low);
         surface.layer.commit();
         self.surfaces.push(surface);
         window.request_redraw();
         Ok(())
     }
 
-    /// Change how tall the bars are, keeping their exclusive zone in step.
-    pub fn set_bar_height(&mut self, height: u32) {
+    /// Change how tall the bars are and which edge everything hangs from.
+    pub fn set_bar(&mut self, height: u32, low: bool) {
+        let turned = self.low != low;
+        self.low = low;
         for s in &mut self.surfaces {
-            if s.place == Place::Bar && s.size.1 != height {
+            let taller = s.place == Place::Bar && s.size.1 != height;
+            if taller {
                 s.size.1 = height;
                 s.layer.set_exclusive_zone(height as i32);
-                s.layer.set_size(0, height);
+            }
+            if taller || turned {
+                s.arrange(low);
                 s.layer.commit();
                 s.window.request_redraw();
             }
@@ -322,7 +330,7 @@ impl<A: App> Host<A> {
         {
             let moved = s.size == size;
             (s.place, s.size) = (place, size);
-            s.arrange();
+            s.arrange(self.low);
             if moved && s.configured {
                 s.layer.commit();
             } else {
@@ -384,13 +392,14 @@ impl<A: App> Host<A> {
 }
 
 impl Surface {
-    fn arrange(&self) {
+    fn arrange(&self, low: bool) {
+        let edge = if low { Anchor::BOTTOM } else { Anchor::TOP };
         let (anchor, left) = match self.place {
             Place::Whole => (Anchor::all(), 0),
             Place::At(x, _) => (Anchor::TOP | Anchor::LEFT, x),
-            Place::Bar => (Anchor::TOP | Anchor::LEFT | Anchor::RIGHT, 0),
-            Place::Left(x) => (Anchor::TOP | Anchor::LEFT, x),
-            Place::Right => (Anchor::TOP | Anchor::RIGHT, 0),
+            Place::Bar => (edge | Anchor::LEFT | Anchor::RIGHT, 0),
+            Place::Left(x) => (edge | Anchor::LEFT, x),
+            Place::Right => (edge | Anchor::RIGHT, 0),
             Place::Bottom => (Anchor::BOTTOM, 0),
         };
         self.layer.set_anchor(anchor);

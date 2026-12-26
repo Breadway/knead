@@ -11,8 +11,9 @@ use std::{
 
 use anyhow::{Context, Result, anyhow};
 use knead_core::{
-    Action, Rect, WindowId, World,
+    Action, Rect, WindowId, WorkspaceRef, World,
     config::{Bind, Look},
+    world::Opening,
 };
 use knead_ipc::Stats;
 use knead_render::{Blur, Display as Canvas, Effects, Nested, Shadow};
@@ -113,8 +114,13 @@ pub struct Knead {
 
     pub world: World,
     pub windows: HashMap<WindowId, Window>,
+    pub rules: knead_core::rules::Rules,
+    /// The ones that rules have drawn differently.
+    pub drawn: HashMap<WindowId, crate::rules::Drawn>,
     /// Windows that exist but have not shown anything yet.
     pub waiting: Vec<Window>,
+    /// The names of workspaces as last written down, once they were read.
+    pub names: Option<crate::names::Names>,
     next_id: u64,
     pub binds: Vec<Bind>,
     pub scripts: Scripts,
@@ -126,7 +132,7 @@ pub struct Knead {
     /// A workspace shown small in the panel, and where in the panel.
     pub preview_of: Option<(usize, Rect)>,
     /// The mouse is where a hidden bar would be.
-    pub at_top: bool,
+    pub at_bar: bool,
     /// An app has something in the mouse's hand, and perhaps a picture of it.
     pub carrying: Option<Option<WlSurface>>,
     pub restoring: Vec<Restoring>,
@@ -297,7 +303,10 @@ impl Knead {
             signal: events.get_signal(),
             world: World::new(Rect::new(0.0, 0.0, 1.0, 1.0), Look::default()),
             windows: HashMap::new(),
+            rules: knead_core::rules::Rules::usual(),
+            drawn: HashMap::new(),
             waiting: Vec::new(),
+            names: None,
             next_id: 1,
             binds: Vec::new(),
             scripts: Scripts::default(),
@@ -307,7 +316,7 @@ impl Knead {
             x11: X11::default(),
             xwayland_shell: XWaylandShellState::new::<Self>(&dh),
             preview_of: None,
-            at_top: false,
+            at_bar: false,
             carrying: None,
             restoring: Vec::new(),
             memory: crate::session::Memory::default(),
@@ -407,6 +416,7 @@ impl Knead {
             clear: look.panel,
             font: look.theme.font.clone(),
             curve: look.theme.curve,
+            pointer: (look.pointer_theme.clone(), look.theme.pointer_size as u32),
         });
         self.on_each(Self::queue_redraw);
     }
@@ -541,6 +551,12 @@ impl Knead {
     pub fn show_window(&mut self, window: Window, float: Option<(f64, f64)>) {
         let id = WindowId(self.next_id);
         self.next_id += 1;
+        let ruling = self.ruling(&window);
+        let how = Opening {
+            quiet: ruling.focus == Some(false),
+            pinned: ruling.pin == Some(true),
+            at: ruling.position,
+        };
         window.with_surfaces(|surface, _| self.output.enter(surface));
         self.windows.insert(id, window);
         let from = self.held.pressed_at.map_or_else(
@@ -550,8 +566,13 @@ impl Knead {
             },
             |p| knead_core::Point { x: p.x, y: p.y },
         );
-        self.world.open(id, float, Some(from));
-        self.place_in_scene(id);
+        // Those that closed have faded out by now.
+        self.drawn.retain(|id, _| self.windows.contains_key(id));
+        self.world.open_as(id, float, Some(from), how);
+        self.redress(id);
+        if !self.place_in_scene(id) {
+            self.send_by_rule(id);
+        }
         self.changed();
         self.refocus();
     }
@@ -567,17 +588,9 @@ impl Knead {
         Some(window)
     }
 
-    pub fn border(&self) -> f64 {
-        self.world.look.border
-    }
-
     /// The size an app should draw at, inside its border.
-    pub fn content_size(&self, rect: Rect, bare: bool) -> (i32, i32) {
-        let r = if bare {
-            rect
-        } else {
-            rect.inset(self.border())
-        };
+    pub fn content_size(rect: Rect, border: f64) -> (i32, i32) {
+        let r = rect.inset(border);
         (r.w.round() as i32, r.h.round() as i32)
     }
 
@@ -603,7 +616,8 @@ impl Knead {
                 continue;
             };
             let fullscreen = self.world.is_fullscreen(*id);
-            let size = self.content_size(rect, fullscreen);
+            let border = if fullscreen { 0.0 } else { self.border_of(*id) };
+            let size = Self::content_size(rect, border);
             let floating = self.world.is_floating(*id);
             toplevel.with_pending_state(|state| {
                 state.size = Some(size.into());
@@ -645,7 +659,7 @@ impl Knead {
         }
     }
 
-    fn lay_out(&mut self, action: &Action) -> Result<(), String> {
+    pub fn lay_out(&mut self, action: &Action) -> Result<(), String> {
         self.world.apply(action)?;
         self.changed();
         self.refocus();
@@ -703,6 +717,14 @@ impl Knead {
                 }
                 self.lay_out(action)?;
             }
+            Action::NameWorkspace { name } => self.name_workspace(name)?,
+            Action::Focus {
+                direction: None,
+                workspace: Some(WorkspaceRef::Named(name)),
+            } => self.go_to_named(name, false)?,
+            Action::Move {
+                workspace: WorkspaceRef::Named(name),
+            } => self.go_to_named(name, true)?,
             Action::Focus {
                 direction: Some(to),
                 workspace: None,
@@ -799,11 +821,22 @@ impl Knead {
         display.map_or(String::new(), |n| format!(":{n}"))
     }
 
+    /// For apps that draw the pointer themselves.
+    fn pointer_for_apps(&self) -> Vec<(&'static str, String)> {
+        let look = &self.world.look;
+        let size = look.theme.pointer_size as u32;
+        let theme =
+            (!look.pointer_theme.is_empty()).then(|| ("XCURSOR_THEME", look.pointer_theme.clone()));
+        let size = (size > 0).then(|| ("XCURSOR_SIZE", size.to_string()));
+        theme.into_iter().chain(size).collect()
+    }
+
     pub fn spawn(&self, command: &[String]) {
         // The outer shell exits at once, so nothing is left for us to reap.
         let result = Command::new("sh")
             .args(["-c", "\"$@\" &", "sh"])
             .args(command)
+            .envs(self.pointer_for_apps())
             .env("WAYLAND_DISPLAY", &self.socket)
             .env("KNEAD_SOCKET", self.ipc.path())
             .env("XDG_CURRENT_DESKTOP", "Knead")
@@ -852,7 +885,7 @@ impl Knead {
             let border = if placed.fullscreen {
                 0.0
             } else {
-                self.border()
+                self.border_of(placed.id)
             };
             let content = placed.rect.inset(border);
             let origin = Point::from((content.x, content.y)) - window.geometry().loc.to_f64();
@@ -1102,7 +1135,7 @@ fn is_low_power(file: &File) -> bool {
         .is_ok_and(|n| text[..n].trim_ascii() == b"low-power")
 }
 
-fn set(
+pub fn set(
     state: &mut smithay::wayland::shell::xdg::ToplevelState,
     which: xdg_toplevel::State,
     on: bool,

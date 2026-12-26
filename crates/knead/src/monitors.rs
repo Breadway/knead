@@ -67,6 +67,9 @@ fn entry(all: &Value, name: &str) -> Entry {
     let Some(entry) = found.and_then(|a| a.iter().find(|m| m["output"] == name)) else {
         return Entry::default();
     };
+    if entry["vrr"].as_f64().is_some_and(|v| v != 0.0) {
+        tracing::warn!("monitors.json: vrr is not supported yet, so {name} goes without");
+    }
     let mode = entry["mode"].as_str().and_then(mode);
     let scale = match &entry["scale"] {
         Value::String(text) => text.parse().ok(),

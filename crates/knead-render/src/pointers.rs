@@ -17,6 +17,8 @@ pub(crate) struct Shape {
 }
 
 pub(crate) struct Pointers {
+    /// What these were made for.
+    pub asked: (String, u32),
     theme: CursorTheme,
     size: u32,
     /// By name, and size in pixels.
@@ -24,13 +26,14 @@ pub(crate) struct Pointers {
 }
 
 impl Pointers {
-    pub fn new() -> Self {
-        let name = std::env::var("XCURSOR_THEME").unwrap_or_else(|_| "default".into());
-        let size = std::env::var("XCURSOR_SIZE")
-            .ok()
-            .and_then(|s| s.parse().ok());
+    pub fn new(asked: (String, u32)) -> Self {
+        let name = Some(asked.0.clone()).filter(|n| !n.is_empty());
+        let name = name.or_else(|| std::env::var("XCURSOR_THEME").ok());
+        let usual = || std::env::var("XCURSOR_SIZE").ok()?.parse().ok();
+        let size = Some(asked.1).filter(|s| *s > 0).or_else(usual);
         Self {
-            theme: CursorTheme::load(&name),
+            asked,
+            theme: CursorTheme::load(name.as_deref().unwrap_or("default")),
             size: size.unwrap_or(24).clamp(8, 256),
             shapes: HashMap::new(),
         }
@@ -100,5 +103,18 @@ fn arrow(size: u32) -> Shape {
             None,
         ),
         tip: (0, 0).into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_chosen_size_wins_and_grows_with_the_screen() {
+        let mut pointers = Pointers::new(("no such theme".into(), 96));
+        assert_eq!(pointers.size, 96);
+        pointers.get(CursorIcon::Default, 1.5);
+        assert!(pointers.shapes.contains_key(&("default", 144)));
     }
 }

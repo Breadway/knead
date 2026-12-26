@@ -7,6 +7,7 @@ Run it with: scripts/hidden.sh scripts/smoke.py [SCREENSHOT_DIR]
 import array
 import json
 import os
+import shutil
 import signal
 import socket
 import struct
@@ -21,7 +22,7 @@ OUTER = {
     "WAYLAND_DISPLAY": os.environ["OUTER_DISPLAY"],
 }
 ALT, SHIFT, CTRL = 56, 42, 29
-KEYS = {"q": 16, "f": 33, "h": 35, "l": 38, "v": 47, "1": 2, "2": 3, "right": 106, "a": 30, "w": 17, "s": 31, "o": 24, "g": 34, "tab": 15, "esc": 1, "\n": 28, "3": 4}
+KEYS = {"q": 16, "f": 33, "h": 35, "l": 38, "v": 47, "1": 2, "2": 3, "right": 106, "a": 30, "w": 17, "s": 31, "o": 24, "g": 34, "tab": 15, "esc": 1, "\n": 28, "3": 4, "c": 46, "f2": 60, "f11": 87}
 LEFT, RIGHT = 272, 273
 PID = int(os.environ["KNEAD_PID"])
 
@@ -414,6 +415,252 @@ def arranging(pointer):
     time.sleep(0.8)
 
 
+def helper(name, *args):
+    """Start one of the small apps beside this file."""
+    before = set(windows())
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
+    env = {**os.environ, "GDK_BACKEND": "wayland", "NO_AT_BRIDGE": "1"}
+    app = subprocess.Popen([path, *args], env=env, stderr=subprocess.DEVNULL)
+    apps.append(app)
+    until(f"{name} opens", lambda: len(windows()) == len(before) + 1)
+    time.sleep(0.8)
+    return app, next(iter(set(windows()) - before), None)
+
+
+def leave(app):
+    before = len(windows())
+    app.kill()
+    app.wait()
+    apps.remove(app)
+    until("it leaves", lambda: len(windows()) == before - 1)
+    time.sleep(0.6)
+
+
+def patch(colour, x, y, w, h):
+    """The box around everything of one colour, and how much of it there is."""
+    rows = pixels(x, y, w, h)
+    spots = [(i, j) for j, row in enumerate(rows) for i, p in enumerate(row) if p == colour]
+    if not spots:
+        return None, 0
+    xs, ys = [p[0] for p in spots], [p[1] for p in spots]
+    return (x + min(xs), y + min(ys), x + max(xs), y + max(ys)), len(spots)
+
+
+def menus(pointer):
+    """What apps open, copy and drag."""
+    home = os.environ["HOME"]
+    log = home + "/menus"
+    said = lambda: open(log).read().splitlines() if os.path.exists(log) else []
+    pink, green, yellow = (0xC0, 0x20, 0x60), (0x20, 0xC0, 0x60), (0xC0, 0xA0, 0x20)
+    do("focus", workspace=99)
+    time.sleep(0.8)
+    app, id = helper("menuapp.py", log)
+
+    def open_at(x, y):
+        pointer.move(x, y)
+        pointer.button(RIGHT, 1)
+        pointer.button(RIGHT, 0)
+        time.sleep(0.5)
+
+    size = lambda box: box and (box[2] - box[0], box[3] - box[1])
+    open_at(900, 600)
+    whole, _ = patch(pink, 700, 400, 700, 500)
+    check("a menu opens where it was asked for", whole and abs(whole[0] - 900) < 20 and abs(whole[1] - 600) < 20, whole)
+    pointer.move(whole[0] + 30, (whole[1] + whole[3]) // 2)
+    time.sleep(0.6)
+    inner, _ = patch(green, 700, 400, 900, 500)
+    check("and a menu inside it", inner and inner[0] >= whole[2] - 10, (whole, inner))
+    pointer.tap("esc")
+    pointer.tap("esc")
+    time.sleep(0.4)
+    check("Escape closes them", patch(pink, 700, 400, 700, 500)[1] == 0, said()[-2:])
+
+    open_at(1895, 1180)
+    edge, _ = patch(pink, 1420, 800, 500, 400)
+    shot("menu-edge")
+    check("in a corner the whole menu is on screen", size(edge) == size(whole), (edge, whole))
+    pointer.move(edge[0] + 30, (edge[1] + edge[3]) // 2)
+    time.sleep(0.6)
+    turned, _ = patch(green, 1220, 800, 700, 400)
+    check("and so is the one inside it", size(turned) == size(inner), (turned, inner))
+    pointer.click(edge[0] + 30, edge[1] + 12)
+    time.sleep(0.4)
+    check("a click there chooses", "chose first" in said(), said()[-3:])
+
+    open_at(900, 600)
+    pointer.click(300, 900)
+    time.sleep(0.4)
+    check("a click beside a menu closes it", patch(pink, 700, 400, 700, 500)[1] == 0)
+
+    before_dialog = len(windows())
+    pointer.tap("f2")
+    until("a dialog opens", lambda: len(windows()) == before_dialog + 1)
+    time.sleep(0.8)
+    shot("dialog")
+    asked = windows()[focused()]
+    check("it floats and has the keyboard", asked["floating"] and asked["id"] != id, asked)
+    r, under = asked["rect"], windows()[id]["rect"]
+    middle_of = lambda r: (r["x"] + r["w"] / 2, r["y"] + r["h"] / 2)
+    off = [abs(a - b) for a, b in zip(middle_of(r), middle_of(under))]
+    check("in the middle, at its own size", max(off) < 30 and r["w"] < 700, (r, off))
+    check("it is drawn", patch(yellow, 700, 400, 500, 400)[1] > 5000)
+    pointer.tap("esc")
+    until("Escape closes it", lambda: len(windows()) == before_dialog)
+    check("and the app has the keyboard again", focused() == id, focused())
+
+    # Between two kinds of app, both ways.
+    pasted = home + "/pasted"
+    terminal("paste", script=f"read line; printf %s \"$line\" > {pasted}; printf from-kitty | wl-copy; cat")
+    time.sleep(0.5)
+    mine, theirs = (windows()[i]["rect"] for i in (id, focused()))
+    into = lambda r: (round(r["x"] + r["w"] / 2), round(r["y"] + 18))
+    pointer.click(*into(mine))
+    for key in "wash":
+        pointer.tap(key)
+    pointer.tap("a", CTRL)
+    pointer.tap("c", CTRL)
+    pointer.click(*into(theirs))
+    pointer.tap("v", CTRL, SHIFT)
+    time.sleep(0.4)
+    pointer.tap("\n")
+    until("copied text can be pasted in another app", lambda: os.path.exists(pasted) and open(pasted).read() == "wash", 3)
+    time.sleep(0.6)
+    pointer.click(*into(mine))
+    pointer.tap("a", CTRL)
+    pointer.tap("v", CTRL)
+    until("and the other way round", lambda: "text from-kitty" in said(), 3)
+    leave(apps[-1])
+
+    terminal("beside")
+    beside = windows()[id]["rect"]
+    pointer.click(*into(beside))
+    pointer.tap("f11")
+    until("an app can go full screen by itself", lambda: windows()[id]["fullscreen"], 3)
+    time.sleep(0.8)
+    r = windows()[id]["rect"]
+    check("over all of the screen", (r["x"], r["y"], r["w"], r["h"]) == (0, 0, 1920, 1200), r)
+    check("and is told so", said()[-1] == "full True", said()[-2:])
+    pointer.tap("f11")
+    until("and back again", lambda: not windows()[id]["fullscreen"] and windows()[id]["rect"] == beside, 3)
+    leave(apps[-1])
+    leave(app)
+
+    app, id = helper("menuapp.py", log, "fullscreen")
+    until("or start that way", lambda: windows()[id]["fullscreen"], 2)
+    pointer.tap("f11")
+    until("and leave it", lambda: not windows()[id]["fullscreen"], 3)
+    leave(app)
+
+    # From one window to another.
+    offered, drops = home + "/offered.txt", home + "/dropped"
+    open(offered, "w").close()
+    source, a = helper("dragapp.py", offered, home + "/wrong")
+    target, b = helper("dragapp.py", offered, drops)
+    start, end = (tuple(round(v) for v in middle_of(windows()[i]["rect"])) for i in (a, b))
+    pointer.move(*start)
+    pointer.button(LEFT, 1)
+    pointer.glide(start, end, 30)
+    time.sleep(0.5)
+    shot("dragging-file")
+    pointer.button(LEFT, 0)
+    until("a file can be dragged to another window", lambda: os.path.exists(drops), 3)
+    said_drop = open(drops).read().split() if os.path.exists(drops) else []
+    check("once, and to that one only", said_drop == ["file://" + offered] and not os.path.exists(home + "/wrong"), said_drop)
+    check("the windows stayed where they were", not windows()[a].get("stack") and windows()[a]["rect"]["w"] > 100)
+    pointer.move(end[0] + 9, end[1])
+    check("the keyboard follows the mouse there", focused() == b, focused())
+    pointer.move(*start)
+    check("and back", focused() == a, focused())
+    leave(target)
+    leave(source)
+    do("focus", workspace=1)
+    time.sleep(0.8)
+
+
+def rules(pointer):
+    """How chosen windows open and look."""
+    lua = os.environ["KNEAD_LUA_DIR"]
+    colour = (0xC0, 0x40, 0x20)
+    options = ("--class", "ruled", "-o", "background=#c04020", "-o", "background_opacity=1")
+    error = lambda: ask({"request": "state"})["data"]["config_error"]
+
+    def save(name, text):
+        with open(f"{lua}/{name}.new", "w") as f:
+            f.write(text)
+        os.rename(f"{lua}/{name}.new", f"{lua}/{name}")
+        time.sleep(0.6)
+
+    do("focus", workspace=99)
+    time.sleep(0.8)
+    terminal("ruled", *options)
+    id = focused()
+    r = windows()[id]["rect"]
+    at = lambda: pixels(round(r["x"] + r["w"] / 2), round(r["y"] + r["h"] / 2), 1, 1)[0][0]
+    check("without a rule it is tiled and solid", not windows()[id]["floating"] and at() == colour, at())
+    save("rules.json", '[{ "app": "ruled", "opacity": 0.5, "float": true, "size": [640, 400], "workspace": "Rules" }]')
+    seen = at()
+    check("opacity changes a window that is open", all(abs(a - b) > 20 for a, b in zip(seen[:1], colour[:1])), seen)
+    check("but it stays where it is", not windows()[id]["floating"])
+    leave(apps[-1])
+    terminal("ruled", *options)
+    new = windows()[focused()]
+    size = [new["rect"][k] - 4 for k in "wh"]
+    check("a rule makes it float, at its size", new["floating"] and size == [640, 400], new)
+    names = [s.get("name") for s in spaces()]
+    check("on its own workspace", names[active() - 1] == "Rules", (names, active()))
+    shot("ruled")
+    save("rules.json", '[{ "app": "ruled", "glue": true }]')
+    check("a mistake is reported", "rule 1" in (error() or ""), error())
+    save("rules.json", "[]")
+    check("and gone when it is put right", not error(), error())
+    init = open(f"{lua}/init.lua").read() if os.path.exists(f"{lua}/init.lua") else ""
+    save("init.lua", 'bread.knead.rule({ app = "ruled", float = false, opacity = 1 })')
+    leave(apps[-1])
+    terminal("ruled", *options)
+    check("Lua has rules too", not windows()[focused()]["floating"], error())
+    save("init.lua", init)
+    leave(apps[-1])
+
+    # Kept on top everywhere, out of the way of the keyboard.
+    save("rules.json", """[{ "app": "ruled", "pin": true, "focus": false, "size": [500, 300], "position": [-30, 90],
+        "border_size": 0, "rounding": 0, "shadow": false }]""")
+    terminal("below", "-o", "background=#205060")
+    mine = focused()
+    terminal("ruled", *options)
+    find = lambda: next((w for w in windows().values() if w["pinned"]), None)
+    r = find()["rect"]
+    check("it goes to its place", (r["x"], r["y"], r["w"], r["h"]) == (1920 - 500 - 30, 90, 500, 300), r)
+    corner = lambda: pixels(1390, 90, 1, 1)[0][0]
+    check("without border or corners", corner() == colour, corner())
+    check("or a shadow", len({p for p in pixels(1370, 200, 20, 1)[0]}) == 1)
+    pointer.move(1600, 200)
+    pointer.click(1600, 200)
+    check("and never has the keyboard", focused() == mine, (focused(), mine))
+    do("focus", workspace=1)
+    time.sleep(0.8)
+    check("a pinned window is on every workspace", corner() == colour and active() == 1, corner())
+    do("show", window=mine)
+    time.sleep(0.8)
+    pointer.move(300, 700)
+    do("fullscreen")
+    time.sleep(0.8)
+    shot("pinned-over")
+    check("above a full screen window too", windows()[mine]["fullscreen"] and corner() == colour, corner())
+    do("fullscreen")
+    save("rules.json", '[{ "app": "ruled", "border_size": 6 }]')
+    time.sleep(0.5)
+    check("a border changes at once", corner() != colour, corner())
+    save("rules.json", "[]")
+    leave(apps[-1])
+    do("pin")
+    time.sleep(0.6)
+    check("any window can be pinned", windows()[mine]["pinned"] and windows()[mine]["floating"])
+    leave(apps[-1])
+    do("name_workspace", name="")
+    do("focus", workspace=1)
+    time.sleep(0.8)
+
+
 def locking(pointer):
     """Uses examples/locker.rs, which needs no password."""
     colour = (0x60, 0x20, 0x80)
@@ -500,6 +747,18 @@ def talking():
     do("panel", open="find")
     check("and about the panel", hears("panel")["open"] == "find")
 
+    if shutil.which("bwrap"):
+        # As much of a Flatpak as Knead can see from outside.
+        code = "import os,socket;s=socket.socket(socket.AF_UNIX);s.connect(os.environ['KNEAD_SOCKET']);"
+        code += "s.sendall(b'{\"request\":\"stats\"}\\n');s.settimeout(3);print(len(s.recv(99)))"
+        box = ["bwrap", "--ro-bind", "/usr", "/usr", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64"]
+        box += ["--dev", "/dev", "--proc", "/proc", "--bind", os.environ["XDG_RUNTIME_DIR"], os.environ["XDG_RUNTIME_DIR"]]
+        run = lambda *more: subprocess.run([*box, *more, "/usr/bin/python3", "-c", code], capture_output=True, text=True)
+        heard = run().stdout.strip()
+        check("a program in a box of its own can ask", heard not in ("", "0"), heard)
+        said = run("--dir", "/tmp", "--symlink", "/usr/bin/python3", "/.flatpak-info")
+        check("an app in a sandbox cannot", said.stdout.strip() in ("", "0"), said.stdout + said.stderr[-200:])
+
     slow = socket.socket(socket.AF_UNIX)
     slow.connect(os.environ["KNEAD_SOCKET"])
     slow.sendall(b'{"request":"subscribe"}\n')
@@ -513,6 +772,49 @@ def talking():
     ask({"request": "set", "values": before})
     do("focus", workspace=1)
     time.sleep(0.8)
+
+
+def naming():
+    """A workspace with a name stays, is found by it, and is written down."""
+    kept = os.environ["HOME"] + "/.local/state/knead/workspaces.json"
+    names = lambda: [s.get("name") for s in spaces()]
+    do("focus", workspace=99)
+    time.sleep(0.8)
+    check("a workspace gets a name", do("name_workspace", name="Mail")["ok"] and "Mail" in names(), names())
+    do("focus", workspace=1)
+    time.sleep(1.2)
+    check("and stays while it is empty", "Mail" in names(), names())
+    until("the name is written down", lambda: os.path.exists(kept) and "Mail" in open(kept).read(), 3)
+    check("two cannot have the same", not do("name_workspace", name="Mail")["ok"])
+    check("a number is no name", not do("name_workspace", name="3")["ok"])
+    check("it is found by name", do("focus", workspace="Mail")["ok"] and names()[active() - 1] == "Mail", active())
+    check("but only if it is there", not do("focus", workspace="Post")["ok"])
+    do("name_workspace", name="")
+    do("focus", workspace=1)
+    until("without its name it goes away", lambda: "Mail" not in names(), 4)
+    until("there too", lambda: "Mail" not in open(kept).read(), 3)
+
+
+def following(pointer):
+    """When the keyboard follows the mouse, as BOS Settings can choose."""
+    if len(windows()) < 2:
+        terminal("other")
+    a, b = [w for w in windows().values() if w["rect"]["w"] > 100][:2]
+    spot = lambda w: (round(w["rect"]["x"] + w["rect"]["w"] / 2), round(w["rect"]["y"] + w["rect"]["h"] / 2))
+    before = ask({"request": "settings"})["data"]
+    ask({"request": "set", "values": {"follow_mouse": 1}})
+    pointer.move(*spot(a))
+    pointer.move(*spot(b))
+    check("the keyboard follows the mouse", focused() == b["id"], focused())
+    ask({"request": "set", "values": {"follow_mouse": 2}})
+    pointer.move(*spot(a))
+    check("or stays until a click", focused() == b["id"], focused())
+    pointer.click(*spot(a))
+    check("which moves it", focused() == a["id"], focused())
+    ask({"request": "set", "values": {"follow_mouse": 3}})
+    pointer.click(*spot(b))
+    check("or not even then", focused() == a["id"], focused())
+    ask({"request": "set", "values": before})
 
 
 def effects(pointer):
@@ -640,6 +942,10 @@ def main():
     scripting(pointer)
     arranging(pointer)
     talking()
+    naming()
+    following(pointer)
+    menus(pointer)
+    rules(pointer)
     locking(pointer)
     effects(pointer)
 

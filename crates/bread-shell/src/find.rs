@@ -1,7 +1,7 @@
 //! Search: apps, windows, files, sums, timers and commands.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet, VecDeque},
     fs,
     io::{BufRead, BufReader, Write},
     os::unix::net::UnixStream,
@@ -102,6 +102,9 @@ fn parse(text: &str) -> Option<App> {
     (!app.name.is_empty() && !app.command.is_empty()).then_some(app)
 }
 
+/// How big app icons are kept.
+pub const ICON: i32 = 48;
+
 pub fn apps() -> Vec<App> {
     let mut found: HashMap<String, Option<App>> = HashMap::new();
     for dir in data_dirs() {
@@ -134,13 +137,80 @@ pub fn apps() -> Vec<App> {
     apps
 }
 
-/// breadbox keeps every app's icon as a small PNG.
-pub fn icon_file(name: &str) -> Option<PathBuf> {
+/// The folders of a theme in `kind`, such as `icons`, and then of the ones it
+/// builds on.
+fn theme_folders(kind: &str, name: &str) -> Vec<PathBuf> {
+    let mut places: Vec<PathBuf> = data_dirs().iter().map(|d| d.join(kind)).collect();
+    places.push(home().join(format!(".{kind}")));
+    let mut found: Vec<PathBuf> = Vec::new();
+    let mut names = VecDeque::from([name.to_owned()]);
+    let mut seen = HashSet::new();
+    while let Some(name) = names.pop_front() {
+        // The usual one is where everything ends up anyway.
+        if name.is_empty() || name == "hicolor" || !seen.insert(name.clone()) {
+            continue;
+        }
+        for folder in places.iter().map(|p| p.join(&name)).filter(|f| f.is_dir()) {
+            let index = fs::read_to_string(folder.join("index.theme")).unwrap_or_default();
+            let more = index.lines().find_map(|l| l.strip_prefix("Inherits="));
+            names.extend(more.unwrap_or("").split(',').map(|n| n.trim().to_owned()));
+            found.push(folder);
+        }
+    }
+    found
+}
+
+/// Where an icon theme keeps the icons of apps, the best size for us first.
+pub fn icon_folders(theme: &str) -> Vec<PathBuf> {
+    let mut all = Vec::new();
+    for folder in theme_folders("icons", theme) {
+        let index = fs::read_to_string(folder.join("index.theme")).unwrap_or_default();
+        let mut here = Vec::new();
+        for part in index.split("\n[").skip(1) {
+            let Some((name, rest)) = part.split_once(']') else {
+                continue;
+            };
+            let value = |key: &str| {
+                let mut lines = rest.lines().filter_map(|l| l.split_once('='));
+                lines.find(|(k, _)| k.trim() == key).map(|(_, v)| v.trim())
+            };
+            let number = |key: &str| value(key).and_then(|v| v.parse::<i32>().ok());
+            if !value("Context").is_some_and(|c| c.eq_ignore_ascii_case("applications")) {
+                continue;
+            }
+            let size = if value("Type") == Some("Scalable") {
+                ICON
+            } else {
+                number("Size").unwrap_or(0) * number("Scale").unwrap_or(1)
+            };
+            // Too big can be made smaller. Too small stays unsharp.
+            let off = if size < ICON {
+                1000 + ICON - size
+            } else {
+                size - ICON
+            };
+            here.push((off, folder.join(name)));
+        }
+        here.sort();
+        all.extend(here.into_iter().map(|(_, f)| f).filter(|f| f.is_dir()));
+    }
+    all
+}
+
+/// The chosen theme comes first. breadbox keeps every app's icon as a small
+/// PNG, which is the quickest otherwise.
+pub fn icon_file(name: &str, folders: &[PathBuf]) -> Option<PathBuf> {
     if name.is_empty() {
         return None;
     }
+    let drawn = |p: &PathBuf| p.extension().is_some_and(|e| e == "png" || e == "svg");
     if name.starts_with('/') {
-        return Some(PathBuf::from(name)).filter(|p| p.extension().is_some_and(|e| e == "png"));
+        return Some(PathBuf::from(name)).filter(drawn);
+    }
+    let kinds = |folder: PathBuf| ["svg", "png"].map(|kind| folder.join(format!("{name}.{kind}")));
+    let themed = folders.iter().cloned().flat_map(kinds).find(|p| p.exists());
+    if themed.is_some() {
+        return themed;
     }
     let cached = home().join(format!(".cache/breadbox/icons/{name}.png"));
     if cached.exists() {
@@ -149,11 +219,26 @@ pub fn icon_file(name: &str) -> Option<PathBuf> {
     data_dirs()
         .iter()
         .flat_map(|d| {
-            ["48x48", "64x64", "32x32", "128x128", "256x256"]
-                .map(|size| d.join(format!("icons/hicolor/{size}/apps/{name}.png")))
+            ["48x48", "64x64", "scalable", "32x32", "128x128", "256x256"]
+                .map(|size| d.join(format!("icons/hicolor/{size}/apps")))
         })
-        .chain([Path::new("/usr/share/pixmaps").join(format!("{name}.png"))])
+        .chain([PathBuf::from("/usr/share/pixmaps")])
+        .flat_map(kinds)
         .find(|p| p.exists())
+}
+
+/// A sound by its name in a theme, or by its path.
+pub fn sound_file(theme: &str, name: &str) -> Option<PathBuf> {
+    if name.is_empty() {
+        return None;
+    }
+    if name.starts_with('/') {
+        return Some(PathBuf::from(name)).filter(|p| p.exists());
+    }
+    let mut folders = theme_folders("sounds", theme);
+    folders.extend(theme_folders("sounds", "freedesktop"));
+    let kinds = |f: PathBuf| ["oga", "ogg", "wav"].map(|k| f.join(format!("stereo/{name}.{k}")));
+    folders.into_iter().flat_map(kinds).find(|p| p.exists())
 }
 
 /// How well a name matches. Lower is better.
@@ -180,7 +265,7 @@ fn rank(text: &str, query: &str) -> Option<u32> {
     (query.len() > 1 && initials.starts_with(query)).then_some(4)
 }
 
-const COMMANDS: [(&str, &str, &str, &str); 22] = [
+const COMMANDS: [(&str, &str, &str, &str); 23] = [
     (
         "Lock screen",
         "breadlock",
@@ -195,6 +280,12 @@ const COMMANDS: [(&str, &str, &str, &str); 22] = [
         "knead:tuck",
     ),
     ("Shrink the window to a corner", "Knead", "pip", "knead:pip"),
+    (
+        "Pin the window to every workspace",
+        "Knead",
+        "pin",
+        "knead:pin",
+    ),
     (
         "Stack the window with the next one",
         "Knead",
@@ -296,6 +387,41 @@ pub fn search(
                 }],
             ));
         }
+        let spaces = named_spaces(state);
+        let mut places = Vec::new();
+        let current = spaces.iter().find(|(_, active)| *active);
+        if let Some(name) = naming(raw) {
+            places.push(match (name, current) {
+                ("", Some((old, _))) => Hit {
+                    act: "space-name:".into(),
+                    title: format!("Remove the name {old} from this workspace"),
+                    end: "Remove".into(),
+                    ..Hit::default()
+                },
+                ("", None) => Hit {
+                    title: "Name this workspace".into(),
+                    note: "Type the name after it".into(),
+                    ..Hit::default()
+                },
+                (name, _) => Hit {
+                    act: format!("space-name:{name}"),
+                    title: format!("Name this workspace {name}"),
+                    end: "Name".into(),
+                    ..Hit::default()
+                },
+            });
+        }
+        let found = spaces.iter().filter(|(n, on)| !on && rank(n, &q).is_some());
+        places.extend(found.take(4).map(|(name, _)| Hit {
+            act: format!("space-named:{name}"),
+            title: name.clone(),
+            end: "Switch".into(),
+            ..Hit::default()
+        }));
+        for hit in &mut places {
+            hit.icon = "screen".into();
+        }
+        groups.push(("Workspaces".into(), places));
         let mut found: Vec<(u32, &App)> = apps
             .iter()
             .filter_map(|a| {
@@ -365,6 +491,28 @@ pub fn search(
     }
     groups.retain(|(_, hits)| !hits.is_empty());
     groups
+}
+
+/// The names of workspaces on every screen, and whether each is in use now.
+fn named_spaces(state: &Value) -> Vec<(String, bool)> {
+    let mut all = Vec::new();
+    for screen in state["screens"].as_array().into_iter().flatten() {
+        for space in screen["workspaces"].as_array().into_iter().flatten() {
+            if let Some(name) = space["name"].as_str() {
+                let here = screen["active"] == true && space["active"] == true;
+                all.push((name.to_owned(), here));
+            }
+        }
+    }
+    all
+}
+
+/// What follows "name workspace".
+fn naming(query: &str) -> Option<&str> {
+    let start = query.get(.."name workspace".len())?;
+    let rest = &query[start.len()..];
+    let whole = rest.is_empty() || rest.starts_with(' ');
+    (start.eq_ignore_ascii_case("name workspace") && whole).then(|| rest.trim())
 }
 
 /// Asks breadsearch, which finds files by what they mean.
@@ -542,6 +690,24 @@ mod tests {
         }
         assert_eq!(sum(&"(".repeat(5000)), None);
         assert_eq!(sum(&format!("1+{}1", "-".repeat(5000))), None);
+    }
+
+    #[test]
+    fn workspaces_are_named_and_found() {
+        let state = json!({ "screens": [
+            { "active": true, "workspaces": [{ "name": "Mail", "active": true }, { "active": false }] },
+            { "active": false, "workspaces": [{ "name": "Music", "active": true }] },
+        ] });
+        let acts = |query: &str| -> Vec<String> {
+            let groups = search(query, &[], &[], &state).into_iter();
+            let all = groups.filter(|(name, _)| name == "Workspaces");
+            all.flat_map(|(_, hits)| hits).map(|h| h.act).collect()
+        };
+        assert_eq!(acts("mus"), ["space-named:Music"]);
+        assert!(acts("mail").is_empty(), "already there");
+        assert_eq!(acts("name workspace Big Work"), ["space-name:Big Work"]);
+        assert_eq!(acts("Name workspace"), ["space-name:"]);
+        assert!(acts("name workspaces").is_empty() && acts("é").is_empty());
     }
 
     #[test]

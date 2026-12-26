@@ -98,6 +98,21 @@ impl Layers {
     }
 }
 
+/// Which part of the shell a surface of its is.
+fn part_of(name: &str) -> &'static str {
+    match name {
+        TOAST => "notices",
+        PREVIEWER => "panel",
+        "bread-shell-hints" => "hints",
+        _ => "bar",
+    }
+}
+
+/// Whether a layer belongs to the bottom of the screen.
+fn upwards(anchor: Anchor) -> bool {
+    anchor.contains(Anchor::BOTTOM) && !anchor.contains(Anchor::TOP)
+}
+
 fn has_content(surface: &WlSurface) -> bool {
     with_renderer_surface_state(surface, |state| state.buffer().is_some()).unwrap_or(false)
 }
@@ -227,7 +242,9 @@ impl Knead {
         }
         let panel = layer.namespace().starts_with(PANEL);
         let screen = self.screen_size();
-        let low = panel && state.anchor == Anchor::BOTTOM;
+        // With the bar down there it rises out of that, like any other panel.
+        let low = panel && state.anchor == Anchor::BOTTOM && !self.world.look.bar_low;
+        let up = upwards(state.anchor);
         let mut motion = Motion::at(rect);
         if low {
             motion = Motion::at(Rect {
@@ -236,13 +253,14 @@ impl Knead {
             });
             motion.aim(rect);
         } else if panel {
-            // Rises out of the bar, or drops from the top if it is the bar.
+            // Comes out of the bar, or of the screen's edge if it is the bar.
             let w = if rect.w >= screen.w {
                 rect.w
             } else {
                 rect.w * 0.7
             };
-            motion = Motion::at(Rect::new(rect.x + (rect.w - w) / 2.0, rect.y, w, 1.0));
+            let y = if up { rect.y + rect.h } else { rect.y };
+            motion = Motion::at(Rect::new(rect.x + (rect.w - w) / 2.0, y, w, 1.0));
             motion.aim(rect);
         }
         self.layers.next += 1;
@@ -283,7 +301,8 @@ impl Knead {
                 e.motion.aim(Rect { y: bottom, ..r });
             } else if e.panel {
                 let r = e.motion.target();
-                e.motion.aim(Rect { h: 0.0, ..r });
+                let y = if upwards(e.anchor) { r.y + r.h } else { r.y };
+                e.motion.aim(Rect { y, h: 0.0, ..r });
             } else {
                 e.alpha.target = 0.0;
             }
@@ -294,17 +313,17 @@ impl Knead {
     pub fn layers_changed(&mut self) {
         let zone = layer_map_for_output(&self.output).non_exclusive_zone();
         let size = self.screen_size();
-        self.world.set_reserved([
-            // A bar that comes and goes passes over the windows.
-            if self.world.look.bar_autohide {
-                0.0
-            } else {
-                f64::from(zone.loc.y)
-            },
+        let mut reserved = [
+            f64::from(zone.loc.y),
             size.w - f64::from(zone.loc.x + zone.size.w),
             size.h - f64::from(zone.loc.y + zone.size.h),
             f64::from(zone.loc.x),
-        ]);
+        ];
+        // A bar that comes and goes passes over the windows.
+        if self.world.look.bar_autohide {
+            reserved[if self.world.look.bar_low { 2 } else { 0 }] = 0.0;
+        }
+        self.world.set_reserved(reserved);
         self.changed();
         self.refocus();
     }
@@ -329,12 +348,9 @@ impl Knead {
         let open = self.layers.entries.iter().any(|e| {
             e.panel && !e.toast && !e.low && e.mapped && e.motion.target().w < self.screen_size().w
         });
-        let full = self
-            .world
-            .focused()
-            .is_some_and(|id| self.world.is_fullscreen(id));
+        let full = self.world.is_covered();
         // Something in the hand may be meant for the bar.
-        let away = (full || self.world.look.bar_autohide && !self.at_top)
+        let away = (full || self.world.look.bar_autohide && !self.at_bar)
             && !open
             && !self.world.zoomed()
             && self.carrying.is_none();
@@ -388,7 +404,11 @@ impl Knead {
                 }
                 let mut r = e.motion.target();
                 if away {
-                    r.y = 0.0;
+                    r.y = if upwards(e.anchor) {
+                        self.screen_size().h - r.h
+                    } else {
+                        0.0
+                    };
                 }
                 let origin = Point::from((r.x, r.y));
                 if let Some((surface, offset)) =
@@ -445,6 +465,9 @@ impl Knead {
                 }),
                 lifted: false,
                 frame_scale: placed.scale.max(0.4),
+                opacity: 1.0,
+                rounding: None,
+                shadow: true,
                 blur: false,
             }));
         }
@@ -461,14 +484,16 @@ impl Knead {
                 .filter(|e| e.layer == *level)
             {
                 let mut r = e.motion.now();
+                let up = upwards(e.anchor);
                 if *level == Layer::Top {
                     let away = self.layers.away();
                     if e.low {
                         // Above everything, wherever the bar is.
                     } else if e.toast {
-                        r.y *= 1.0 - away;
-                    } else if e.anchor.contains(Anchor::BOTTOM) && !e.anchor.contains(Anchor::TOP) {
-                        r.y += (screen.h - r.y) * away;
+                        let edge = if up { screen.h - r.h } else { 0.0 };
+                        r.y += (edge - r.y) * away;
+                    } else if up {
+                        r.y += (screen.h + 20.0 - r.y) * away;
                     } else {
                         // Far enough to take the curves below a bar with it.
                         r.y -= (r.y + r.h + 20.0) * away;
@@ -487,9 +512,13 @@ impl Knead {
                     border: None,
                     lifted: false,
                     frame_scale: 1.0,
-                    blur: false,
+                    opacity: 1.0,
+                    rounding: None,
+                    shadow: true,
+                    blur: self.rules.blurs_layer(e.surface.namespace()),
                 }));
-                let radius = self.world.look.theme.panel_radius;
+                let look = self.world.look.part(part_of(e.surface.namespace()));
+                let radius = look.theme.panel_radius;
                 if e.low {
                     // Reaches past the screen, so only its top is rounded.
                     r.h += 2.0 * radius;
@@ -499,12 +528,13 @@ impl Knead {
                         key: ("layer", e.key),
                         rect: Rectangle::new((r.x, r.y).into(), (r.w, r.h).into()),
                         radius,
-                        colour: self.world.look.panel,
+                        colour: look.panel,
                         alpha: 1.0,
                         border: None,
                         join: (!e.low).then_some(Join {
                             left: r.x < 1.0,
                             right: r.x + r.w > screen.w - 1.0,
+                            up,
                         }),
                     }));
                 }

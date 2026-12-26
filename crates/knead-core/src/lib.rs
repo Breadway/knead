@@ -10,6 +10,7 @@ pub mod geom;
 pub mod layout;
 pub mod mirror;
 mod motion;
+pub mod rules;
 pub mod spring;
 pub mod theme;
 pub mod tree;

@@ -216,7 +216,13 @@ impl Shell {
         };
         // The one just clicked may still be on its way.
         let Some(path) = path.or(self.papers.chosen.clone()).or_else(current) else {
-            self.papers.trouble = "Choose a wallpaper first".into();
+            // A theme may have a side for it all the same.
+            let kept = keep("day", json!(day)).and_then(|()| keep("tone", json!(tone.name())));
+            self.papers.trouble = match kept {
+                Err(error) => error.to_string(),
+                Ok(()) if self.look["theme"] == "" => "Choose a wallpaper first".into(),
+                Ok(()) => String::new(),
+            };
             return;
         };
         self.papers.chosen = Some(path.clone());

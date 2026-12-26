@@ -112,11 +112,14 @@ impl Knead {
                 name: state.output.name(),
                 ..Screen::default()
             };
-            for (shown, windows, layout) in state.world.save_all() {
+            for (shown, windows, layout, name) in state.world.save_all() {
                 if shown {
                     screen.shown = Some(screen.workspaces.len());
                 }
-                screen.workspaces.push(state.scene_of(windows, layout));
+                screen.workspaces.push(Scene {
+                    name: name.unwrap_or_default(),
+                    ..state.scene_of(windows, layout)
+                });
             }
             screens.push(screen);
         });

@@ -75,6 +75,20 @@ export global Theme {
     in-out property <length> border-strong: 3px;
     in-out property <float> opacity-ring: 0.5;
     in-out property <length> bar-height: 40px;
+    in-out property <length> size-button: 34px;
+    in-out property <length> size-button-small: 28px;
+    in-out property <length> size-row: 42px;
+    in-out property <length> size-field: 46px;
+    in-out property <length> size-tile: 54px;
+    in-out property <length> size-bar-item: 30px;
+    // The least room a press is taken in.
+    in-out property <length> touch-target: 36px;
+    in-out property <float> icon-line: 2;
+
+    // Drawings that take the place of the ones in icons.slint. The number is
+    // 0 if there are none, and another one whenever they change.
+    in-out property <int> glyphs: 0;
+    pure callback glyph(string, int) -> string;
 
     // The names breadd's widgets use for colours.
     public pure function named(name: string) -> color {

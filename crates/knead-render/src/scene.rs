@@ -76,7 +76,7 @@ pub struct Panel {
     pub alpha: f32,
     /// Drawn around the outside.
     pub border: Option<Border>,
-    /// Flows into whatever is above it, with curves on both sides.
+    /// Flows into whatever is next to it, with curves on both sides.
     pub join: Option<Join>,
 }
 
@@ -85,6 +85,8 @@ pub struct Panel {
 pub struct Join {
     pub left: bool,
     pub right: bool,
+    /// It stands on what is below it, instead of hanging from what is above.
+    pub up: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,7 +132,12 @@ pub struct Window {
     /// Scales the corners, border and shadow.
     pub frame_scale: f64,
     /// Blur what is behind its see-through parts.
+    /// How solid the app itself is. What is blurred behind it stays whole.
+    pub opacity: f32,
     pub blur: bool,
+    /// If not like every other window's.
+    pub rounding: Option<f64>,
+    pub shadow: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -159,6 +166,8 @@ pub struct Effects {
     pub clear: [f32; 4],
     /// The family Knead's own text is drawn in.
     pub font: String,
+    /// The pointer's theme and size. Empty and 0 are what the environment says.
+    pub pointer: (String, u32),
     /// Size of the curves where a joined shape meets its neighbours.
     pub curve: f64,
 }
@@ -170,6 +179,7 @@ impl Default for Effects {
             shadow: None,
             blur: None,
             clear: [0.043, 0.063, 0.075, 1.0],
+            pointer: (String::new(), 0),
             font: "Varela Round".into(),
             curve: 16.0,
         }
@@ -372,7 +382,7 @@ impl SceneBuilder {
             state.seen = true;
 
             let rounding = if item.border.is_some() {
-                (self.effects.rounding * scale * item.frame_scale)
+                (item.rounding.unwrap_or(self.effects.rounding) * scale * item.frame_scale)
                     .min(f64::from(area.size.w.min(area.size.h)) / 2.0)
                     .max(0.0)
             } else {
@@ -384,35 +394,41 @@ impl SceneBuilder {
                 rows,
             };
 
-            let before =
-                match &item.surface {
-                    Some(surface) => {
-                        if item.frame_scale == 1.0 {
-                            popups(renderer, item, surface, area, scale, &mut out);
-                        }
-                        let before = out.len();
-                        let program = &self.shaders.rounded;
-                        state.last = contents(
-                            renderer,
-                            item,
-                            surface,
-                            shape,
-                            scale,
-                            program,
-                            std::mem::take(&mut state.last),
-                            &mut out,
-                        );
-                        before
+            let app = Window {
+                alpha: item.alpha * item.opacity,
+                ..item.clone()
+            };
+            let before = match &item.surface {
+                Some(surface) => {
+                    if item.frame_scale == 1.0 {
+                        popups(renderer, &app, surface, area, scale, &mut out);
                     }
-                    None => {
-                        let before = out.len();
-                        let program = &self.shaders.rounded;
-                        out.extend(state.last.iter().filter_map(|shot| {
-                            shot.draw(shape, item.alpha, item.stretch, program)
-                        }));
-                        before
-                    }
-                };
+                    let before = out.len();
+                    let program = &self.shaders.rounded;
+                    state.last = contents(
+                        renderer,
+                        &app,
+                        surface,
+                        shape,
+                        scale,
+                        program,
+                        std::mem::take(&mut state.last),
+                        &mut out,
+                    );
+                    before
+                }
+                None => {
+                    let before = out.len();
+                    let program = &self.shaders.rounded;
+                    out.extend(
+                        state
+                            .last
+                            .iter()
+                            .filter_map(|shot| shot.draw(shape, app.alpha, item.stretch, program)),
+                    );
+                    before
+                }
+            };
             let see_through = !Rectangle::subtract_rects_many(
                 [area],
                 out[before..].iter().flat_map(|piece| {
@@ -454,6 +470,7 @@ impl SceneBuilder {
 
             if let Some(shadow) = self.effects.shadow.filter(|s| s.range > 0.0)
                 && item.border.is_some()
+                && item.shadow
             {
                 let range = ((shadow.range * scale * item.frame_scale).round() as i32).max(1);
                 let mut uniforms = outer.uniforms();
@@ -541,7 +558,13 @@ impl SceneBuilder {
             ));
             return;
         }
-        let pointers = self.pointers.get_or_insert_with(Pointers::new);
+        let wanted = &self.effects.pointer;
+        if self.pointers.as_ref().is_some_and(|p| p.asked != *wanted) {
+            self.pointers = None;
+        }
+        let pointers = self
+            .pointers
+            .get_or_insert_with(|| Pointers::new(wanted.clone()));
         let shape = pointers.get(pointer.shape, scale);
         let made = MemoryRenderBufferRenderElement::from_buffer(
             renderer,
@@ -614,12 +637,14 @@ impl SceneBuilder {
             uniforms.push(Uniform::new("curve", curve as f32));
             uniforms.push(Uniform::new("left", f32::from(u8::from(join.left))));
             uniforms.push(Uniform::new("right", f32::from(u8::from(join.right))));
+            uniforms.push(Uniform::new("up", f32::from(u8::from(join.up))));
+            let above = if join.up { curve } else { 0 };
             out.push(Drawable::Ring(Ring {
                 program: self.shaders.joined.clone(),
                 id: fill.clone(),
                 commit: state.commit,
                 area: Rectangle::new(
-                    (area.loc.x - curve, area.loc.y).into(),
+                    (area.loc.x - curve, area.loc.y - above).into(),
                     (area.size.w + 2 * curve, area.size.h + curve).into(),
                 ),
                 alpha: panel.alpha,

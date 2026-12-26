@@ -126,6 +126,11 @@ impl Knead {
     /// Open the apps of several workspaces again, and show one of them.
     pub fn reopen(&mut self, scenes: Vec<Scene>, shown: Option<usize>) {
         let workspaces = self.world.expect(scenes.len());
+        for (scene, workspace) in scenes.iter().zip(&workspaces) {
+            if !scene.name.is_empty() {
+                self.world.give_name(*workspace, Some(scene.name.clone()));
+            }
+        }
         if let Some(workspace) = shown.and_then(|n| workspaces.get(n)) {
             self.world.show_at_once(*workspace);
         }
@@ -152,7 +157,7 @@ impl Knead {
     }
 
     /// A window opened. If a scene is waiting for it, put it in its place.
-    pub fn place_in_scene(&mut self, id: WindowId) {
+    pub fn place_in_scene(&mut self, id: WindowId) -> bool {
         self.restoring.retain(|r| r.begun.elapsed() <= PATIENCE);
         let app = self.names(id).0.unwrap_or_default();
         let mut all = std::mem::take(&mut self.restoring);
@@ -168,6 +173,7 @@ impl Knead {
             })
         };
         let place = find(true).or_else(|| find(false));
+        let placed = place.is_some();
         if let Some((n, slot)) = place {
             let r = &mut all[n];
             r.slots[slot] = Some(id);
@@ -187,6 +193,7 @@ impl Knead {
         }
         all.retain(|r| r.slots.iter().any(Option::is_none));
         self.restoring = all;
+        placed
     }
 }
 

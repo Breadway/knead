@@ -75,10 +75,10 @@ export component NoteCard inherits Rectangle {
         }
     }
     close := Press {
-        x: parent.width - 34px;
-        y: 2px;
-        width: 30px;
-        height: 30px;
+        x: parent.width - 19px - self.width / 2;
+        y: 17px - self.height / 2;
+        width: max(30px, Theme.touch-target);
+        height: self.width;
         clicked => { Act.run("drop:" + note.id); }
         accessible-role: button;
         accessible-label: "Dismiss " + note.title;
@@ -385,10 +385,10 @@ component Scenes inherits VerticalLayout {
             }
             Words { x: 12px; y: 122px; width: 180px; text: card.name; font-size: Theme.text-clock; overflow: elide; }
             bin := Press {
-                x: parent.width - 36px;
-                y: 118px;
-                width: 28px;
-                height: 28px;
+                x: parent.width - 22px - self.width / 2;
+                y: 132px - self.height / 2;
+                width: max(28px, Theme.touch-target);
+                height: self.width;
                 clicked => { Act.run("scene-remove:" + card.name); }
                 accessible-role: button;
                 accessible-label: "Delete " + card.name;
@@ -438,9 +438,9 @@ component HeldRow inherits Rectangle {
     Words { x: 46px; y: 6px; width: parent.width - 90px; text: item.title; overflow: elide; }
     Sub { x: 46px; y: 25px; width: parent.width - 90px; text: item.note; overflow: elide; }
     bin := Press {
-        x: parent.width - 36px;
-        width: 30px;
-        height: 30px;
+        x: parent.width - 21px - self.width / 2;
+        width: max(30px, Theme.touch-target);
+        height: self.width;
         clicked => { Act.run("hold-drop:" + item.id); }
         accessible-role: button;
         accessible-label: "Remove " + item.title;
