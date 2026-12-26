@@ -42,7 +42,7 @@ impl Display {
     pub fn scale(&self) -> f64 {
         match self {
             Self::Window(window) => window.scale(),
-            Self::Screen(screen) => screen.scale,
+            Self::Screen(screen) => screen.scale(),
         }
     }
 

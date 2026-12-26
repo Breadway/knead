@@ -1,22 +1,21 @@
 //! Runs Knead on a console of its own: the login session, the screen, and
 //! the keyboard, mouse and touchpad.
 
-use std::path::Path;
-
 use anyhow::{Context, Result, anyhow};
 use knead_core::config::Inputs;
-use knead_render::{Display, Screen, WantedMode};
+use knead_render::{Display, Found, Plan, Screen};
 use smithay::{
     backend::{
         drm::DrmEvent,
         input::InputEvent,
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         session::{Event as SessionEvent, Session, libseat::LibSeatSession},
-        udev::{all_gpus, primary_gpu},
+        udev::{UdevBackend, UdevEvent, all_gpus, primary_gpu},
     },
     output::Output,
     reexports::{
         calloop::LoopHandle,
+        drm::control::crtc,
         input::{Device, DeviceCapability, Libinput},
         rustix::fs::OFlags,
     },
@@ -44,7 +43,7 @@ pub fn console(key: u32) -> Option<i32> {
 impl Tty {
     pub fn open(
         handle: &LoopHandle<'static, Knead>,
-        wanted: impl FnOnce(&str) -> (Option<WantedMode>, f64),
+        plan: impl FnOnce(&[Found]) -> Option<Plan>,
     ) -> Result<(Self, Display, Output)> {
         let (mut session, notifier) = LibSeatSession::new()
             .map_err(|e| anyhow!("{e}"))
@@ -58,7 +57,16 @@ impl Tty {
             .open(&card, flags)
             .map_err(|e| anyhow!("{e}"))
             .with_context(|| format!("could not open {}", card.display()))?;
-        let (screen, output, frames) = Screen::open(fd, wanted)?;
+        let (screen, output, frames) = Screen::open(fd, plan)?;
+
+        let cards = UdevBackend::new(&seat)?;
+        handle
+            .insert_source(cards, |event, _, state| {
+                if let UdevEvent::Changed { .. } = event {
+                    state.use_monitors();
+                }
+            })
+            .map_err(|e| anyhow!("{e}"))?;
 
         let interface = LibinputSessionInterface::from(session.clone());
         let mut libinput = Libinput::new_with_udev(interface);
@@ -69,7 +77,7 @@ impl Tty {
 
         handle
             .insert_source(frames, |event, _, state| match event {
-                DrmEvent::VBlank(_) => state.presented(),
+                DrmEvent::VBlank(crtc) => state.presented(crtc),
                 DrmEvent::Error(error) => warn!("screen: {error}"),
             })
             .map_err(|e| anyhow!("{e}"))?;
@@ -193,47 +201,23 @@ impl Knead {
         {
             warn!("the screen did not come back: {error:#}");
         }
+        // Screens may have come or gone in the meantime.
+        self.use_monitors();
         self.redraw_queued = false;
         self.queue_redraw();
     }
 
     /// The last frame is on the screen, so the next one can be drawn.
-    fn presented(&mut self) {
+    fn presented(&mut self, crtc: crtc::Handle) {
+        let mut behind = false;
         if let Some(screen) = self.gfx.screen() {
-            screen.presented();
+            screen.presented(crtc);
+            behind = screen.behind();
         }
-        if self.redraw_queued {
+        if self.redraw_queued || behind {
             self.redraw();
         }
     }
-}
-
-/// What `monitors.json` says about a screen: its mode, and its scale.
-/// Nothing if the file cannot be read, as while it is being written.
-pub fn monitor(file: Option<&Path>, name: &str) -> Option<(Option<WantedMode>, f64)> {
-    let all: serde_json::Value = serde_json::from_slice(&std::fs::read(file?).ok()?).ok()?;
-    let entry = || {
-        let found = all["monitors"].as_array()?;
-        let entry = found.iter().find(|m| m["output"] == name)?;
-        let scale = match &entry["scale"] {
-            serde_json::Value::String(text) => text.parse().ok(),
-            other => other.as_f64(),
-        };
-        let mode = entry["mode"].as_str().and_then(mode);
-        Some((mode, scale.unwrap_or(1.0f64).clamp(0.5, 4.0)))
-    };
-    Some(entry().unwrap_or((None, 1.0)))
-}
-
-/// Reads `1920x1200@60`.
-fn mode(text: &str) -> Option<WantedMode> {
-    let (size, rate) = text.split_once('@')?;
-    let (width, height) = size.split_once('x')?;
-    Some(WantedMode {
-        width: width.parse().ok()?,
-        height: height.parse().ok()?,
-        rate: rate.trim_end_matches("Hz").parse().ok()?,
-    })
 }
 
 #[cfg(test)]
@@ -241,10 +225,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn modes_and_consoles_are_read() {
-        let read = mode("1920x1200@59.95").unwrap();
-        assert_eq!((read.width, read.height, read.rate), (1920, 1200, 59.95));
-        assert_eq!(mode("preferred"), None);
+    fn consoles_are_read() {
         assert_eq!(console(FIRST_CONSOLE + 2), Some(3));
         assert_eq!(console(FIRST_CONSOLE + 12), None);
         assert_eq!(console(0x61), None);
