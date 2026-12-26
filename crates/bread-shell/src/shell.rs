@@ -34,6 +34,7 @@ mod auto;
 mod hold;
 mod live;
 mod paper;
+mod share;
 mod shot;
 mod widgets;
 
@@ -138,6 +139,7 @@ pub struct Shell {
     scene_trouble: String,
     shots: shot::Shots,
     papers: paper::Papers,
+    share: share::Share,
     held: hold::Held,
     /// Which of the things beside the clock is open.
     live: String,
@@ -292,6 +294,7 @@ impl Shell {
             scene_trouble: String::new(),
             shots: shot::Shots::default(),
             papers: paper::Papers::default(),
+            share: share::Share::default(),
             held: hold::Held::default(),
             live: String::new(),
             recording: None,
@@ -508,7 +511,7 @@ impl Shell {
             "live" => 320,
             "peek" => 280,
             "scenes" => 760,
-            "paper" => 720,
+            "paper" | "share" => 720,
             "hold" => 380,
             "auto" | "log" => 600,
             "build" => 640,
@@ -521,12 +524,13 @@ impl Shell {
             return self.close(host);
         }
         // That one never takes the keyboard, so another cannot take its place.
-        if self.view == "peek" {
+        // And one that waits for an answer has to be told that there is none.
+        if ["peek", "share"].contains(&self.view.as_str()) {
             self.close(host);
         }
         let known = [
             "control", "wifi", "bt", "system", "media", "clock", "find", "clip", "pad", "live",
-            "scenes", "paper", "hold", "auto", "log", "build", "peek",
+            "scenes", "paper", "hold", "auto", "log", "build", "peek", "share",
         ];
         if !known.contains(&view) {
             tracing::warn!("there is no panel called {view}");
@@ -583,7 +587,11 @@ impl Shell {
         self.panel.set_view("".into());
         let room = (host.height - 60).max(200) as f32;
         // There can be very many pictures, and the desktop should stay in view.
-        let part = if view == "paper" { 0.72 } else { 1.0 };
+        let part = if ["paper", "share"].contains(&view) {
+            0.72
+        } else {
+            1.0
+        };
         self.panel.set_most(room * part);
         self.fill();
         if view == "peek" {
@@ -601,8 +609,10 @@ impl Shell {
     }
 
     fn close(&mut self, host: &mut HostOf) {
-        if self.view == "paper" {
-            self.close_papers();
+        match self.view.as_str() {
+            "paper" => self.close_papers(),
+            "share" => self.end_share(),
+            _ => {}
         }
         self.view.clear();
         self.panel.set_view("".into());
@@ -671,6 +681,7 @@ impl Shell {
             "live" => self.fill_live(),
             "scenes" => self.fill_scenes(),
             "paper" => self.fill_papers(),
+            "share" => self.fill_share(),
             "hold" => self.fill_held(),
             "auto" | "log" | "build" => self.fill_auto(),
             _ => {}
@@ -1516,6 +1527,7 @@ impl Shell {
                 let anchor = (!from_find).then_some(self.anchor);
                 self.open(host, rest, anchor);
             }
+            "share" => self.share_key(host, rest),
             "copy" => {
                 copy(None, rest.as_bytes());
                 self.close(host);
@@ -1815,6 +1827,9 @@ impl Shell {
                 if view == "record" {
                     return self.record(host);
                 }
+                if let Some(path) = view.strip_prefix("share:") {
+                    return self.asked_to_share(path.to_owned());
+                }
                 if let Some(what) = view.strip_prefix("shot:") {
                     return self.shoot(host, what);
                 }
@@ -2028,6 +2043,7 @@ impl Shell {
                     host.close(&bar_on(&screen));
                 }
             }
+            Message::Offered(offer) => self.offered(host, offer),
             Message::Screens => {
                 if let Err(error) = self.match_screens(host) {
                     tracing::warn!("a screen has no bar: {error}");

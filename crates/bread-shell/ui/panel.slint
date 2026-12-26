@@ -656,6 +656,94 @@ component Papers inherits VerticalLayout {
     if root.trouble != "": Sub { text: root.trouble; }
 }
 
+export struct Choice {
+    number: int,
+    name: string,
+    icon: image,
+    picture: image,
+}
+
+component Offered inherits VerticalLayout {
+    in property <string> title;
+    in property <[Choice]> choices;
+    in property <int> selected;
+    Section { text: root.title; }
+    for line in ceil(root.choices.length / 3): HorizontalLayout {
+        spacing: 10px;
+        padding-bottom: 8px;
+        alignment: start;
+        for column in min(3, root.choices.length - line * 3): Rectangle {
+            property <Choice> choice: root.choices[line * 3 + column];
+            property <bool> on: choice.number == root.selected;
+            width: 222px;
+            height: 160px;
+            border-radius: 14px;
+            background: touch.has-hover || on ? Theme.raise2 : Theme.raise;
+            border-width: on ? 2px : 0;
+            border-color: Theme.accent;
+            accessible-role: button;
+            accessible-label: "Share " + choice.name;
+            accessible-action-default => { Act.run("share:" + choice.number); }
+            Rectangle {
+                x: 8px;
+                y: 8px;
+                width: 206px;
+                height: 116px;
+                border-radius: 9px;
+                background: Theme.bg;
+                clip: true;
+                Image { width: 100%; height: 100%; source: choice.picture; image-fit: contain; }
+            }
+            HorizontalLayout {
+                x: 11px;
+                y: 129px;
+                width: 200px;
+                height: 24px;
+                spacing: 8px;
+                if choice.icon.width > 0: VerticalLayout {
+                    alignment: center;
+                    Glyph { picture: choice.icon; size: 18px; }
+                }
+                Words { text: choice.name; font-size: 12.5px; overflow: elide; horizontal-stretch: 1; }
+            }
+            touch := Press { clicked => { Act.run("share:" + choice.number); } }
+        }
+    }
+}
+
+component Share inherits VerticalLayout {
+    in property <[Choice]> screens;
+    in property <[Choice]> windows;
+    in property <int> selected;
+    in property <length> most;
+    Title {
+        text: "Share your screen";
+        note: "An app is asking. Choose what it may see, or press Esc for nothing";
+    }
+    keys := FocusScope {
+        height: 0;
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if event.text == Key.LeftArrow { Act.run("share:left"); return accept; }
+            if event.text == Key.RightArrow { Act.run("share:right"); return accept; }
+            if event.text == Key.UpArrow { Act.run("share:up"); return accept; }
+            if event.text == Key.DownArrow { Act.run("share:down"); return accept; }
+            if event.text == Key.Return { Act.run("share:"); return accept; }
+            reject
+        }
+    }
+    Flickable {
+        height: min(all.preferred-height, root.most - 72px);
+        content-height: all.preferred-height;
+        interactive: all.preferred-height > self.height;
+        all := VerticalLayout {
+            alignment: start;
+            if root.screens.length > 0: Offered { title: root.screens.length > 1 ? "Screens" : "Whole screen"; choices: root.screens; selected: root.selected; }
+            if root.windows.length > 0: Offered { title: "Windows"; choices: root.windows; selected: root.selected; }
+        }
+    }
+}
+
 export struct Sheet {
     groups: [Group],
 }
@@ -773,6 +861,9 @@ export component Panel inherits Window {
     in property <[Wall]> walls;
     in property <[Item]> tones;
     in property <string> wall-trouble;
+    in property <[Choice]> share-screens;
+    in property <[Choice]> share-windows;
+    in property <int> share-selected;
     in property <[Item]> held;
     in property <string> peek-title;
     in property <string> peek-note;
@@ -820,6 +911,7 @@ export component Panel inherits Window {
             if root.view == "pad": Pad { kinds: root.kinds; hint: root.pad-hint; }
             if root.view == "scenes": Scenes { scenes: root.scenes; can-save: root.scene-can-save; trouble: root.scene-trouble; }
             if root.view == "paper": Papers { walls: root.walls; tones: root.tones; trouble: root.wall-trouble; most: root.most; }
+            if root.view == "share": Share { screens: root.share-screens; windows: root.share-windows; selected: root.share-selected; most: root.most; }
             if root.view == "peek": Peek { title: root.peek-title; note: root.peek-note; shape: root.peek-shape; }
             if root.view == "hold": Hold { items: root.held; }
             if root.view == "auto": Automations { rules: root.rules; learning: root.learning; trouble: root.auto-trouble; }
