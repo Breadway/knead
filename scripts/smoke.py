@@ -607,12 +607,17 @@ def rules(pointer):
     size = [new["rect"][k] - 4 for k in "wh"]
     check("a rule makes it float, at its size", new["floating"] and size == [640, 400], new)
     names = [s.get("name") for s in spaces()]
-    check("on its own workspace", names[active() - 1] == "Rules", (names, active()))
+    check("on its own workspace, which is the first", names[0] == "Rules" and active() == 1, (names, active()))
     shot("ruled")
+    save("rules.json", '[{ "app": "x", "workspace": "Before" }, { "app": "ruled", "workspace": "Rules" }]')
+    names = [s.get("name") for s in spaces()]
+    check("the rules give the order", names[:2] == ["Before", "Rules"] and active() == 2, (names, active()))
     save("rules.json", '[{ "app": "ruled", "glue": true }]')
     check("a mistake is reported", "rule 1" in (error() or ""), error())
     save("rules.json", "[]")
     check("and gone when it is put right", not error(), error())
+    names = [s.get("name") for s in spaces()]
+    check("without the rules their names go", not {"Before", "Rules"} & set(names), names)
     init = open(f"{lua}/init.lua").read() if os.path.exists(f"{lua}/init.lua") else ""
     save("init.lua", 'bread.knead.rule({ app = "ruled", float = false, opacity = 1 })')
     leave(apps[-1])
