@@ -743,6 +743,7 @@ impl Knead {
             .env("WAYLAND_DISPLAY", &self.socket)
             .env("KNEAD_SOCKET", self.ipc.path())
             .env("XDG_CURRENT_DESKTOP", "Knead")
+            .env("XDG_SESSION_TYPE", "wayland")
             .env("DISPLAY", self.x11_display())
             .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
             .stdin(Stdio::null());
@@ -803,6 +804,7 @@ impl Knead {
             .env("WAYLAND_DISPLAY", &self.socket)
             .env("KNEAD_SOCKET", self.ipc.path())
             .env("XDG_CURRENT_DESKTOP", "Knead")
+            .env("XDG_SESSION_TYPE", "wayland")
             .env("DISPLAY", self.x11_display())
             .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
             .stdin(Stdio::null())

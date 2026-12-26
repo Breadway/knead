@@ -23,7 +23,7 @@ const CORE: [&str; 7] = [
 /// need one are started. The portals start again when an app asks for them.
 const TAKE_OVER: &str = "systemctl --user unset-environment HYPRLAND_INSTANCE_SIGNATURE; \
      dbus-update-activation-environment --systemd \
-     WAYLAND_DISPLAY XDG_CURRENT_DESKTOP KNEAD_SOCKET DISPLAY; \
+     WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE KNEAD_SOCKET DISPLAY; \
      systemctl --user restart breadd; systemctl --user restart breadclipd; \
      systemctl --user stop xdg-desktop-portal-hyprland xdg-desktop-portal-gtk xdg-desktop-portal";
 
