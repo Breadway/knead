@@ -30,10 +30,13 @@ pub fn position(text: &str) -> Option<(f64, f64)> {
     Some((number(x)?, number(y)?))
 }
 
+/// How large a screen is, and where it was asked to be.
+pub type Wish = ((f64, f64), Option<(f64, f64)>);
+
 /// Give every screen a place, from its size and where it was asked to be.
 /// Screens never overlap: one that would, or that has no position, goes to
 /// the right of all the others.
-pub fn arrange(screens: &[((f64, f64), Option<(f64, f64)>)]) -> Vec<Rect> {
+pub fn arrange(screens: &[Wish]) -> Vec<Rect> {
     let mut places: Vec<Option<Rect>> = Vec::with_capacity(screens.len());
     for ((w, h), at) in screens {
         let wanted = at.map(|(x, y)| Rect::new(x, y, *w, *h));

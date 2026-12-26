@@ -71,7 +71,7 @@ impl Knead {
         let same = self.wall.path == path;
         (self.wall.path, self.wall.size) = (path.clone(), size);
         if path.is_empty() {
-            self.gfx.clear_wallpaper();
+            self.gfx.clear_wallpaper(&self.output.name());
             self.wall.shown = false;
             self.wall.fade = None;
             return self.queue_redraw();
@@ -98,7 +98,10 @@ impl Knead {
 
     fn show_wallpaper(&mut self, picture: &RgbaImage, same: bool) {
         let (w, h) = picture.dimensions();
-        if let Err(error) = self.gfx.set_wallpaper(picture, (w as i32, h as i32)) {
+        if let Err(error) =
+            self.gfx
+                .set_wallpaper(&self.output.name(), picture, (w as i32, h as i32))
+        {
             return warn!("wallpaper: {error:#}");
         }
         self.wall.shown = true;
@@ -108,7 +111,7 @@ impl Knead {
             fade
         });
         if same {
-            self.gfx.drop_old_wallpaper();
+            self.gfx.drop_old_wallpaper(&self.output.name());
         }
         self.queue_redraw();
     }

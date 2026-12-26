@@ -117,7 +117,7 @@ impl Knead {
             info!("no screen is plugged in");
             return screen.unplug_all();
         };
-        match screen.use_plan(plan) {
+        match screen.use_plans(vec![plan]) {
             Ok(false) => return,
             Ok(true) => {}
             Err(error) => return warn!("could not change the screens: {error:#}"),

@@ -43,7 +43,7 @@ pub fn console(key: u32) -> Option<i32> {
 impl Tty {
     pub fn open(
         handle: &LoopHandle<'static, Knead>,
-        plan: impl FnOnce(&[Found]) -> Option<Plan>,
+        plans: impl FnOnce(&[Found]) -> Vec<Plan>,
     ) -> Result<(Self, Display, Output)> {
         let (mut session, notifier) = LibSeatSession::new()
             .map_err(|e| anyhow!("{e}"))
@@ -57,7 +57,9 @@ impl Tty {
             .open(&card, flags)
             .map_err(|e| anyhow!("{e}"))
             .with_context(|| format!("could not open {}", card.display()))?;
-        let (screen, output, frames) = Screen::open(fd, plan)?;
+        let (screen, frames) = Screen::open(fd, plans)?;
+        let main = screen.pictures().into_iter().next();
+        let output = screen.output(&main.context("no screen is on")?);
 
         let cards = UdevBackend::new(&seat)?;
         handle

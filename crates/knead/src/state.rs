@@ -208,8 +208,11 @@ impl Knead {
 
         let (tty, mut gfx, output) = if on_console {
             let settings = monitors::settings().unwrap_or_default();
-            let (tty, gfx, output) =
-                Tty::open(&handle, |found| monitors::plan(&settings, found, false))?;
+            let (tty, gfx, output) = Tty::open(&handle, |found| {
+                monitors::plan(&settings, found, false)
+                    .into_iter()
+                    .collect()
+            })?;
             (Some(tty), gfx, output)
         } else {
             let (gfx, output) = Self::open_window(&handle)?;
@@ -427,11 +430,12 @@ impl Knead {
     }
 
     pub fn resized(&mut self) {
-        let mode = self.gfx.mode();
+        let main = self.output.name();
+        let mode = self.gfx.mode(&main);
         self.output.change_current_state(
             Some(mode),
             None,
-            Some(Scale::Fractional(self.gfx.scale())),
+            Some(Scale::Fractional(self.gfx.scale(&main))),
             None,
         );
         self.output.set_preferred(mode);
@@ -785,7 +789,7 @@ impl Knead {
             match &mut self.gfx {
                 Canvas::Window(window) => window.request_redraw(),
                 // If it is not ready, its next answer brings the redraw.
-                Canvas::Screen(screen) if screen.ready() => {
+                Canvas::Screen(screen) if screen.ready(&self.output.name()) => {
                     self.handle.insert_idle(|state| {
                         if state.redraw_queued {
                             state.redraw();
@@ -798,7 +802,8 @@ impl Knead {
     }
 
     pub fn redraw(&mut self) {
-        if self.gfx.screen().is_some_and(|s| !s.ready()) {
+        let main = self.output.name();
+        if self.gfx.screen().is_some_and(|s| !s.ready(&main)) {
             self.redraw_queued = true;
             return;
         }
@@ -814,7 +819,7 @@ impl Knead {
         let spring = self.world.look.spring;
         let moving = self.world.step(dt.as_secs_f64()) | self.layers.step(spring, dt.as_secs_f64());
         if self.wall.step(spring, dt.as_secs_f64()) {
-            self.gfx.drop_old_wallpaper();
+            self.gfx.drop_old_wallpaper(&main);
         }
         let covering = self.lock.animating();
         self.lock.step(spring, dt.as_secs_f64());
@@ -839,7 +844,10 @@ impl Knead {
         let wanted = !self.capture.frames.is_empty();
         let scale = self.scale();
         let (drawn, draw_worked) =
-            match self.gfx.draw(&items, scale, wanted.then_some(&mut picture)) {
+            match self
+                .gfx
+                .draw(&main, &items, scale, wanted.then_some(&mut picture))
+            {
                 Ok(drawn) => (drawn, true),
                 Err(error) => {
                     warn!("{error:#}");
