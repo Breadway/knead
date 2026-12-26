@@ -199,6 +199,12 @@ A theme's own colours win over the wallpaper's. One without colours follows the
 wallpaper. To try a theme until the config is next loaded, use
 `knead msg '{"request":"set","values":{"theme":"<name>"}}'`, or `""` for none.
 
+For a program that shows themes, `{"request":"themes"}` lists them, with what is
+wrong with any that cannot be used, and `{"request":"theme_values","theme":
+"<name>","tone":"light"}` tells every value as it would be with that theme.
+Neither changes the desktop. Subscribers get a `themes` event when a theme file
+is written.
+
 ### The bar, single parts and motion
 
 These work in a theme, in `look.json`, over the socket and from Lua. What is in

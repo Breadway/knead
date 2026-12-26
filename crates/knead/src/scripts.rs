@@ -40,6 +40,8 @@ pub struct Scripts {
     pub error: Option<String>,
     /// The layout changed since scripts were last told.
     pub dirty: bool,
+    /// A theme file was written, whether it is in use or not.
+    themes_changed: bool,
     seen: Seen,
 }
 
@@ -306,28 +308,11 @@ impl Knead {
         let mut look = self.world.look.clone();
         // A theme is a fresh start, or parts of the one before would stay.
         if values.contains_key("theme") || values.contains_key("tone") {
-            let name = match values.get("theme") {
-                Some(name) => name.as_str().ok_or("theme must be the name of a theme")?,
-                None => &self.world.look.theme_name,
-            };
-            // Only to find out which side is meant, or what is wrong with it.
-            let day = match values.get("tone") {
-                Some(tone) => {
-                    look.set("tone", tone)?;
-                    Some(look.day_side)
-                }
-                None => None,
-            };
-            let text =
-                json_dir().and_then(|d| std::fs::read_to_string(d.join("settings.json")).ok());
-            look = text
-                .and_then(|t| config::parse_look(&t).ok())
-                .unwrap_or_default()
-                .0;
-            let problems = dress(&mut look, Some(name), day);
-            if let Some(why) = join(&problems) {
-                return Err(why);
-            }
+            let theme = values.get("theme").map(|name| {
+                let name = name.as_str();
+                name.ok_or("theme must be the name of a theme")
+            });
+            look = self.look_with(theme.transpose()?, values.get("tone"))?;
         }
         // Told along with the settings, but worked out from them.
         let given = values.iter().filter(|(key, _)| *key != "dressed");
@@ -338,6 +323,45 @@ impl Knead {
         }
         self.use_look(look);
         Ok(())
+    }
+
+    /// What another theme, or another side of it, would look like.
+    pub fn look_with(&self, theme: Option<&str>, tone: Option<&Value>) -> Result<Look, String> {
+        let mut now = self.world.look.clone();
+        let name = theme.unwrap_or(&self.world.look.theme_name);
+        // Only to find out which side is meant, or what is wrong with it.
+        let day = match tone {
+            Some(tone) => {
+                now.set("tone", tone)?;
+                Some(now.day_side)
+            }
+            None => None,
+        };
+        let text = json_dir().and_then(|d| std::fs::read_to_string(d.join("settings.json")).ok());
+        let mut look = text
+            .and_then(|t| config::parse_look(&t).ok())
+            .unwrap_or_default()
+            .0;
+        match join(&dress(&mut look, Some(name), day)) {
+            Some(why) => Err(why),
+            None => Ok(look),
+        }
+    }
+
+    /// Every theme file, and why it cannot be used if that is so.
+    pub fn describe_themes(&self) -> Value {
+        let files = lua_dir().and_then(|d| std::fs::read_dir(d.join("themes")).ok());
+        let files = files.into_iter().flatten().flatten().map(|f| f.path());
+        let files = files.filter(|p| p.extension().is_some_and(|e| e == "json"));
+        let mut names: Vec<String> = files
+            .filter_map(|p| Some(p.file_stem()?.to_str()?.to_owned()))
+            .collect();
+        names.sort_by_key(|n| n.to_lowercase());
+        let all = names.into_iter().map(|name| {
+            let wrong = self.look_with(Some(&name), None).err();
+            json!({ "name": name, "wrong": wrong })
+        });
+        json!({ "themes": all.collect::<Vec<_>>(), "chosen": self.world.look.theme_name })
     }
 
     fn use_look(&mut self, look: Look) {
@@ -390,19 +414,22 @@ impl Knead {
         let added = self.handle.insert_source(source, move |_, events, state| {
             let mut space = [std::mem::MaybeUninit::uninit(); 4096];
             let mut reader = inotify::Reader::new(&**events, &mut space);
-            let mut ours = false;
+            let (mut ours, mut a_theme) = (false, false);
             while let Ok(event) = reader.next() {
                 let name = event.file_name().and_then(|n| n.to_str().ok());
+                let is_json = |name| Path::new(name).extension().is_some_and(|e| e == "json");
+                a_theme |= themes == Some(event.wd()) && name.is_some_and(is_json);
                 ours |= name.is_some_and(|name| {
                     (json == Some(event.wd()) && JSON_FILES.contains(&name))
                         || (lua == Some(event.wd())
                             && ([LOOK_FILE, RULES_FILE].contains(&name)
                                 || Path::new(name).extension().is_some_and(|e| e == "lua")))
-                        || (themes == Some(event.wd())
-                            && Path::new(name).extension().is_some_and(|e| e == "json"))
                 });
             }
-            if ours {
+            if a_theme {
+                state.scripts.themes_changed = true;
+            }
+            if ours || a_theme {
                 state.reload_soon();
             }
             Ok(PostAction::Continue)
@@ -420,6 +447,10 @@ impl Knead {
             state.scripts.settling = None;
             // Already reported, and there is nobody here to tell.
             let _ = state.reload();
+            if std::mem::take(&mut state.scripts.themes_changed) {
+                let all = state.describe_themes();
+                state.broadcast("themes", &all);
+            }
             TimeoutAction::Drop
         });
     }
