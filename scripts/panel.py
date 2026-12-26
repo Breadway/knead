@@ -583,6 +583,7 @@ def arranged(keys):
     check("the bar refuses what it does not have", "toaster" in reply.get("error", ""), reply)
     parts = {"bar": {"panel_colour": "rgba(e8e4dcff)", "text_colour": "rgba(202020ff)"}, "panel": {"radius_card": 2}}
     reply = put(parts=parts)
+    check("what is read can be set again", put(**ask({"request": "settings"})["data"])["ok"])
     check("the bar alone has another colour", at(500, 20) == (0xE8, 0xE4, 0xDC), (reply, at(500, 20)))
     do("panel", open="control")
     time.sleep(0.9)

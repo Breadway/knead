@@ -308,7 +308,9 @@ impl Knead {
                 return Err(why);
             }
         }
-        for (key, value) in values {
+        // Told along with the settings, but worked out from them.
+        let given = values.iter().filter(|(key, _)| *key != "dressed");
+        for (key, value) in given {
             if !look.set(key, value)? {
                 return Err(format!("there is no setting called \"{key}\""));
             }
