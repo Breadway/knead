@@ -951,6 +951,13 @@ impl World {
         self.tidy();
     }
 
+    pub fn drop_name(&mut self, name: &str) {
+        if let Some(index) = self.named(name) {
+            self.workspaces[index].name = None;
+            self.tidy();
+        }
+    }
+
     pub fn has_name(&self, name: &str) -> bool {
         self.named(name).is_some()
     }
@@ -974,6 +981,25 @@ impl World {
         if let Some(w) = self.workspaces.iter_mut().find(|w| w.id == id) {
             (w.expected, w.name, w.home) = (false, Some(name), home);
         }
+        self.relayout();
+    }
+
+    /// Put the workspaces with these names first, in this order. The rest keep
+    /// theirs.
+    pub fn order_names(&mut self, names: &[String]) {
+        let place = |w: &Workspace| {
+            let mut all = names.iter();
+            let at = w.name.as_ref().and_then(|n| all.position(|o| o == n));
+            at.unwrap_or(names.len())
+        };
+        if self.workspaces.is_sorted_by_key(place) {
+            return;
+        }
+        self.drag_end();
+        let shown = self.shown();
+        self.workspaces.sort_by_key(place);
+        self.active = self.index_of(shown);
+        self.view.snap(self.active as f64);
         self.relayout();
     }
 
@@ -2189,6 +2215,30 @@ mod tests {
         w.apply(&go(2)).unwrap();
         settle(&mut w);
         assert_eq!(w.state().len(), 1);
+    }
+
+    #[test]
+    fn named_workspaces_have_a_fixed_order() {
+        let mut w = world(&[A]);
+        for name in ["Terminals", "Other", "Browsers"] {
+            w.add_named(name.into(), None);
+        }
+        let order = ["Browsers", "Terminals"].map(String::from);
+        w.order_names(&order);
+        settle(&mut w);
+        let state = w.state();
+        let names: Vec<_> = state.iter().map(|s| s.name.as_deref()).collect();
+        let wanted = [
+            Some("Browsers"),
+            Some("Terminals"),
+            None,
+            Some("Other"),
+            None,
+        ];
+        assert_eq!(names, wanted);
+        assert!(state[2].active, "the user stays where they were");
+        assert_eq!(w.focused(), Some(A));
+        assert_eq!(w.visible().len(), 1);
     }
 
     #[test]

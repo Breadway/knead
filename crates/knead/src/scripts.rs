@@ -275,6 +275,7 @@ impl Knead {
         self.use_look(loaded.look);
         self.run_effects();
         self.redress_all();
+        self.settle_places();
     }
 
     /// In a window, Alt takes the place of Super, which the desktop outside

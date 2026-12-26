@@ -121,6 +121,8 @@ pub struct Knead {
     pub waiting: Vec<Window>,
     /// The names of workspaces as last written down, once they were read.
     pub names: Option<crate::names::Names>,
+    /// The named workspaces that the rules had last.
+    pub places: Vec<String>,
     next_id: u64,
     pub binds: Vec<Bind>,
     pub scripts: Scripts,
@@ -307,6 +309,7 @@ impl Knead {
             drawn: HashMap::new(),
             waiting: Vec::new(),
             names: None,
+            places: Vec::new(),
             next_id: 1,
             binds: Vec::new(),
             scripts: Scripts::default(),

@@ -236,6 +236,19 @@ impl Rules {
         self.0.extend(more.0);
     }
 
+    /// The named workspaces that windows are sent to, in the order of the rules.
+    pub fn places(&self) -> Vec<String> {
+        let mut all = Vec::new();
+        for rule in &self.0 {
+            if let Some(WorkspaceRef::Named(name)) = &rule.ruling.workspace
+                && !all.contains(name)
+            {
+                all.push(name.clone());
+            }
+        }
+        all
+    }
+
     pub fn about(&self, window: &About) -> Ruling {
         let mut all = Ruling::default();
         for rule in self.0.iter().filter(|r| r.fits(window)) {
@@ -304,6 +317,13 @@ mod tests {
         assert_eq!((all.floats(), all.focus), (Some(true), Some(false)));
         assert_eq!((all.position, all.border), (Some((-20.0, 0.0)), Some(0.0)));
         assert_eq!((all.rounding, all.shadow), (Some(0.0), Some(false)));
+    }
+
+    #[test]
+    fn places_are_in_the_order_of_the_rules() {
+        let rules = r#"[{ "app": "a", "workspace": "Web" }, { "app": "b", "workspace": 3 },
+            { "app": "c", "workspace": "Games" }, { "app": "d", "workspace": "Web" }]"#;
+        assert_eq!(Rules::parse(rules).unwrap().places(), ["Web", "Games"]);
     }
 
     #[test]

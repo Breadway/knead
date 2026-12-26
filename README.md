@@ -143,8 +143,9 @@ Changes apply when you save it.
   `app` and `title` are regular expressions for the whole name. A window has to
   fit all that a rule names.
 - **What to do:** `float`, `size` for the ones that float, `workspace` by number
-  or name, `opacity` from 0 to 1, and `blur` behind it. A named workspace is made
-  if it is not there.
+  or name, `opacity` from 0 to 1, and `blur` behind it. Named workspaces are there
+  from the start, before any others and in the order of the rules, so the first
+  one named here is always workspace 1.
 - `position` is where a floating window's corner goes, from the left and the top
   of the screen. Numbers below 0 count from the right and the bottom.
 - `pin` keeps a window on every workspace, above all others, and makes it float.

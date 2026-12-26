@@ -41,6 +41,7 @@ impl Knead {
     pub fn restore_names(&mut self) {
         let names = load();
         let screens = self.screens();
+        self.places = self.rules.places();
         for (screen, names) in &names {
             // Kept here until that screen is plugged in.
             let away = !screens.contains(screen);
@@ -53,11 +54,12 @@ impl Knead {
                 self.on(on, |state| state.world.add_named(name.clone(), home));
             }
         }
+        self.names = Some(names);
+        self.settle_places();
         if !crate::keeper::recovering() {
             self.on_each(|state| state.world.show_first());
         }
         self.on_each(Self::changed);
-        self.names = Some(names);
     }
 
     /// Write the names down if they are not what they were.
@@ -78,6 +80,29 @@ impl Knead {
             }
             self.names = Some(now);
         }
+    }
+
+    /// Have the workspaces that rules send windows to from the start, first and
+    /// in the order of the rules, so that each always has the same number.
+    pub fn settle_places(&mut self) {
+        // Not before the names from last time are back.
+        if self.names.is_none() {
+            return;
+        }
+        let places = self.rules.places();
+        for old in std::mem::replace(&mut self.places, places.clone()) {
+            if !places.contains(&old) {
+                self.on_each(|state| state.world.drop_name(&old));
+            }
+        }
+        for name in &places {
+            self.have_named(name);
+        }
+        self.on_each(|state| {
+            state.world.order_names(&places);
+            state.changed();
+        });
+        self.refocus();
     }
 
     /// Make a workspace with this name, if there is none.
