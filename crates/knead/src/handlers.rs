@@ -108,9 +108,13 @@ impl CompositorHandler for Knead {
 
 impl Knead {
     fn committed(&mut self, root: &WlSurface) {
-        if let Some(PopupKind::Xdg(popup)) = self.popups.find_popup(root) {
-            if !popup.is_initial_configure_sent() {
-                let _ = popup.send_configure();
+        if let Some(popup) = self.popups.find_popup(root) {
+            match popup {
+                PopupKind::Xdg(popup) if !popup.is_initial_configure_sent() => {
+                    let _ = popup.send_configure();
+                }
+                PopupKind::Xdg(_) => {}
+                PopupKind::InputMethod(popup) => self.place_choices(&popup),
             }
             self.queue_redraw();
             return;

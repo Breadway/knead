@@ -164,6 +164,7 @@ impl Knead {
                 Err(why) => Reply::failed(why),
             },
             Request::Subscribe => Reply::done(None),
+            Request::Token => Reply::done(Some(self.new_token().into())),
             Request::Settings => Reply::done(Some(self.world.look.told())),
             Request::Themes => Reply::done(Some(self.describe_themes())),
             Request::ThemeValues { theme, tone } => {

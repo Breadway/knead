@@ -5,7 +5,7 @@ use knead_core::{
     Rect, World, desk,
     mirror::{common_area, shared_size},
 };
-use knead_render::{Found, PixelSize, Plan, Wanted};
+use knead_render::{Found, PixelSize, Plan, Vary, Wanted};
 use serde_json::{Value, json};
 use smithay::{
     desktop::layer_map_for_output,
@@ -26,6 +26,7 @@ struct Entry {
     mirror: Option<String>,
     disabled: bool,
     turn: Transform,
+    vary: Vary,
 }
 
 /// The numbers Hyprland uses, which are Wayland's.
@@ -39,6 +40,16 @@ fn turn(number: &Value) -> Transform {
         Some(6) => Transform::Flipped180,
         Some(7) => Transform::Flipped270,
         _ => Transform::Normal,
+    }
+}
+
+/// The numbers Hyprland uses.
+fn vary(setting: &Value) -> Vary {
+    match setting.as_u64() {
+        Some(1) => Vary::Always,
+        Some(2 | 3) => Vary::Fullscreen,
+        _ if *setting == true => Vary::Always,
+        _ => Vary::Never,
     }
 }
 
@@ -67,9 +78,6 @@ fn entry(all: &Value, name: &str) -> Entry {
     let Some(entry) = found.and_then(|a| a.iter().find(|m| m["output"] == name)) else {
         return Entry::default();
     };
-    if entry["vrr"].as_f64().is_some_and(|v| v != 0.0) {
-        tracing::warn!("monitors.json: vrr is not supported yet, so {name} goes without");
-    }
     let mode = entry["mode"].as_str().and_then(mode);
     let scale = match &entry["scale"] {
         Value::String(text) => text.parse().ok(),
@@ -83,6 +91,7 @@ fn entry(all: &Value, name: &str) -> Entry {
         mirror: entry["mirror"].as_str().map(str::to_owned),
         disabled: entry["disabled"] == true || entry["mode"] == "disable",
         turn: turn(&entry["transform"]),
+        vary: vary(&entry["vrr"]),
     }
 }
 
@@ -147,6 +156,7 @@ fn plan(used: &[(Found, Entry)]) -> Option<Plan> {
             // A rate is only meant for the size it was given with.
             rate: e.rate.filter(|_| e.size == Some(size)),
             turn: e.turn,
+            vary: e.vary,
         }
     });
     Some(Plan {
@@ -220,6 +230,7 @@ impl Knead {
                 "x": x.round(), "y": y.round(),
                 "scale": entry.scale.unwrap_or(1.0),
                 "transform": entry.turn as u32,
+                "vrr": screen.varies(&f.name),
                 "mirrorOf": if main == f.name { "none" } else { main },
                 "disabled": now.is_none(),
                 "availableModes": f.modes.iter().map(mode).collect::<Vec<_>>(),

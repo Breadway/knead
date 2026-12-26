@@ -69,6 +69,7 @@ use tracing::{info, warn};
 
 use crate::{
     aim::Aim,
+    asks::Asks,
     away::Away,
     capture::Capture,
     desk::{Frames, Monitor},
@@ -78,10 +79,13 @@ use crate::{
     layers::Layers,
     lock::Lock,
     monitors,
+    night::Night,
+    sandbox::trusted,
     scenes::Restoring,
     scripts::Scripts,
     share::Sharing,
     tty::Tty,
+    typing::Typing,
     wallpaper::Wall,
     x11::X11,
 };
@@ -145,6 +149,9 @@ pub struct Knead {
     pub monitor_overrides: Vec<serde_json::Value>,
     pub away: Away,
     pub aim: Aim,
+    pub asks: Asks,
+    pub night: Night,
+    pub typing: Typing,
     pub subscribers: Vec<std::os::unix::net::UnixStream>,
     pub last_told: serde_json::Value,
 
@@ -202,6 +209,8 @@ struct Protocols {
 #[derive(Default)]
 pub struct Client {
     pub compositor: CompositorClientState,
+    /// It should only see what every app may.
+    pub sandboxed: bool,
 }
 
 impl ClientData for Client {
@@ -255,6 +264,12 @@ impl Knead {
             (None, gfx, output)
         };
         let primary = PrimarySelectionState::new::<Self>(&dh);
+        // In a window, the desktop outside has the colours of the screen.
+        let night = if on_console {
+            Night::new(&dh)
+        } else {
+            Night::default()
+        };
         let global = output.create_global::<Self>(&dh);
 
         let shm = ShmState::new::<Self>(&dh, gfx.shm_formats());
@@ -326,8 +341,8 @@ impl Knead {
             sharing: Sharing::new(&dh),
             monitor_overrides: Vec::new(),
             capture: Capture {
-                outputs: OutputCaptureSourceState::new::<Self>(&dh),
-                copies: ImageCopyCaptureState::new::<Self>(&dh),
+                outputs: OutputCaptureSourceState::new_with_filter::<Self, _>(&dh, trusted),
+                copies: ImageCopyCaptureState::new_with_filter::<Self, _>(&dh, trusted),
                 sessions: Vec::new(),
                 frames: Vec::new(),
             },
@@ -350,6 +365,9 @@ impl Knead {
             lid_closed: false,
             away: Away::new(&dh, &handle),
             aim: Aim::new(&dh),
+            asks: Asks::new(&dh),
+            night,
+            typing: Typing::new(&dh),
             seat,
             held: Held::default(),
             pointer_at: (0.0, 0.0).into(),
@@ -358,8 +376,8 @@ impl Knead {
             battery_saver: false,
             compositor: CompositorState::new_v6::<Self>(&dh),
             xdg: XdgShellState::new::<Self>(&dh),
-            layer_shell: WlrLayerShellState::new::<Self>(&dh),
-            lock_manager: SessionLockManagerState::new::<Self, _>(&dh, |_| true),
+            layer_shell: WlrLayerShellState::new_with_filter::<Self, _>(&dh, trusted),
+            lock_manager: SessionLockManagerState::new::<Self, _>(&dh, trusted),
             _capture_source: ImageCaptureSourceState::new(),
             shm,
             dmabuf,
@@ -368,12 +386,12 @@ impl Knead {
             ext_control: ext_data_control::DataControlState::new::<Self, _>(
                 &dh,
                 Some(&primary),
-                |_| true,
+                trusted,
             ),
             wlr_control: wlr_data_control::DataControlState::new::<Self, _>(
                 &dh,
                 Some(&primary),
-                |_| true,
+                trusted,
             ),
             primary,
             popups: PopupManager::default(),
@@ -992,6 +1010,10 @@ impl Knead {
         if self.is_active() {
             items.splice(0..0, self.pointer_item());
         }
+        let full = self.world.visible().iter().any(|p| p.fullscreen);
+        if let Some(screen) = self.gfx.screen() {
+            screen.set_full(&main, full && !self.lock.animating());
+        }
         let mut picture = None;
         let wanted = self.capture.frames.iter().any(|(on, _)| *on == main);
         let scale = self.scale();
@@ -1026,6 +1048,9 @@ impl Knead {
             self.lock_shown();
         }
         self.popups.cleanup();
+        if draw_worked {
+            self.frame_made(drawn);
+        }
         if was_moving || relaid {
             self.repoint();
         }

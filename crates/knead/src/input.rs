@@ -7,12 +7,17 @@ use knead_core::{
 use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, GestureBeginEvent,
-        GestureSwipeUpdateEvent, InputBackend, InputEvent, KeyState, KeyboardKeyEvent,
-        PointerAxisEvent, PointerButtonEvent, Switch, SwitchState, SwitchToggleEvent,
+        GestureEndEvent, GesturePinchUpdateEvent as _, GestureSwipeUpdateEvent, InputBackend,
+        InputEvent, KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, Switch,
+        SwitchState, SwitchToggleEvent,
     },
     input::{
         keyboard::{FilterResult, Keycode, ModifiersState, xkb},
-        pointer::{AxisFrame, ButtonEvent, MotionEvent},
+        pointer::{
+            AxisFrame, ButtonEvent, GestureHoldBeginEvent, GestureHoldEndEvent,
+            GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent, MotionEvent,
+            PointerHandle,
+        },
     },
     reexports::{
         calloop::{RegistrationToken, timer::TimeoutAction},
@@ -134,6 +139,15 @@ fn surface_of(hit: Option<Hit>) -> Option<(WlSurface, Point<f64, Logical>)> {
     }
 }
 
+/// What BOS binds to lock the screen is a command.
+fn locks(action: &Action) -> bool {
+    match action {
+        Action::Lock => true,
+        Action::Exec { command } => command.trim() == "loginctl lock-session",
+        _ => false,
+    }
+}
+
 fn to_core(p: Point<f64, Logical>) -> knead_core::Point {
     knead_core::Point { x: p.x, y: p.y }
 }
@@ -214,11 +228,58 @@ impl Knead {
                 }
             }
             InputEvent::GestureSwipeEnd { .. } => self.stop_swiping(),
+            InputEvent::GesturePinchBegin { event } => {
+                let event = GesturePinchBeginEvent {
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time: event.time(),
+                    fingers: event.fingers(),
+                };
+                self.tell_app(|pointer, state| pointer.gesture_pinch_begin(state, &event));
+            }
+            InputEvent::GesturePinchUpdate { event } => {
+                let event = GesturePinchUpdateEvent {
+                    time: event.time(),
+                    delta: event.delta(),
+                    scale: event.scale(),
+                    rotation: event.rotation(),
+                };
+                self.tell_app(|pointer, state| pointer.gesture_pinch_update(state, &event));
+            }
+            InputEvent::GesturePinchEnd { event } => {
+                let event = GesturePinchEndEvent {
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time: event.time(),
+                    cancelled: event.cancelled(),
+                };
+                self.tell_app(|pointer, state| pointer.gesture_pinch_end(state, &event));
+            }
+            InputEvent::GestureHoldBegin { event } => {
+                let event = GestureHoldBeginEvent {
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time: event.time(),
+                    fingers: event.fingers(),
+                };
+                self.tell_app(|pointer, state| pointer.gesture_hold_begin(state, &event));
+            }
+            InputEvent::GestureHoldEnd { event } => {
+                let event = GestureHoldEndEvent {
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time: event.time(),
+                    cancelled: event.cancelled(),
+                };
+                self.tell_app(|pointer, state| pointer.gesture_hold_end(state, &event));
+            }
             InputEvent::SwitchToggle { event } if event.switch() == Some(Switch::Lid) => {
                 self.lid_closed = event.state() == SwitchState::On;
                 self.use_monitors();
             }
             _ => {}
+        }
+    }
+
+    fn tell_app(&mut self, tell: impl FnOnce(&PointerHandle<Self>, &mut Self)) {
+        if let Some(pointer) = self.seat.get_pointer() {
+            tell(&pointer, self);
         }
     }
 
@@ -301,6 +362,7 @@ impl Knead {
         };
         let (code, pressed) = (event.key_code(), event.state() == KeyState::Pressed);
         self.stop_repeat();
+        self.use_own_keys();
         if pressed {
             self.held.pressed_at = None;
         }
@@ -351,10 +413,15 @@ impl Knead {
                     && names
                         .iter()
                         .any(|n| n.starts_with("Super_") || n.starts_with("Alt_"));
-                let bind = state.find_bind(mods(modifiers), |t| match t {
+                let mut bind = state.find_bind(mods(modifiers), |t| match t {
                     Trigger::Key(name) => names.iter().any(|n| n.eq_ignore_ascii_case(name)),
                     _ => false,
                 });
+                if state.keys_are_held() {
+                    state.held.alone = false;
+                    // Locking always works.
+                    bind = bind.filter(|b| locks(&b.action));
+                }
                 match bind {
                     Some(bind) => {
                         state.held.keys.push(code);

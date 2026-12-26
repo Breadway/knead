@@ -60,6 +60,9 @@ pub enum Request {
         most: u32,
         file: std::path::PathBuf,
     },
+    /// A word that lets an app come to the front once, soon. For when the user
+    /// chose it somewhere else, such as in a notification.
+    Token,
     /// Every keybind, with what it does.
     Binds,
     /// Add a keybind, written as in `binds.json`, until the config is next

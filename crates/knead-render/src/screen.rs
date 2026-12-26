@@ -1,6 +1,6 @@
 //! Runs Knead on real screens, through the kernel's display interface.
 
-use std::os::fd::OwnedFd;
+use std::{collections::HashMap, os::fd::OwnedFd};
 
 use anyhow::{Context, Result, anyhow, bail};
 use smithay::{
@@ -12,7 +12,7 @@ use smithay::{
             gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
         },
         drm::{
-            DrmDevice, DrmDeviceFd, DrmDeviceNotifier, DrmNode,
+            DrmDevice, DrmDeviceFd, DrmDeviceNotifier, DrmNode, VrrSupport,
             compositor::{DrmCompositor, FrameFlags, PrimaryPlaneElement},
             exporter::gbm::GbmFramebufferExporter,
         },
@@ -38,6 +38,7 @@ use crate::{
     scene::{Drawable, Effects, Item, Picture, SceneBuilder},
     shaders::Rows,
     timer::GpuTimer,
+    tint::{self, Matrix, Tint},
 };
 
 type Compositor =
@@ -76,6 +77,17 @@ pub struct Wanted {
     pub rate: Option<f64>,
     /// How the screen is turned. `size` is what it has when it is not.
     pub turn: Transform,
+    pub vary: Vary,
+}
+
+/// When a screen may wait for a picture instead of showing one at a fixed rate.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Vary {
+    #[default]
+    Never,
+    /// While an app fills the screen.
+    Fullscreen,
+    Always,
 }
 
 /// One screen, and the frames on their way to it.
@@ -86,6 +98,8 @@ struct Head {
     mode: DrmMode,
     compositor: Compositor,
     pending: bool,
+    connector: connector::Handle,
+    vary: Vary,
     /// It missed the last picture, so it needs another.
     stale: bool,
     /// Set when the picture does not fill it or it is turned, so that the
@@ -118,6 +132,10 @@ pub struct Screen {
     timer: Option<GpuTimer>,
     node: Option<DrmNode>,
     active: bool,
+    /// How the colours of each picture are changed, for night light.
+    tints: HashMap<String, Matrix>,
+    /// The graphics chip cannot, so it is drawn.
+    drawn_tints: HashMap<String, Tint>,
     /// Nobody is there, so nothing is shown.
     dark: bool,
 }
@@ -221,6 +239,8 @@ impl Screen {
             timer,
             node,
             active: true,
+            tints: HashMap::new(),
+            drawn_tints: HashMap::new(),
             dark: false,
         };
         let plans = plans(&screen.found()?);
@@ -324,6 +344,7 @@ impl Screen {
         }
         // The one a picture belongs to is drawn, and timed, first.
         self.heads.sort_by_key(|h| h.name != h.main);
+        self.apply_tints();
     }
 
     fn plan(&self, main: &str) -> Option<&Plan> {
@@ -355,6 +376,7 @@ impl Screen {
             head.compositor.reset_buffers();
             head.placed = placed;
             head.main.clone_from(&plan.main);
+            head.vary = wanted.vary;
             head.stale = true;
         } else {
             let crtc = self.free_crtc(info)?;
@@ -365,9 +387,14 @@ impl Screen {
                 mode,
                 compositor,
                 pending: false,
+                connector: info.handle(),
+                vary: wanted.vary,
                 stale: true,
                 placed,
             });
+        }
+        if let Some(head) = self.heads.iter_mut().find(|h| h.name == wanted.name) {
+            head.use_vary(false);
         }
         info!("using {} at {w}x{h}, {:.2} Hz", wanted.name, rate_of(&mode));
         Ok(())
@@ -517,7 +544,52 @@ impl Screen {
             head.stale = true;
         }
         self.active = true;
+        self.apply_tints();
         Ok(())
+    }
+
+    /// Whether an app fills the screen, which some settings depend on.
+    pub fn set_full(&mut self, main: &str, full: bool) {
+        for head in self.heads.iter_mut().filter(|h| h.main == main) {
+            head.use_vary(full);
+        }
+    }
+
+    /// Whether a screen waits for pictures now.
+    pub fn varies(&self, name: &str) -> bool {
+        let mut heads = self.heads.iter();
+        heads.any(|h| h.name == name && h.compositor.vrr_enabled())
+    }
+
+    /// Change the colours of the pictures named, and no others.
+    pub fn set_tints(&mut self, tints: HashMap<String, Matrix>) {
+        self.tints = tints;
+        self.tints.retain(|_, m| *m != tint::PLAIN);
+        self.apply_tints();
+    }
+
+    fn apply_tints(&mut self) {
+        if !self.active {
+            return;
+        }
+        let mut drawn = std::mem::take(&mut self.drawn_tints);
+        for head in &self.heads {
+            let matrix = self.tints.get(&head.main);
+            let Err(error) = tint::set(&self.device, head.compositor.crtc(), matrix) else {
+                continue;
+            };
+            let Some(matrix) = matrix else {
+                continue;
+            };
+            if !self.drawn_tints.contains_key(&head.main) {
+                let old = drawn.remove(&head.main);
+                if old.is_none() {
+                    info!("{}: its colours are changed by drawing: {error}", head.main);
+                }
+                let tint = Tint::new(old, matrix);
+                self.drawn_tints.insert(head.main.clone(), tint);
+            }
+        }
     }
 
     pub fn set_effects(&mut self, effects: Effects) {
@@ -590,9 +662,15 @@ impl Screen {
         let Some(shown) = shown.find(|s| s.plan.main == main) else {
             return Ok(false);
         };
-        let elements = shown
+        let mut elements = shown
             .scene
             .build(&mut self.renderer, items, scale, size, ROWS);
+        if let Some(tint) = self.drawn_tints.get(main) {
+            // Under the pointer, which the graphics chip adds by itself.
+            let pointer = |e: &Drawable| matches!(e, Drawable::Pointer(_));
+            let at = elements.iter().take_while(|e| pointer(e)).count();
+            elements.insert(at, Drawable::Tint(tint.over(size)));
+        }
         let (mut any, mut failed) = (false, None);
         let clear = self.effects.clear;
         for (index, head) in self.heads.iter_mut().enumerate() {
@@ -645,7 +723,39 @@ impl Screen {
     }
 }
 
+/// The next desktop starts with plain colours.
+impl Drop for Screen {
+    fn drop(&mut self) {
+        if !self.tints.is_empty() {
+            self.set_tints(HashMap::new());
+        }
+    }
+}
+
 impl Head {
+    fn use_vary(&mut self, full: bool) {
+        let wanted = match self.vary {
+            Vary::Never => false,
+            Vary::Fullscreen => full,
+            Vary::Always => true,
+        };
+        if self.compositor.vrr_enabled() == wanted {
+            return;
+        }
+        let can = matches!(
+            self.compositor.vrr_supported(self.connector),
+            Ok(VrrSupport::Supported | VrrSupport::RequiresModeset)
+        );
+        let changed = !wanted || can;
+        if !changed {
+            info!("{} has no variable refresh rate", self.name);
+            self.vary = Vary::Never;
+        } else if let Err(error) = self.compositor.use_vrr(wanted) {
+            warn!("{}: variable refresh rate: {error}", self.name);
+            self.vary = Vary::Never;
+        }
+    }
+
     fn presented(&mut self) {
         self.pending = false;
         if let Err(error) = self.compositor.frame_submitted() {
