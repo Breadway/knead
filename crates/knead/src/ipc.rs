@@ -10,7 +10,10 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow};
-use knead_core::{Rect, WindowId, World, config::Trigger};
+use knead_core::{
+    Rect, WindowId, World,
+    config::{self, Trigger},
+};
 use knead_ipc::{Event, MAX_LINE, Reply, Request};
 use serde_json::{Value, json};
 use smithay::{
@@ -19,7 +22,7 @@ use smithay::{
 };
 use tracing::warn;
 
-use crate::state::Knead;
+use crate::{layers::Layers, state::Knead};
 
 pub struct IpcServer {
     path: PathBuf,
@@ -173,6 +176,20 @@ impl Knead {
                     Err(why) => Reply::failed(why),
                 }
             }
+            Request::Bind { bind } => match config::parse_bind(&bind, &config::default_mods()) {
+                Ok(bind) => {
+                    self.bind(bind);
+                    Reply::done(None)
+                }
+                Err(why) => Reply::failed(why),
+            },
+            Request::Unbind { bind } => match config::parse_keys(&bind, &config::default_mods()) {
+                Ok((mods, trigger)) => {
+                    self.unbind(mods, &trigger);
+                    Reply::done(None)
+                }
+                Err(why) => Reply::failed(why),
+            },
             Request::Binds => Reply::done(Some(self.describe_binds())),
             Request::SaveScene => match self.save_scene() {
                 Ok(scene) => Reply::done(serde_json::to_value(scene).ok()),
@@ -256,14 +273,22 @@ impl Knead {
                 )
             })
             .collect();
-        let screen = |output: &Output, world: &World, place: &Rect, active: bool| {
-            json!({ "name": output.name(), "active": active, "rect": place,
+        let screen =
+            |output: &Output, world: &World, layers: &Layers, place: &Rect, active: bool| {
+                json!({ "name": output.name(), "active": active, "rect": place,
                 "scale": output.current_scale().fractional_scale(),
-                "workspaces": world.state(), "shelf": world.shelf() })
-        };
+                "workspaces": world.state(), "shelf": world.shelf(),
+                "layers": Self::describe_layers(layers) })
+            };
         let others = self.others.iter();
-        let others = others.map(|m| screen(&m.output, &m.world, &m.place, false));
-        let screens = [screen(&self.output, &self.world, &self.place, true)];
+        let others = others.map(|m| screen(&m.output, &m.world, &m.layers, &m.place, false));
+        let screens = [screen(
+            &self.output,
+            &self.world,
+            &self.layers,
+            &self.place,
+            true,
+        )];
         let mut screens: Vec<Value> = screens.into_iter().chain(others).collect();
         // Always in the same order, whichever is the current one.
         screens.sort_by_key(|s| s["name"].as_str().unwrap_or_default().to_owned());

@@ -24,6 +24,7 @@ Apps started inside can talk to the control socket:
 knead msg '{"request":"state"}'
 knead msg '{"request":"do","action":"focus","workspace":2}'
 knead msg '{"request":"set","values":{"gaps_out":20}}'
+knead msg '{"request":"bind","bind":{"key":"F5","action":"overview"}}'
 ```
 
 `subscribe` keeps the connection open and sends the state, settings and events as

@@ -194,7 +194,15 @@ impl Knead {
             .collect();
         places.push((self.output.name(), self.place));
         let Some(screen) = self.gfx.screen() else {
-            return json!([]);
+            // The window that this Knead runs in.
+            let size = self.output.current_mode().map(|m| m.size);
+            let size = size.unwrap_or_default();
+            return json!([{
+                "name": self.output.name(), "width": size.w, "height": size.h,
+                "refreshRate": 60.0, "x": 0, "y": 0,
+                "scale": self.output.current_scale().fractional_scale(),
+                "transform": 0, "mirrorOf": "none", "disabled": false, "availableModes": [],
+            }]);
         };
         let found = screen.found().unwrap_or_default();
         let mode = |(size, rate): &(PixelSize, f64)| format!("{}x{}@{rate:.2}Hz", size.0, size.1);

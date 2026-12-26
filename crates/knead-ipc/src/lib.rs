@@ -54,6 +54,11 @@ pub enum Request {
     },
     /// Every keybind, with what it does.
     Binds,
+    /// Add a keybind, written as in `binds.json`, until the config is next
+    /// loaded. It replaces any other for the same keys.
+    Bind { bind: Value },
+    /// Remove the keybind for these keys, until the config is next loaded.
+    Unbind { bind: Value },
     /// How this workspace is arranged, as a [`Scene`] without a name.
     SaveScene,
     /// Open a scene's windows on an empty workspace, arranged as they were.
