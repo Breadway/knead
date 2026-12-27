@@ -686,6 +686,7 @@ impl Knead {
     }
 
     pub fn lay_out(&mut self, action: &Action) -> Result<(), String> {
+        self.mind_the_others();
         self.world.apply(action)?;
         self.changed();
         self.refocus();
