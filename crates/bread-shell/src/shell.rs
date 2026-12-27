@@ -139,6 +139,7 @@ pub struct Shell {
     sounded: Option<Instant>,
     query: String,
     files: (String, Vec<Hit>),
+    web: (String, Vec<Hit>),
     hits: Vec<Hit>,
     selected: usize,
     clips: Vec<keep::Clip>,
@@ -382,6 +383,7 @@ impl Shell {
             sounded: None,
             query: String::new(),
             files: (String::new(), Vec::new()),
+            web: (String::new(), Vec::new()),
             hits: Vec::new(),
             selected: 0,
             clips: Vec::new(),
@@ -745,6 +747,7 @@ impl Shell {
             "find" => {
                 self.query.clear();
                 self.files = Default::default();
+                self.web = Default::default();
                 self.to.job(|| Message::Apps(find::apps()));
             }
             "clip" => {
@@ -1116,12 +1119,15 @@ impl Shell {
     fn fill_find(&mut self) {
         let names: Vec<String> = self.scenes.iter().map(|s| s.name.clone()).collect();
         let mut groups = find::search(&self.query, &self.apps, &names, &self.state);
-        if !self.files.1.is_empty() && self.files.0 == self.query.trim() {
+        for (name, (query, hits)) in [("Web", &self.web), ("Files", &self.files)] {
+            if hits.is_empty() || query != self.query.trim() {
+                continue;
+            }
             let after = groups
                 .iter()
                 .position(|(name, _)| name == "Commands")
                 .unwrap_or(groups.len());
-            groups.insert(after, ("Files".into(), self.files.1.clone()));
+            groups.insert(after, (name.into(), hits.clone()));
         }
         self.hits = groups.iter().flat_map(|(_, hits)| hits.clone()).collect();
         self.selected = self.selected.min(self.hits.len().saturating_sub(1));
@@ -1777,6 +1783,14 @@ impl Shell {
             "share" => self.share_key(host, rest),
             "copy" => {
                 copy(None, rest.as_bytes());
+                self.close(host);
+            }
+            "web" | "web-tab" => {
+                let request = match rest.parse::<i64>() {
+                    Ok(tab) if verb == "web-tab" => json!({ "type": "show", "tab": tab }),
+                    _ => json!({ "type": "open", "url": rest }),
+                };
+                std::thread::spawn(move || find::web_open(&request));
                 self.close(host);
             }
             "file" => {
@@ -2494,6 +2508,12 @@ impl Shell {
                     self.refresh(host);
                 }
             }
+            Message::Web(query, hits) => {
+                if self.view == "find" && query == self.query.trim() {
+                    self.web = (query, hits);
+                    self.refresh(host);
+                }
+            }
             Message::Joined(_, trouble) => {
                 self.trouble = trouble.unwrap_or_default();
                 self.read(Topic::Wifi);
@@ -2523,6 +2543,12 @@ impl Shell {
                     let wanted = !query.starts_with('>') && query.len() > 2;
                     if self.view == "find" && wanted && query != self.files.0 {
                         self.files = (query.clone(), Vec::new());
+                        self.web = (query.clone(), Vec::new());
+                        let words = query.clone();
+                        self.to.job(move || {
+                            let hits = find::web(&words);
+                            Message::Web(words, hits)
+                        });
                         self.to.job(move || {
                             let hits = find::files(&query);
                             Message::Files(query, hits)

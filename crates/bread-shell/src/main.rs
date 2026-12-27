@@ -78,6 +78,8 @@ pub enum Message {
     Apps(Vec<find::App>),
     /// The query these are for, and what was found.
     Files(String, Vec<find::Hit>),
+    /// Tabs, bookmarks and visited pages, for what was typed.
+    Web(String, Vec<find::Hit>),
     /// Why joining a network failed, or nothing if it worked.
     Joined(String, Option<String>),
     Notice(notices::Notice),
