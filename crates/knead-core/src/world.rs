@@ -231,6 +231,8 @@ pub struct World {
     workspaces: Vec<Workspace>,
     /// The names of the workspaces that rules send windows to, in order.
     places: Vec<String>,
+    /// The ones of those that are on other screens.
+    away: Vec<String>,
     active: usize,
     next_workspace: WorkspaceId,
     /// Which workspace is on screen, as a position along the strip.
@@ -264,6 +266,7 @@ impl World {
             screen,
             workspaces: vec![Workspace::new(1)],
             places: Vec::new(),
+            away: Vec::new(),
             active: 0,
             next_workspace: 2,
             view: Spring::at(0.0, FRACTION),
@@ -382,6 +385,33 @@ impl World {
 
     fn numbered(&self, number: usize) -> Option<usize> {
         (0..self.workspaces.len()).find(|i| self.number_of(*i) == number)
+    }
+
+    /// The workspace `by` numbers from the one on show. One of the rules'
+    /// workspaces that is closed is made, so that no number is jumped over.
+    fn number_along(&mut self, by: i32) -> usize {
+        let mut number = self.number_of(self.active) as isize + by as isize;
+        while number >= 1 {
+            if let Some(index) = self.numbered(number as usize) {
+                return index;
+            }
+            let Some(name) = self.places.get(number as usize - 1) else {
+                return self.workspaces.len() - 1;
+            };
+            if !self.away.contains(name) {
+                let name = name.clone();
+                self.add_named(name.clone(), None);
+                return self.named(&name).unwrap_or(self.active);
+            }
+            number += by.signum() as isize;
+        }
+        self.active
+    }
+
+    /// Which of the rules' workspaces are on other screens, and so are not
+    /// made here by stepping to their number.
+    pub fn set_away(&mut self, names: Vec<String>) {
+        self.away = names;
     }
 
     /// Bring what is pinned to the workspace on show.
@@ -1196,6 +1226,9 @@ impl World {
         }
         let moved = self.swipe.unwrap_or(0.0) - dx;
         self.swipe = Some(moved);
+        if moved != 0.0 {
+            self.number_along(if moved < 0.0 { 1 } else { -1 });
+        }
         let last = self.workspaces.len() - 1;
         let end = (self.active == 0 && moved > 0.0) || (self.active == last && moved < 0.0);
         let shown = if end { moved * 0.22 } else { moved };
@@ -1626,6 +1659,7 @@ impl World {
                 None if *n as usize > self.places.len() => last,
                 None => return Err(format!("workspace {n} is not in use")),
             },
+            // Made first, if need be, by `number_along`.
             WorkspaceRef::Relative(n) => self.active.saturating_add_signed(*n as isize).min(last),
             WorkspaceRef::Named(name) => self
                 .named(name)
@@ -1643,7 +1677,10 @@ impl World {
                 workspace: Some(to),
                 direction: None,
             } => {
-                let to = self.resolve(to)?;
+                let to = match to {
+                    WorkspaceRef::Relative(by) => self.number_along(*by),
+                    _ => self.resolve(to)?,
+                };
                 self.set_overview(false);
                 self.show(to);
             }
@@ -1669,7 +1706,10 @@ impl World {
             }
             Action::Move { workspace } => {
                 let id = focused()?;
-                let to = self.resolve(workspace)?;
+                let to = match workspace {
+                    WorkspaceRef::Relative(by) => self.number_along(*by),
+                    _ => self.resolve(workspace)?,
+                };
                 if to == self.active {
                     return Ok(());
                 }
@@ -2277,6 +2317,42 @@ mod tests {
         w.apply(&go(2)).unwrap();
         settle(&mut w);
         assert_eq!(w.state().len(), 1);
+    }
+
+    #[test]
+    fn a_step_goes_one_number_even_past_closed_places() {
+        let mut w = world(&[A]);
+        w.set_places(&["Browsers", "Terminals", "Games"].map(String::from));
+        w.add_named("Browsers".into(), None);
+        w.apply(&go(1)).unwrap();
+        settle(&mut w);
+        let on = |w: &World| w.state().into_iter().find(|s| s.active).unwrap().number;
+        let step = |by| Action::Focus {
+            direction: None,
+            workspace: Some(WorkspaceRef::Relative(by)),
+        };
+        for number in [2, 3, 4] {
+            w.apply(&step(1)).unwrap();
+            settle(&mut w);
+            assert_eq!(on(&w), number);
+        }
+        w.apply(&step(-1)).unwrap();
+        settle(&mut w);
+        assert_eq!(on(&w), 3);
+        // A swipe let go too early leaves nothing behind.
+        w.add_named("Browsers".into(), None);
+        w.apply(&go(1)).unwrap();
+        settle(&mut w);
+        let before = w.state().len();
+        w.swipe_by(-20.0);
+        w.swipe_end();
+        settle(&mut w);
+        assert_eq!((on(&w), w.state().len()), (1, before));
+        // One that is on another screen is passed over.
+        w.set_away(vec!["Terminals".into()]);
+        w.apply(&step(1)).unwrap();
+        settle(&mut w);
+        assert_eq!(on(&w), 3);
     }
 
     #[test]
