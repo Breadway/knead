@@ -156,6 +156,9 @@ pub struct Shell {
     live: String,
     recording: Option<live::Recording>,
     build: Option<widgets::Build>,
+    downloads: Vec<crate::web::Download>,
+    /// The window of breadweb that is listened to.
+    browser: Option<u64>,
     peek: live::Peek,
     auto: auto::Automations,
     look: Value,
@@ -347,6 +350,8 @@ impl Shell {
             live: String::new(),
             recording: None,
             build: None,
+            downloads: Vec::new(),
+            browser: None,
             peek: live::Peek::default(),
             auto: auto::Automations::default(),
             look: Value::Null,
@@ -1397,6 +1402,7 @@ impl Shell {
             "rec" => return self.fill_recording(),
             "share" => return self.fill_sharing(),
             "build" => return self.fill_build(),
+            "web" => return self.fill_downloads(),
             _ => {}
         }
         let Some(t) = &self.timer else { return };
@@ -1462,6 +1468,7 @@ impl Shell {
         });
         let live = self.build_item().into_iter().chain(live);
         let live = live.chain(self.recording_item());
+        let live = live.chain(self.downloads_item());
         let live = live.chain(self.sharing_item());
         self.bar.set_live(list(live.collect()));
     }
@@ -1784,6 +1791,10 @@ impl Shell {
             "copy" => {
                 copy(None, rest.as_bytes());
                 self.close(host);
+            }
+            "web-pause" => {
+                let request = json!({ "type": "pause", "on": rest == "on" });
+                std::thread::spawn(move || find::web_open(&request));
             }
             "web" | "web-tab" => {
                 let request = match rest.parse::<i64>() {
@@ -2369,6 +2380,7 @@ impl Shell {
             self.fill_spaces(&screen);
         }
         self.check_build();
+        self.find_browser();
         if self.view == "find" {
             self.refresh(host);
         }
@@ -2514,6 +2526,7 @@ impl Shell {
                     self.refresh(host);
                 }
             }
+            Message::Downloads(all) => self.downloading(host, all),
             Message::Joined(_, trouble) => {
                 self.trouble = trouble.unwrap_or_default();
                 self.read(Topic::Wifi);
