@@ -461,6 +461,9 @@ pub fn search(
         open.truncate(4);
         groups.push(("Open windows".into(), open));
 
+        let sessions = breadcode_hits(&breadcode_sessions(), &q);
+        groups.push(("breadcode sessions".into(), sessions));
+
         let everyone = rank("scenes", &q).is_some();
         let named = scenes
             .iter()
@@ -491,6 +494,45 @@ pub fn search(
     }
     groups.retain(|(_, hits)| !hits.is_empty());
     groups
+}
+
+/// Sessions the open breadcode window listed, newest first.
+fn breadcode_sessions() -> Vec<(String, String, String)> {
+    let read = || -> Option<String> {
+        let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
+        fs::read_to_string(Path::new(&dir).join("breadcode/sessions.json")).ok()
+    };
+    let Some(all) = read().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else {
+        return Vec::new();
+    };
+    all.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| {
+            Some((
+                s["id"].as_str()?.to_owned(),
+                s["title"].as_str().unwrap_or("New session").to_owned(),
+                s["folder"].as_str().unwrap_or("").to_owned(),
+            ))
+        })
+        .collect()
+}
+
+fn breadcode_hits(sessions: &[(String, String, String)], q: &str) -> Vec<Hit> {
+    let home = home().display().to_string();
+    sessions
+        .iter()
+        .filter(|(_, title, folder)| rank(title, q).is_some() || rank(folder, q).is_some())
+        .take(5)
+        .map(|(id, title, folder)| Hit {
+            act: format!("breadcode:{id}"),
+            icon: "note".into(),
+            title: title.clone(),
+            note: format!("breadcode · {}", folder.replacen(&home, "~", 1)),
+            end: "Open".into(),
+            ..Hit::default()
+        })
+        .collect()
 }
 
 /// The names of workspaces on every screen, and whether each is in use now.
@@ -752,5 +794,27 @@ mod tests {
             "Lock screen"
         );
         assert!(search("qqqq", &apps, &["Desk".into()], &state).is_empty());
+    }
+
+    #[test]
+    fn breadcode_sessions_match_titles_and_folders() {
+        let sessions = vec![
+            (
+                "ses_1".into(),
+                "Fix the wallet tests".into(),
+                "/home/me/Projects/wallet".into(),
+            ),
+            (
+                "ses_2".into(),
+                "Plan the trip".into(),
+                "/home/me/notes".into(),
+            ),
+        ];
+        let hits = breadcode_hits(&sessions, "wal");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].act, "breadcode:ses_1");
+        assert_eq!(hits[0].title, "Fix the wallet tests");
+        assert!(breadcode_hits(&sessions, "zzz").is_empty());
+        assert_eq!(breadcode_hits(&sessions, "trip")[0].act, "breadcode:ses_2");
     }
 }

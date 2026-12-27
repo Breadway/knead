@@ -220,6 +220,26 @@ fn drawing(path: &Path, size: u32) -> Option<Image> {
 }
 
 /// Start something that outlives us, without leaving a zombie.
+/// Ask the open breadcode window to show a session; start one if it is not open.
+fn open_breadcode(session: &str) {
+    let ask = || -> Option<()> {
+        use std::io::Write;
+        let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
+        let mut stream = std::os::unix::net::UnixStream::connect(
+            std::path::Path::new(&dir).join("breadcode/window.sock"),
+        )
+        .ok()?;
+        stream
+            .set_write_timeout(Some(Duration::from_secs(1)))
+            .ok()?;
+        writeln!(stream, "{}", json!({"request": "open", "session": session})).ok()?;
+        Some(())
+    };
+    if ask().is_none() {
+        launch(&["breadcode", "--session", session]);
+    }
+}
+
 fn launch(command: &[&str]) {
     let status = Command::new("setsid")
         .arg("-f")
@@ -1741,6 +1761,10 @@ impl Shell {
             "exec" => {
                 self.close(host);
                 knead::act(json!({ "action": "exec", "command": rest }));
+            }
+            "breadcode" => {
+                self.close(host);
+                open_breadcode(rest);
             }
             "knead" => {
                 self.close(host);
