@@ -150,6 +150,10 @@ Changes apply when you save it.
   of the screen. Numbers below 0 count from the right and the bottom.
 - `pin` keeps a window on every workspace, above all others, and makes it float.
   The `pin` action does the same for the focused window.
+- `side`, `"left"` or `"right"`, gives a window a strip of the screen to itself, on
+  every workspace. Other windows move over for it, and back when it closes. The
+  strip is as tall as it can be and shaped like `size`, such as `[1080, 2392]`
+  for a phone. A full screen window covers it.
 - `"focus": false` never gives a window the keyboard. The mouse still works in it.
 - `border_size`, `rounding` and `"shadow": false` change the frame of one window.
   These, `opacity` and `blur` also change windows that are already open.
