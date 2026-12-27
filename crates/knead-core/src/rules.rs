@@ -3,7 +3,7 @@
 use regex_lite::Regex;
 use serde_json::{Map, Value};
 
-use crate::action::WorkspaceRef;
+use crate::{action::WorkspaceRef, world::Beside};
 
 /// What is known about a window when it opens.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -26,6 +26,8 @@ pub struct Ruling {
     /// On every workspace, above the rest.
     pub pin: Option<bool>,
     pub focus: Option<bool>,
+    /// Which side has a strip for it. `true` is the right.
+    pub side: Option<bool>,
     /// From the corner of the screen. Below 0 is from the other side.
     pub position: Option<(f64, f64)>,
     pub border: Option<f64>,
@@ -34,9 +36,17 @@ pub struct Ruling {
 }
 
 impl Ruling {
-    /// Only what floats can be pinned.
+    /// Only what floats can be pinned, or have a strip at the side.
     pub fn floats(&self) -> Option<bool> {
-        self.float.or(self.pin.filter(|pin| *pin))
+        let held = self.side.map(|_| true).or(self.pin.filter(|pin| *pin));
+        self.float.or(held)
+    }
+
+    /// The strip it gets, shaped like `size`, or like a phone without one.
+    pub fn beside(&self) -> Option<Beside> {
+        let right = self.side?;
+        let shape = self.size.map_or(0.45, |(w, h)| w / h);
+        Some(Beside { right, shape })
     }
 }
 
@@ -111,6 +121,7 @@ impl Rule {
                 "position",
                 "workspace",
                 "pin",
+                "side",
                 "focus",
                 "opacity",
                 "blur",
@@ -150,6 +161,12 @@ impl Rule {
         ruling.size = pair("size", 1.0)?;
         ruling.position = pair("position", -16384.0)?;
         ruling.pin = on("pin")?;
+        ruling.side = match entry.get("side").map(Value::as_str) {
+            None => None,
+            Some(Some("right")) => Some(true),
+            Some(Some("left")) => Some(false),
+            Some(_) => return Err("side must be left or right".into()),
+        };
         ruling.focus = on("focus")?;
         ruling.shadow = on("shadow")?;
         ruling.border = number("border_size", 50.0)?.map(f64::round);
@@ -259,6 +276,7 @@ impl Rules {
             all.opacity = new.opacity.or(all.opacity);
             all.blur = new.blur.or(all.blur);
             all.pin = new.pin.or(all.pin);
+            all.side = new.side.or(all.side);
             all.focus = new.focus.or(all.focus);
             all.position = new.position.or(all.position);
             all.border = new.border.or(all.border);
@@ -320,6 +338,15 @@ mod tests {
     }
 
     #[test]
+    fn a_window_at_the_side_floats_in_its_own_shape() {
+        let rule = r#"[{ "app": "a", "side": "right", "size": [1080, 2400] }]"#;
+        let all = Rules::parse(rule).unwrap().about(&window("a", ""));
+        assert_eq!(all.floats(), Some(true));
+        let strip = all.beside().unwrap();
+        assert_eq!((strip.right, strip.shape), (true, 0.45));
+    }
+
+    #[test]
     fn places_are_in_the_order_of_the_rules() {
         let rules = r#"[{ "app": "a", "workspace": "Web" }, { "app": "b", "workspace": 3 },
             { "app": "c", "workspace": "Games" }, { "app": "d", "workspace": "Web" }]"#;
@@ -346,6 +373,7 @@ mod tests {
             (r#"{ "layer": "a", "float": true }"#, "float"),
             (r#"{ "app": "a", "size": [1] }"#, "size"),
             (r#"{ "app": "a", "opacity": 7 }"#, "opacity"),
+            (r#"{ "app": "a", "side": "top" }"#, "side"),
             (r#"{ "app": "a", "position": ["left", 2] }"#, "position"),
             (r#"{ "app": "a", "border_size": -1 }"#, "border_size"),
             (r#"{ "app": "a", "workspace": "e+1" }"#, "workspace"),

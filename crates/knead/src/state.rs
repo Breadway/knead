@@ -580,8 +580,9 @@ impl Knead {
         let ruling = self.ruling(&window);
         let how = Opening {
             quiet: ruling.focus == Some(false),
-            pinned: ruling.pin == Some(true),
+            pinned: ruling.pin == Some(true) || ruling.side.is_some(),
             at: ruling.position,
+            beside: ruling.beside(),
         };
         window.with_surfaces(|surface, _| self.output.enter(surface));
         self.windows.insert(id, window);

@@ -81,6 +81,17 @@ pub struct Opening {
     /// Where its corner goes, if it floats. Below 0 counts from the right or
     /// the bottom of the screen.
     pub at: Option<(f64, f64)>,
+    /// It has a strip of the screen to itself. It has to be pinned as well.
+    pub beside: Option<Beside>,
+}
+
+/// A strip along one side that other windows make room for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Beside {
+    pub right: bool,
+    /// Width over height of what the app shows. The strip is as tall as it
+    /// can be, and this says how wide.
+    pub shape: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -93,6 +104,8 @@ struct Win {
     quiet: bool,
     /// Only counts while it floats. See [`World::is_pinned`].
     pinned: bool,
+    /// Only counts while it is pinned. See [`World::strip`].
+    beside: Option<Beside>,
     /// Its motion is in screen coordinates, not its workspace's.
     loose: bool,
     /// The size its app keeps while it is only a picture.
@@ -474,7 +487,51 @@ impl World {
         self.windows.get(&id).is_some_and(|w| w.float.is_some())
     }
 
+    /// Room for tiles: all of it, except for the strip at the side.
     pub fn area(&self) -> Rect {
+        let mut area = self.whole_area();
+        if let Some((_, beside, strip)) = self.strip() {
+            let taken = strip.w + self.gap();
+            area.w = (area.w - taken).max(1.0);
+            if !beside.right {
+                area.x += taken;
+            }
+        }
+        area
+    }
+
+    /// The window with a strip to itself, and where that is. One at a time:
+    /// any others only float.
+    fn strip(&self) -> Option<(WindowId, Beside, Rect)> {
+        let (id, beside) = self.windows.iter().find_map(|(id, win)| {
+            let there = self.is_pinned(*id) && !self.shelf.contains(id) && !self.is_pip(*id);
+            win.beside.filter(|_| there).map(|b| (*id, b))
+        })?;
+        let (all, frame) = (self.whole_area(), 2.0 * self.look.border);
+        let w = ((all.h - frame) * beside.shape + frame).clamp(1.0, (all.w / 2.0).max(1.0));
+        let x = if beside.right {
+            all.x + all.w - w
+        } else {
+            all.x
+        };
+        Some((id, beside, Rect::new(x, all.y, w, all.h).rounded()))
+    }
+
+    fn is_strip(&self, id: WindowId) -> bool {
+        self.strip().is_some_and(|(strip, ..)| strip == id)
+    }
+
+    /// Just out of sight, on the side the strip is on.
+    fn beyond(&self, beside: Beside, r: Rect) -> Rect {
+        let x = if beside.right {
+            self.screen.x + self.screen.w + self.look.gap_out
+        } else {
+            self.screen.x - r.w - self.look.gap_out
+        };
+        Rect { x, ..r }
+    }
+
+    fn whole_area(&self) -> Rect {
         let ([top, right, bottom, left], s) = (self.reserved, self.screen);
         Rect::new(
             s.x + left,
@@ -670,7 +727,7 @@ impl World {
         let workspace = &mut self.workspaces[self.active];
         workspace.tree = tree;
         // These can be above a full screen window, or leave it alone.
-        if float.is_none() || !(how.quiet || how.pinned) {
+        if float.is_none() || how.beside.is_some() || !(how.quiet || how.pinned) {
             workspace.fullscreen = None;
         }
         if float.is_some() {
@@ -688,15 +745,19 @@ impl World {
                 pseudo: false,
                 quiet: how.quiet,
                 pinned: how.pinned,
+                beside: how.beside,
                 loose: false,
                 kept: None,
             },
         );
         self.focus(id);
         self.relayout();
+        let strip = self.strip().filter(|(strip, ..)| *strip == id);
+        let beyond = strip.map(|(_, beside, r)| self.beyond(beside, r));
         let win = self.windows.get_mut(&id).expect("just inserted");
         let target = win.motion.target();
         win.motion = Motion::at(match from {
+            _ if beyond.is_some() => beyond.unwrap_or(target),
             Some(p) => {
                 let (w, h) = (target.w * 0.12, target.h * 0.12);
                 Rect::new(p.x - w / 2.0, p.y - h / 2.0, w, h)
@@ -713,10 +774,14 @@ impl World {
             return;
         }
         if self.visible().iter().any(|p| p.id == id) {
+            let strip = self.strip().filter(|(strip, ..)| *strip == id);
             self.loosen(id);
             let win = &self.windows[&id];
             let (mut motion, mut alpha) = (win.motion.clone(), win.alpha);
-            motion.aim(motion.now().scaled(0.8, 0.8));
+            motion.aim(match strip {
+                Some((_, beside, _)) => self.beyond(beside, motion.now()),
+                None => motion.now().scaled(0.8, 0.8),
+            });
             alpha.target = 0.0;
             self.closing.push((id, motion, alpha));
         }
@@ -1394,6 +1459,11 @@ impl World {
 
     fn relayout(&mut self) {
         self.gather();
+        if let Some((id, _, place)) = self.strip()
+            && let Some(win) = self.windows.get_mut(&id)
+        {
+            win.float = Some(place);
+        }
         let (area, gap, screen) = (self.area(), self.gap(), self.screen);
         let mut targets = Vec::new();
         for w in &self.workspaces {
@@ -1573,7 +1643,11 @@ impl World {
         }
         for (index, w) in self.workspaces.iter().enumerate() {
             let mut order: Vec<WindowId> = Vec::new();
-            let pinned = |id: &&WindowId| w.fullscreen != Some(**id) && self.is_pinned(**id);
+            // A strip is beside the windows, not above them, so a full screen
+            // one covers it.
+            let pinned = |id: &&WindowId| {
+                w.fullscreen != Some(**id) && self.is_pinned(**id) && !self.is_strip(**id)
+            };
             order.extend(w.floating.iter().rev().filter(pinned));
             order.extend(w.fullscreen);
             order.extend(w.floating.iter().rev());
@@ -2715,6 +2789,73 @@ mod tests {
         assert!(w.visible().is_empty(), "let go of again");
     }
 
+    fn beside(right: bool) -> Opening {
+        Opening {
+            pinned: true,
+            beside: Some(Beside { right, shape: 0.45 }),
+            ..Opening::default()
+        }
+    }
+
+    #[test]
+    fn a_strip_moves_the_others_over_and_gives_the_room_back() {
+        for right in [true, false] {
+            let mut w = world(&[A, B]);
+            let before = [w.target(A).unwrap(), w.target(B).unwrap()];
+            w.open_as(C, Some((1080.0, 2392.0)), None, beside(right));
+            assert_eq!(w.focused(), Some(C));
+            let place = |w: &World| w.visible().iter().find(|p| p.id == C).map(|p| p.rect);
+            assert!(place(&w).is_none(), "it starts out of sight");
+            settle(&mut w);
+            let strip = place(&w).unwrap();
+            assert_eq!((strip.y, strip.h), (10.0, 1180.0));
+            assert!((strip.w / strip.h - 0.45).abs() < 0.01, "{strip:?}");
+            assert_eq!(strip.x, if right { 1910.0 - strip.w } else { 10.0 });
+            for id in [A, B] {
+                let r = w.target(id).unwrap();
+                assert!(!r.overlaps(&strip) && r.x >= 10.0 && r.x + r.w <= 1910.0);
+            }
+            w.apply(&go(2)).unwrap();
+            settle(&mut w);
+            assert_eq!(place(&w), Some(strip), "on every workspace");
+            assert!(!w.next_size().overlaps(&strip));
+            w.apply(&go(1)).unwrap();
+            w.close(C);
+            assert_eq!([w.target(A).unwrap(), w.target(B).unwrap()], before);
+            w.step(0.03);
+            let leaving = place(&w).unwrap();
+            assert_eq!(leaving.h, strip.h, "it slides away, and does not shrink");
+            assert_eq!(leaving.x > strip.x, right);
+            settle(&mut w);
+            assert!(place(&w).is_none());
+        }
+    }
+
+    #[test]
+    fn a_strip_yields_to_a_full_screen_window_and_the_bar() {
+        let mut w = world(&[A]);
+        w.open_as(B, Some((400.0, 800.0)), None, beside(true));
+        w.focus(A);
+        w.apply(&Action::Fullscreen).unwrap();
+        settle(&mut w);
+        assert_eq!(w.target(A), Some(w.screen));
+        assert_eq!(w.visible()[0].id, A);
+        w.apply(&Action::Fullscreen).unwrap();
+        w.focus(B);
+        w.apply(&Action::Tuck).unwrap();
+        assert_eq!(w.target(A).unwrap().w, 1900.0, "no strip while it is away");
+        w.apply(&Action::Show { window: B }).unwrap();
+        settle(&mut w);
+        assert!(w.target(A).unwrap().w < 1500.0);
+        // Dropping it anywhere puts it back at the side.
+        let strip = w.target(B).unwrap();
+        w.drag_start(B, strip.centre());
+        w.drag_move(at(400.0, 600.0));
+        w.drag_end();
+        settle(&mut w);
+        assert_eq!(w.target(B), Some(strip));
+    }
+
     #[test]
     fn a_pinned_window_goes_along_when_its_monitor_does() {
         let mut here = world(&[A]);
@@ -2818,6 +2959,10 @@ mod tests {
                         quiet: roll(2) == 0,
                         pinned: roll(2) == 0,
                         at: Some((roll(99) as f64 - 50.0, roll(99) as f64)),
+                        beside: (roll(3) == 0).then_some(Beside {
+                            right: roll(2) == 0,
+                            shape: 0.45,
+                        }),
                     };
                     if w.windows.len() < 9 {
                         w.open_as(WindowId(next), Some((300.0, 200.0)), None, how);
