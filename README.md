@@ -145,7 +145,9 @@ Changes apply when you save it.
 - **What to do:** `float`, `size` for the ones that float, `workspace` by number
   or name, `opacity` from 0 to 1, and `blur` behind it. Named workspaces are
   numbered in the order of the rules, before any others, so the first one named
-  here is always workspace 1. They are only there while they have windows.
+  here is always workspace 1. They are only there while they have windows. Swiping, or
+  `e+1` and `e-1`, goes one number at a time and opens a closed one, so none is
+  jumped over.
 - `position` is where a floating window's corner goes, from the left and the top
   of the screen. Numbers below 0 count from the right and the bottom.
 - `pin` keeps a window on every workspace, above all others, and makes it float.

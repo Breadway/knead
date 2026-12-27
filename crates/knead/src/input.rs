@@ -285,6 +285,7 @@ impl Knead {
 
     /// Fingers scrolled sideways by this much. Workspaces go the other way.
     fn swipe(&mut self, dx: f64) {
+        self.mind_the_others();
         self.world
             .swipe_by(dx * self.screen_size().w / SWIPE_LENGTH);
         self.changed();
