@@ -175,7 +175,7 @@ impl Display {
         pointer: bool,
         corner: (i32, i32),
         size: (i32, i32),
-        target: Target,
+        mut target: Target,
     ) -> Result<()> {
         let screen = self.mode(main).size;
         let (renderer, scene) = self.workshop(main).context("that screen is gone")?;
@@ -190,6 +190,15 @@ impl Display {
             Rows { sign: 1, offset: 0 },
             false,
         );
+        let region = Rectangle::new(corner.into(), size.into());
+        if let Self::Window(window) = self
+            && let Target::Pixels(out) = &mut target
+            && let Some(result) = window.vk_copy(&elements, scale, region, screen)
+        {
+            **out = result?;
+            return Ok(());
+        }
+        let (renderer, _) = self.workshop(main).context("that screen is gone")?;
         copy(renderer, elements, scale, corner, size, target, clear)
     }
 
@@ -203,11 +212,20 @@ impl Display {
         pointer: Option<&Pointer>,
         scale: f64,
         size: (i32, i32),
-        target: Target,
+        mut target: Target,
     ) -> Result<()> {
         let (renderer, scene) = self.workshop(main).context("no screen is on")?;
         let clear = scene.effects.clear;
         let elements = scene.alone(renderer, surface, geometry, pointer, scale);
+        let region = Rectangle::from_size(size.into());
+        if let Self::Window(window) = self
+            && let Target::Pixels(out) = &mut target
+            && let Some(result) = window.vk_copy(&elements, scale, region, region.size)
+        {
+            **out = result?;
+            return Ok(());
+        }
+        let (renderer, _) = self.workshop(main).context("no screen is on")?;
         copy(renderer, elements, scale, (0, 0), size, target, clear)
     }
 

@@ -29,6 +29,8 @@ use smithay::{
 };
 use tracing::warn;
 
+mod vk;
+
 use crate::{
     blur::{Backdrop, Blur, Pipeline, SharedPipeline},
     colour::ColourSpace,
@@ -362,6 +364,7 @@ impl RenderElement<GlesRenderer> for Painted {
 }
 
 pub(crate) struct PointerPaint {
+    pixels: std::sync::Arc<[u8]>,
     inner: MemoryRenderBufferRenderElement<GlesRenderer>,
     fx: Option<Fx>,
 }
@@ -845,6 +848,7 @@ impl SceneBuilder {
         );
         match made {
             Ok(element) => out.push(Drawable::Pointer(PointerPaint {
+                pixels: shape.pixels,
                 inner: element,
                 fx: hdr.then(|| Fx {
                     program: shaders.rounded.clone(),
@@ -1141,6 +1145,11 @@ fn contents(
         };
         let (mut full, full_src) = (surface.geometry(output_scale), surface.src());
         full.loc -= area.loc;
+        let buffer = surface.buffer().clone();
+        let source = match surface.texture() {
+            WaylandSurfaceTexture::Texture(t) => WaylandSurfaceTexture::Texture(t.clone()),
+            WaylandSurfaceTexture::SolidColor(c) => WaylandSurfaceTexture::SolidColor(*c),
+        };
         let fitted = RescaleRenderElement::from_element(surface, area.loc, fit);
         let inner = CropRenderElement::from_element(fitted, output_scale, area)?;
         if let Some(texture) = texture {
@@ -1175,7 +1184,12 @@ fn contents(
                 space: None,
             })
         };
-        Some(Drawable::Window(Content { inner, fx }))
+        Some(Drawable::Window(Content {
+            inner,
+            fx,
+            source,
+            buffer,
+        }))
     }));
     shots
 }
@@ -1395,6 +1409,8 @@ fn in_a_corner(r: Rectangle<i32, Physical>, shape: Shape) -> bool {
 /// An app's picture, with the window's corners cut off.
 #[derive(Debug)]
 pub(crate) struct Content {
+    buffer: smithay::backend::renderer::utils::Buffer,
+    source: WaylandSurfaceTexture<GlesRenderer>,
     inner: Fitted,
     fx: Option<Fx>,
 }

@@ -12,6 +12,7 @@ use xcursor::{CursorTheme, parser::parse_xcursor};
 
 #[derive(Clone)]
 pub(crate) struct Shape {
+    pub pixels: std::sync::Arc<[u8]>,
     pub picture: MemoryRenderBuffer,
     pub tip: Point<i32, Physical>,
 }
@@ -65,6 +66,7 @@ impl Pointers {
         let all = parse_xcursor(&file)?;
         let best = all.iter().min_by_key(|i| i.size.abs_diff(size))?;
         Some(Shape {
+            pixels: best.pixels_rgba.as_slice().into(),
             picture: MemoryRenderBuffer::from_slice(
                 &best.pixels_rgba,
                 Fourcc::Abgr8888,
@@ -94,6 +96,7 @@ fn arrow(size: u32) -> Shape {
         }
     }
     Shape {
+        pixels: pixels.as_slice().into(),
         picture: MemoryRenderBuffer::from_slice(
             &pixels,
             Fourcc::Abgr8888,

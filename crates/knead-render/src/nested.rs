@@ -28,6 +28,8 @@ use crate::{
 };
 
 pub struct Nested {
+    // Drop the Vulkan surface before the window it borrows.
+    vulkan: Option<crate::vulkan::Vulkan>,
     backend: WinitGraphicsBackend<GlesRenderer>,
     damage: OutputDamageTracker,
     scene: SceneBuilder,
@@ -45,9 +47,20 @@ impl Nested {
             winit::init::<GlesRenderer>().map_err(|e| anyhow!("could not open a window: {e}"))?;
         backend.window().set_title("Knead");
         let scene = SceneBuilder::new(backend.renderer()).context("a shader did not compile")?;
-        let timer = GpuTimer::new(backend.renderer());
+        let vulkan = if std::env::var_os("KNEAD_RENDERER").is_some_and(|v| v == "vulkan") {
+            // SAFETY: backend owns the window and display until after vulkan drops.
+            Some(unsafe { crate::vulkan::Vulkan::new(&backend)? })
+        } else {
+            None
+        };
+        let timer = if vulkan.is_none() {
+            GpuTimer::new(backend.renderer())
+        } else {
+            None
+        };
         Ok((
             Self {
+                vulkan,
                 backend,
                 damage: OutputDamageTracker::from_output(output),
                 scene,
@@ -90,8 +103,30 @@ impl Nested {
         (self.backend.renderer(), &mut self.scene)
     }
 
+    pub(crate) fn vk_copy(
+        &mut self,
+        elements: &[Drawable],
+        scale: f64,
+        region: Rectangle<i32, Physical>,
+        screen: Size<i32, Physical>,
+    ) -> Option<Result<Vec<u8>>> {
+        self.vulkan.as_ref().map(|vk| {
+            vk.copy(
+                self.backend.renderer(),
+                elements,
+                scale,
+                self.scene.effects.clear,
+                region,
+                screen,
+            )
+        })
+    }
+
     /// Average and worst GPU milliseconds per frame since the last call.
     pub fn take_gpu_times(&mut self) -> Option<(f64, f64)> {
+        if let Some(vk) = &mut self.vulkan {
+            return vk.times();
+        }
         let timer = self.timer.as_mut()?;
         self.backend.renderer().with_context(|_| timer.take()).ok()
     }
@@ -165,6 +200,37 @@ impl Nested {
         scale: f64,
         picture: Option<&mut Option<Vec<u8>>>,
     ) -> Result<bool> {
+        if let Some(vk) = &mut self.vulkan {
+            let screen = self.backend.window_size();
+            if screen.w <= 0 || screen.h <= 0 {
+                return Ok(false);
+            }
+            let hdr = self.hdr && picture.is_none();
+            let elements = self.scene.build(
+                self.backend.renderer(),
+                items,
+                scale,
+                screen,
+                Rows { sign: 1, offset: 0 },
+                hdr,
+            );
+            let age = usize::from(picture.is_none() && vk.current(screen, hdr));
+            if self.damage.damage_output(age, &elements)?.0.is_none() {
+                return Ok(false);
+            }
+            let result = vk.draw(
+                &mut self.backend,
+                &elements,
+                scale,
+                self.scene.effects.clear,
+                hdr,
+                picture,
+            );
+            if result.is_err() {
+                self.damage = OutputDamageTracker::from_output(&self.output);
+            }
+            return result;
+        }
         let age = self.buffer_age()?;
         let copied = picture.is_some();
         let age = if copied { 0 } else { age };
