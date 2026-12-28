@@ -274,6 +274,7 @@ impl Knead {
             Night::default()
         };
         let global = output.create_global::<Self>(&dh);
+        crate::colour::register(&dh);
 
         let shm = ShmState::new::<Self>(&dh, gfx.shm_formats());
         let mut dmabuf = DmabufState::new();

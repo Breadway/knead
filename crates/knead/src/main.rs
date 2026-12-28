@@ -5,6 +5,7 @@ mod asks;
 mod autostart;
 mod away;
 mod capture;
+mod colour;
 mod desk;
 mod focus;
 mod handlers;

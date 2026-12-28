@@ -27,6 +27,7 @@ struct Entry {
     disabled: bool,
     turn: Transform,
     vary: Vary,
+    hdr: bool,
 }
 
 /// The numbers Hyprland uses, which are Wayland's.
@@ -92,6 +93,7 @@ fn entry(all: &Value, name: &str) -> Entry {
         disabled: entry["disabled"] == true || entry["mode"] == "disable",
         turn: turn(&entry["transform"]),
         vary: vary(&entry["vrr"]),
+        hdr: entry["hdr"] == true || entry["hdr"] == 1,
     }
 }
 
@@ -148,6 +150,9 @@ fn plan(used: &[(Found, Entry)]) -> Option<Plan> {
         _ => shared_size(&sizes),
     };
     let picture = shared.or_else(|| common_area(&own))?;
+    let hdr = used
+        .iter()
+        .all(|(f, e)| e.hdr && f.hdr.is_some() && e.turn == Transform::Normal);
     let screens = used.iter().zip(&own).map(|((f, e), own)| {
         let size = turned(shared.unwrap_or(*own), e.turn);
         Wanted {
@@ -157,6 +162,7 @@ fn plan(used: &[(Found, Entry)]) -> Option<Plan> {
             rate: e.rate.filter(|_| e.size == Some(size)),
             turn: e.turn,
             vary: e.vary,
+            hdr,
         }
     });
     Some(Plan {
@@ -231,6 +237,8 @@ impl Knead {
                 "scale": entry.scale.unwrap_or(1.0),
                 "transform": entry.turn as u32,
                 "vrr": screen.varies(&f.name),
+                "hdr": f.hdr.is_some() && entry.hdr,
+                "hdrAvailable": f.hdr.is_some(),
                 "mirrorOf": if main == f.name { "none" } else { main },
                 "disabled": now.is_none(),
                 "availableModes": f.modes.iter().map(mode).collect::<Vec<_>>(),
@@ -367,6 +375,7 @@ mod tests {
             best: (1920, 1200),
             sizes: vec![(1280, 720), (1600, 1200), (1920, 1080), (1920, 1200)],
             modes: Vec::new(),
+            hdr: None,
         }
     }
 
@@ -377,6 +386,7 @@ mod tests {
             best,
             sizes: vec![(1280, 720), best],
             modes: Vec::new(),
+            hdr: None,
         }
     }
 
