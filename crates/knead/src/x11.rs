@@ -111,6 +111,48 @@ fn claim(display: u32) -> Option<UnixListener> {
     listener.ok()
 }
 
+/// Ends the Xwayland for a display, by asking our own child to stop. Killing
+/// its Wayland client instead only takes effect at the next event, which an
+/// idle session may not have.
+fn stop_xwayland(display: u32) {
+    let wanted = format!(":{display}");
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|s| s.parse::<i32>().ok())
+        else {
+            continue;
+        };
+        let Ok(stat) = fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        let Some((_, rest)) = stat.rsplit_once(") ") else {
+            continue;
+        };
+        let parent = rest
+            .split_whitespace()
+            .nth(1)
+            .and_then(|p| p.parse::<i32>().ok());
+        if parent != Some(std::process::id() as i32) {
+            continue;
+        }
+        let Ok(cmd) = fs::read(entry.path().join("cmdline")) else {
+            continue;
+        };
+        let mut args = cmd.split(|b| *b == 0);
+        let name = args.next().unwrap_or_default();
+        let number = args.next().unwrap_or_default();
+        if name.ends_with(b"Xwayland") && number == wanted.as_bytes() {
+            // SAFETY: a plain signal to our own child.
+            unsafe { libc::kill(pid, libc::SIGTERM) };
+        }
+    }
+}
+
 fn give_up(display: u32) {
     let _ = fs::remove_file(socket_file(display));
     let _ = fs::remove_file(lock_file(display));
@@ -304,11 +346,9 @@ impl Knead {
             };
             let (send, count) = channel::channel();
             std::thread::spawn(move || send.send(count_apps(display)));
-            let _ = state.handle.insert_source(count, |event, (), state| {
-                if let channel::Event::Msg(Some(0)) = event
-                    && let Some(token) = state.x11.server.take()
-                {
-                    state.handle.remove(token);
+            let _ = state.handle.insert_source(count, move |event, (), _| {
+                if let channel::Event::Msg(Some(0)) = event {
+                    stop_xwayland(display);
                 }
             });
             wait = (wait * 2).min(Duration::from_secs(120));
