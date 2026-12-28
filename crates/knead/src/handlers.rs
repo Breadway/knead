@@ -94,6 +94,7 @@ impl CompositorHandler for Knead {
 
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
+        crate::colour::commit(surface);
         if is_sync_subsurface(surface) {
             return;
         }

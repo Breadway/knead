@@ -82,6 +82,8 @@ pub(crate) struct Pipeline {
     up: Pass,
     framebuffer: u32,
     levels: Vec<GlesTexture>,
+    /// Whether the textures hold linear HDR light rather than sRGB.
+    pub hdr: bool,
     /// Blurs made so far.
     pub made: u64,
 }
@@ -106,6 +108,7 @@ fn reserve(
     renderer: &mut GlesRenderer,
     slot: &mut Option<GlesTexture>,
     size: Pixels,
+    hdr: bool,
 ) -> Result<GlesTexture, GlesError> {
     let round = |n: i32| (n.max(1) + STEP - 1) / STEP * STEP;
     let want = (round(size.w), round(size.h));
@@ -116,13 +119,18 @@ fn reserve(
             return Ok(texture.clone());
         }
     }
-    let texture: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, want.into())?;
+    let format = if hdr {
+        Fourcc::Abgr16161616f
+    } else {
+        Fourcc::Abgr8888
+    };
+    let texture: GlesTexture = renderer.create_buffer(format, want.into())?;
     *slot = Some(texture.clone());
     Ok(texture)
 }
 
 impl Pipeline {
-    pub fn new(renderer: &mut GlesRenderer) -> Result<SharedPipeline> {
+    pub fn new(renderer: &mut GlesRenderer, hdr: bool) -> Result<SharedPipeline> {
         if !renderer.capabilities().contains(&Capability::Blit) {
             bail!("blur needs OpenGL ES 3");
         }
@@ -139,6 +147,7 @@ impl Pipeline {
             up,
             framebuffer,
             levels: Vec::new(),
+            hdr,
             made: 0,
         })))
     }
@@ -159,13 +168,13 @@ impl Pipeline {
                 Some(t) => (need.w.max(t.size().w), need.h.max(t.size().h)).into(),
                 None => need,
             };
-            let texture = reserve(renderer, &mut slot, need)?;
+            let texture = reserve(renderer, &mut slot, need, self.hdr)?;
             match self.levels.get_mut(level) {
                 Some(have) => *have = texture,
                 None => self.levels.push(texture),
             }
         }
-        reserve(renderer, result, shrink(size, 1))
+        reserve(renderer, result, shrink(size, 1), self.hdr)
     }
 
     /// Copy what is on screen behind `area`, and blur it into `result`.
@@ -328,6 +337,8 @@ pub(crate) struct Backdrop {
     /// The part of the window that is on screen.
     pub area: Rectangle<i32, Physical>,
     pub shape: Shape,
+    /// Present when drawn in an HDR scene: how its pixels count colour.
+    pub space: Option<f32>,
     pub blur: Blur,
     pub alpha: f32,
 }
@@ -389,6 +400,9 @@ impl RenderElement<GlesRenderer> for Backdrop {
     ) -> Result<(), GlesError> {
         let mut uniforms = self.shape.uniforms();
         uniforms.push(Uniform::new("dither", 1.0f32));
+        if let Some(space) = self.space {
+            uniforms.push(Uniform::new("space", space));
+        }
         frame.render_texture_from_to(
             &self.texture,
             src,

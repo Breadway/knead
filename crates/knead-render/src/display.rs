@@ -59,6 +59,37 @@ impl Display {
         matches!(self, Self::Screen(_))
     }
 
+    /// Whether HDR10 is on for a screen, or for any screen.
+    pub fn hdr_on(&self, name: &str) -> bool {
+        match self {
+            Self::Window(_) => false,
+            Self::Screen(screen) => screen.hdr_on(name),
+        }
+    }
+
+    pub fn any_hdr(&self) -> bool {
+        match self {
+            Self::Window(_) => false,
+            Self::Screen(screen) => screen.any_hdr(),
+        }
+    }
+
+    /// The HDR limits of a screen that is showing HDR now.
+    pub fn hdr_display_of(&self, name: &str) -> Option<crate::colour::HdrDisplay> {
+        match self {
+            Self::Window(_) => None,
+            Self::Screen(screen) => screen.hdr_display_of(name),
+        }
+    }
+
+    /// The HDR limits of the first screen showing HDR now.
+    pub fn hdr_display(&self) -> Option<crate::colour::HdrDisplay> {
+        match self {
+            Self::Window(_) => None,
+            Self::Screen(screen) => screen.hdr_display(),
+        }
+    }
+
     pub fn screen(&mut self) -> Option<&mut Screen> {
         match self {
             Self::Window(_) => None,
@@ -151,7 +182,14 @@ impl Display {
         let wanted = |i: &&Item| pointer || !matches!(i, Item::Pointer(_));
         let items: Vec<Item> = items.iter().filter(wanted).cloned().collect();
         let clear = scene.effects.clear;
-        let elements = scene.build(renderer, &items, scale, screen, Rows { sign: 1, offset: 0 });
+        let elements = scene.build(
+            renderer,
+            &items,
+            scale,
+            screen,
+            Rows { sign: 1, offset: 0 },
+            false,
+        );
         copy(renderer, elements, scale, corner, size, target, clear)
     }
 

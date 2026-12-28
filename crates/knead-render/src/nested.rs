@@ -6,9 +6,11 @@ use smithay::{
         allocator::{Fourcc, dmabuf::Dmabuf, format::FormatSet},
         egl::{self, EGLDevice},
         renderer::{
-            ExportMem, ImportDma, ImportMem, ImportMemWl,
+            Bind, Color32F, ExportMem, ImportDma, ImportMem, ImportMemWl, Offscreen,
             damage::OutputDamageTracker,
-            gles::{GlesRenderer, GlesTarget, GlesTexture},
+            element::Id,
+            gles::{GlesRenderer, GlesTarget, GlesTexProgram, GlesTexture},
+            utils::CommitCounter,
         },
         winit::{self, WinitEventLoop, WinitGraphicsBackend},
     },
@@ -19,8 +21,9 @@ use smithay::{
 };
 
 use crate::{
-    scene::{Effects, Item, SceneBuilder},
-    shaders::Rows,
+    colour::clear_to_hdr,
+    scene::{Drawable, Effects, Final, Item, SceneBuilder},
+    shaders::{Rows, Shaders},
     timer::GpuTimer,
 };
 
@@ -30,6 +33,9 @@ pub struct Nested {
     scene: SceneBuilder,
     output: Output,
     timer: Option<GpuTimer>,
+    /// Set by `KNEAD_HDR=1`: show HDR10 PQ in the window, for testing.
+    hdr: bool,
+    final_program: Option<GlesTexProgram>,
 }
 
 impl Nested {
@@ -47,6 +53,8 @@ impl Nested {
                 scene,
                 output: output.clone(),
                 timer,
+                hdr: std::env::var_os("KNEAD_HDR").is_some_and(|v| v == "1"),
+                final_program: None,
             },
             events,
         ))
@@ -166,9 +174,58 @@ impl Nested {
             sign: -1,
             offset: screen.h,
         };
-        let damage = {
+        let hdr = self.hdr && !copied;
+        if hdr && self.final_program.is_none() {
+            self.final_program = Some(Shaders::compile_final(self.backend.renderer())?);
+        }
+        let damage = if hdr {
+            let program = self.final_program.as_ref().expect("just made").clone();
+            let (w, h) = (screen.w.max(1), screen.h.max(1));
             let (renderer, mut target) = self.backend.bind().context("no drawing surface")?;
-            let elements = self.scene.build(renderer, items, scale, screen, rows);
+            let elements = self.scene.build(renderer, items, scale, screen, rows, true);
+            let mut picture_tex: GlesTexture =
+                renderer.create_buffer(Fourcc::Abgr16161616f, (w, h).into())?;
+            let mut offscreen = OutputDamageTracker::new(
+                (w, h),
+                smithay::utils::Scale::from(scale),
+                smithay::utils::Transform::Normal,
+            );
+            {
+                let mut bound = renderer.bind(&mut picture_tex)?;
+                offscreen
+                    .render_output(
+                        renderer,
+                        &mut bound,
+                        0,
+                        &elements,
+                        clear_to_hdr(self.scene.effects.clear),
+                    )
+                    .map_err(|e| anyhow!("drawing failed: {e}"))?;
+            }
+            let out = [Drawable::Final(Final {
+                id: Id::new(),
+                commit: CommitCounter::default(),
+                texture: picture_tex,
+                area: Rectangle::from_size((w, h).into()),
+                program,
+            })];
+            if let Some(timer) = &mut self.timer {
+                timer.begin();
+            }
+            let result = self
+                .damage
+                .render_output(renderer, &mut target, 0, &out, Color32F::BLACK);
+            if let Some(timer) = &mut self.timer {
+                timer.end(result.is_ok());
+            }
+            result
+                .map(|r| r.damage.cloned())
+                .map_err(|e| anyhow!("drawing failed: {e}"))?
+        } else {
+            let (renderer, mut target) = self.backend.bind().context("no drawing surface")?;
+            let elements = self
+                .scene
+                .build(renderer, items, scale, screen, rows, false);
             if let Some(timer) = &mut self.timer {
                 timer.begin();
             }
@@ -203,7 +260,6 @@ impl Nested {
         Ok(true)
     }
 }
-
 fn read_back(
     renderer: &mut GlesRenderer,
     target: &GlesTarget<'_>,
