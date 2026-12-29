@@ -149,7 +149,8 @@ pub struct Stats {
     pub blurs: u64,
     /// Times the event loop woke for any reason.
     pub wakeups: u64,
-    /// Average and worst CPU time for the frames since the last request.
+    /// Average and worst time to make a frame since the last request. This is
+    /// time that passed, so waiting for a processor counts too.
     pub cpu_ms_average: f64,
     pub cpu_ms_worst: f64,
     /// The same for the GPU, or nothing if it cannot be measured.
@@ -157,6 +158,24 @@ pub struct Stats {
     pub gpu_ms_average: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu_ms_worst: Option<f64>,
+    /// The latest frames that took much too long, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slow: Vec<SlowFrame>,
+}
+
+/// Where the time of a slow frame went.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SlowFrame {
+    /// Seconds since Knead started.
+    pub at: f64,
+    /// How long it took, and how much of that Knead was really working.
+    pub ms: f64,
+    pub cpu_ms: f64,
+    /// Times it had to make room for another program.
+    pub pushed_aside: i64,
+    /// Times memory had to be read from the disk or swap.
+    pub loads: i64,
+    pub parts: Vec<(String, f64)>,
 }
 
 #[cfg(test)]

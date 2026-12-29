@@ -67,6 +67,7 @@ use smithay::{
 };
 use tracing::{info, warn};
 
+use crate::slow::{Laps, Why};
 use crate::{
     aim::Aim,
     asks::Asks,
@@ -184,6 +185,7 @@ pub struct Knead {
     pub login: bool,
     pub pointer_at: Point<f64, Logical>,
     pub stats: Stats,
+    pub watch: crate::slow::Watch,
     timed_frames: u32,
     battery_saver: bool,
 
@@ -317,6 +319,7 @@ impl Knead {
             .insert_source(
                 Generic::new(display, Interest::READ, Trigger::Level),
                 |_, display, state| {
+                    state.watch.woke(Why::Apps);
                     // SAFETY: the display is never dropped or replaced here.
                     unsafe { display.get_mut().dispatch_clients(state)? };
                     Ok(PostAction::Continue)
@@ -387,6 +390,7 @@ impl Knead {
             login: false,
             pointer_at: (0.0, 0.0).into(),
             stats: Stats::default(),
+            watch: crate::slow::Watch::default(),
             timed_frames: 0,
             battery_saver: false,
             compositor: CompositorState::new_v6::<Self>(&dh),
@@ -486,6 +490,7 @@ impl Knead {
 
     pub fn after_events(&mut self) {
         self.stats.wakeups += 1;
+        self.watch.turn();
         self.check_locker();
         self.remember_soon();
         self.share_windows();
@@ -1013,6 +1018,7 @@ impl Knead {
             return;
         }
         let begun = Instant::now();
+        let mut laps = Laps::start();
         self.frames.queued = false;
         // After a rest, start with one ordinary frame instead of a big jump.
         let dt = self.frames.last.map_or(FRAME, |t| {
@@ -1042,6 +1048,7 @@ impl Knead {
         if relaid {
             self.configure_windows();
         }
+        laps.lap("arrange");
 
         let covering = self.lock.animating();
         let items = if covering {
@@ -1060,6 +1067,7 @@ impl Knead {
         if let Some(screen) = self.gfx.screen() {
             screen.set_full(&main, full && !self.lock.animating());
         }
+        laps.lap("scene");
         let mut picture = None;
         let wanted = self.capture.frames.iter().any(|(on, _)| *on == main);
         let scale = self.scale();
@@ -1081,12 +1089,14 @@ impl Knead {
                     (false, false)
                 }
             };
+        laps.lap("draw");
         if wanted {
             self.deliver_captures(picture.as_deref());
         }
         if draw_worked {
             self.share_screen(&items, drawn);
         }
+        laps.lap("share");
         // Not while a screen may still be showing the desktop.
         let behind = self.gfx.screen().is_some_and(|s| s.behind(&main));
         self.frames.covered = self.locked() && !covering && draw_worked && !behind;
@@ -1109,7 +1119,9 @@ impl Knead {
         } else {
             self.start_frame_timer();
         }
-        self.time_frame(begun.elapsed());
+        laps.lap("answer");
+        let took = self.watch.finish(laps, self.uptime());
+        self.time_frame(took);
     }
 
     pub fn uptime(&self) -> Duration {
@@ -1162,6 +1174,7 @@ impl Knead {
         let timer = self
             .handle
             .insert_source(Timer::from_duration(FRAME), move |_, _, state| {
+                state.watch.woke(Why::Timer);
                 state.on(&main, |state| {
                     state.frames.timer = false;
                     state.release_apps();
@@ -1185,7 +1198,10 @@ impl Knead {
         mut each: impl FnMut(&mut Self) -> TimeoutAction + 'static,
     ) -> Option<RegistrationToken> {
         self.handle
-            .insert_source(Timer::from_duration(first), move |_, _, state| each(state))
+            .insert_source(Timer::from_duration(first), move |_, _, state| {
+                state.watch.woke(Why::Timer);
+                each(state)
+            })
             .ok()
     }
 
@@ -1201,6 +1217,7 @@ impl Knead {
     pub fn take_stats(&mut self) -> Stats {
         let mut stats = self.stats.clone();
         stats.blurs = self.gfx.blurs();
+        stats.slow = self.watch.slow();
         if let Some((average, worst)) = self.gfx.take_gpu_times() {
             stats.gpu_ms_average = Some(average);
             stats.gpu_ms_worst = Some(worst);
