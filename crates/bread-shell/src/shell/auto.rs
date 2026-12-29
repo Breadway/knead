@@ -4,7 +4,7 @@ use anyhow::Result;
 use chrono::{DateTime, Local};
 use serde_json::json;
 
-use super::{HostOf, Shell, item, list, short};
+use super::{HostOf, Shell, item, renew, short};
 use crate::{
     Item, Message,
     breadd::{self, Rule, Rules},
@@ -243,13 +243,15 @@ impl Shell {
             on: !r.off,
             ..item(i.to_string(), "bolt", &sentence(r))
         });
-        self.panel.set_rules(list(rules.collect()));
+        self.panel
+            .set_rules(renew(self.panel.get_rules(), rules.collect()));
         let past = self.auto.past.iter().map(|(what, why, at)| Item {
             note: why.as_str().into(),
             end: at.as_str().into(),
             ..item("", "bolt", what)
         });
-        self.panel.set_past(list(past.collect()));
+        self.panel
+            .set_past(renew(self.panel.get_past(), past.collect()));
         self.panel
             .set_auto_trouble(self.auto.trouble.as_str().into());
         let choice = |verb: &str, i: usize, chosen: usize, words: &str| Item {
@@ -258,11 +260,13 @@ impl Shell {
         };
         let events = EVENTS.iter().enumerate();
         let events = events.map(|(i, (_, words))| choice("auto-on", i, self.auto.on, words));
-        self.panel.set_events(list(events.collect()));
+        self.panel
+            .set_events(renew(self.panel.get_events(), events.collect()));
         let only = CONDITIONS.iter().map(|(_, words)| *words);
         let only = std::iter::once("any time").chain(only).enumerate();
         let only = only.map(|(i, words)| choice("auto-if", i, self.auto.only, words));
-        self.panel.set_conditions(list(only.collect()));
+        self.panel
+            .set_conditions(renew(self.panel.get_conditions(), only.collect()));
         self.panel.set_learning(self.auto.habits.on());
         let scenes = self.scenes.iter().map(|s| format!("open {}", s.name));
         let deeds = DEEDS
@@ -271,7 +275,8 @@ impl Shell {
             .chain(scenes);
         let deeds = deeds.enumerate();
         let deeds = deeds.map(|(i, words)| choice("auto-do", i, self.auto.deed, &words));
-        self.panel.set_deeds(list(deeds.collect()));
+        self.panel
+            .set_deeds(renew(self.panel.get_deeds(), deeds.collect()));
         let new = self.building();
         self.panel
             .set_sentence(format!("{}.", sentence(&new)).into());

@@ -1,6 +1,6 @@
 import {
-    Act, Button, Field, Glyph, Graph, Group, Heading, Item, Press, Row, Section, Slide, Sub, Switch,
-    Tile, Toggle, Widget, WidgetRows, Words
+    Act, Button, Field, Glyph, Graph, Group, Heading, Item, Keys, Press, Reach, Row, Section, Slide, Sub,
+    Switch, Tile, Toggle, Widget, WidgetRows, Words
 } from "parts.slint";
 import { Theme } from "theme.slint";
 
@@ -61,6 +61,7 @@ export component NoteCard inherits Rectangle {
         width: parent.width;
         height: parent.height;
         clicked => { Act.run("note-open:" + note.id); }
+        Keys { corner: Theme.radius-card; pressed => { Act.run("note-open:" + note.id); } }
     }
     VerticalLayout {
         padding: bare ? Theme.space-tight : Theme.space-wider;
@@ -90,6 +91,7 @@ export component NoteCard inherits Rectangle {
         accessible-label: "Dismiss " + note.title;
         accessible-action-default => { Act.run("drop:" + note.id); }
         Glyph { name: "x"; tint: close.has-hover ? Theme.fg : Theme.mute; size: 14px; }
+        Keys { inside: true; pressed => { Act.run("drop:" + note.id); } }
     }
 }
 
@@ -296,6 +298,7 @@ component Find inherits VerticalLayout {
         for item in group.items: Row {
             item: item;
             selected: item.on;
+            stop: false;
             clicked => { Act.run(item.id); }
         }
     }
@@ -324,7 +327,7 @@ component Clip inherits VerticalLayout {
         init => { self.take-focus(); }
     }
     VerticalLayout {
-        for item in root.items: Row { item: item; selected: item.on; clicked => { Act.run(item.id); } }
+        for item in root.items: Row { item: item; selected: item.on; stop: false; clicked => { Act.run(item.id); } }
         if root.items.length == 0: Sub { min-height: 40px; text: "Nothing here. Copy something and it will show up."; }
     }
     Sub { text: "Ctrl+P pins, Delete removes"; }
@@ -381,6 +384,7 @@ component Scenes inherits VerticalLayout {
             accessible-label: "Open " + card.name;
             accessible-action-default => { Act.run("scene:" + card.name); }
             open := Press { clicked => { Act.run("scene:" + card.name); } }
+            Keys { corner: Theme.radius-card; pressed => { Act.run("scene:" + card.name); } }
             for tile in card.tiles: Rectangle {
                 x: 10px + 216px * tile.x + 2px;
                 y: 10px + 104px * tile.y + 2px;
@@ -401,6 +405,7 @@ component Scenes inherits VerticalLayout {
                 accessible-label: "Delete " + card.name;
                 accessible-action-default => { Act.run("scene-remove:" + card.name); }
                 Glyph { name: "x"; tint: bin.has-hover ? Theme.red : Theme.mute; size: 14px; }
+                Keys { inside: true; pressed => { Act.run("scene-remove:" + card.name); } }
             }
         }
     }
@@ -441,6 +446,7 @@ component HeldRow inherits Rectangle {
         }
         clicked => { if (!root.gone) { Act.run("hold-copy:" + item.id); } }
     }
+    Keys { inside: true; corner: root.border-radius; pressed => { Act.run("hold-copy:" + item.id); } }
     Glyph { x: 14px; name: item.icon; }
     Words { x: 46px; y: 6px; width: parent.width - 90px; text: item.title; overflow: elide; }
     Sub { x: 46px; y: 25px; width: parent.width - 90px; text: item.note; overflow: elide; }
@@ -453,6 +459,7 @@ component HeldRow inherits Rectangle {
         accessible-label: "Remove " + item.title;
         accessible-action-default => { Act.run("hold-drop:" + item.id); }
         Glyph { name: "x"; size: 14px; tint: bin.has-hover ? Theme.fg : Theme.mute; }
+        Keys { inside: true; pressed => { Act.run("hold-drop:" + item.id); } }
     }
 }
 
@@ -629,6 +636,17 @@ component Papers inherits VerticalLayout {
         height: min(rows.preferred-height, root.most - 72px);
         content-height: rows.preferred-height;
         interactive: rows.preferred-height > self.height;
+        property <int> turn: Reach.turn;
+        changed turn => {
+            // Only for what is in here.
+            if (Reach.y - self.absolute-position.y + Reach.height - self.content-y <= self.content-height) {
+                if (Reach.y < self.absolute-position.y + Theme.space-base) {
+                    self.content-y = min(0px, self.content-y + self.absolute-position.y + Theme.space-base - Reach.y);
+                } else if (Reach.y + Reach.height > self.absolute-position.y + self.height - Theme.space-base) {
+                    self.content-y = max(self.height - self.content-height, self.content-y - (Reach.y + Reach.height - self.absolute-position.y - self.height + Theme.space-base));
+                }
+            }
+        }
         rows := VerticalLayout {
             spacing: Theme.space-base;
             alignment: start;
@@ -657,6 +675,7 @@ component Papers inherits VerticalLayout {
                     }
                     Words { x: 11px; y: 129px; width: 200px; text: wall.name; font-size: Theme.text-label; overflow: elide; }
                     touch := Press { clicked => { Act.run("paper:" + wall.path); } }
+                    Keys { inside: true; corner: Theme.radius-card; pressed => { Act.run("paper:" + wall.path); } }
                 }
             }
         }
@@ -902,6 +921,17 @@ export component Panel inherits Window {
         height: root.height;
         content-height: contents.preferred-height;
         interactive: contents.preferred-height > root.most;
+        property <int> turn: Reach.turn;
+        changed turn => {
+            // Only for what is in here.
+            if (Reach.y - self.absolute-position.y + Reach.height - self.content-y <= self.content-height) {
+                if (Reach.y < self.absolute-position.y + Theme.space-base) {
+                    self.content-y = min(0px, self.content-y + self.absolute-position.y + Theme.space-base - Reach.y);
+                } else if (Reach.y + Reach.height > self.absolute-position.y + self.height - Theme.space-base) {
+                    self.content-y = max(self.height - self.content-height, self.content-y - (Reach.y + Reach.height - self.absolute-position.y - self.height + Theme.space-base));
+                }
+            }
+        }
         contents := VerticalLayout {
             width: root.width;
             padding: Theme.space-base;

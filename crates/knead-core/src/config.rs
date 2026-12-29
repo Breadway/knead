@@ -343,6 +343,35 @@ impl Default for Look {
 }
 
 impl Look {
+    /// Light colours for those that nothing was chosen for.
+    fn lighten(&mut self) {
+        let usual = Self::default();
+        let pairs = [
+            (&mut self.panel, usual.panel, [0.941, 0.957, 0.957, 1.0]),
+            (
+                &mut self.asked_text,
+                usual.asked_text,
+                [0.078, 0.114, 0.11, 1.0],
+            ),
+            (
+                &mut self.active_border,
+                usual.active_border,
+                [0.055, 0.431, 0.373, 1.0],
+            ),
+            (
+                &mut self.inactive_border,
+                usual.inactive_border,
+                [0.741, 0.8, 0.796, 1.0],
+            ),
+        ];
+        for (colour, dark, light) in pairs {
+            if *colour == dark {
+                *colour = light;
+            }
+        }
+        self.sync_derived();
+    }
+
     /// Change one setting by the name it has in `settings.json`. Returns false
     /// if there is no such setting, and leaves it alone if the value is wrong.
     pub fn set(&mut self, key: &str, value: &Value) -> Result<bool, String> {
@@ -779,6 +808,9 @@ pub fn dress(
     chosen: &Map<String, Value>,
 ) -> Vec<String> {
     let mut wrong = Vec::new();
+    if look.day_side {
+        look.lighten();
+    }
     for (key, value) in theme {
         match look.set(key, value) {
             Ok(true) if key == "tone" => wrong.push("a theme cannot choose its own side".into()),
@@ -944,6 +976,30 @@ mod tests {
         assert_ne!(look.all()["slider_fill"], before);
         assert!(look.set("radius_card", &serde_json::json!("big")).is_err());
         assert!(!look.set("not_a_token", &serde_json::json!(1)).unwrap());
+    }
+
+    #[test]
+    fn the_light_side_is_light_without_a_wallpaper() {
+        let mut look = Look {
+            day_side: true,
+            ..Look::default()
+        };
+        assert!(dress(&mut look, &Map::new(), &Map::new()).is_empty());
+        let all = look.all();
+        assert_eq!(all["day"], true);
+        let least = look.theme.contrast;
+        for (a, b) in [(look.text, look.panel), (look.active_border, look.panel)] {
+            assert!(crate::theme::contrast(a, b) >= least, "{a:?} on {b:?}");
+        }
+
+        // What was chosen stays.
+        let mut look = Look {
+            day_side: true,
+            ..Look::default()
+        };
+        let dark = serde_json::json!({ "panel_colour": "rgba(101820ff)" });
+        dress(&mut look, dark.as_object().unwrap(), &Map::new());
+        assert_eq!(look.all()["panel_colour"], "rgba(101820ff)");
     }
 
     #[test]

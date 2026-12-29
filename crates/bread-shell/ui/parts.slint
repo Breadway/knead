@@ -76,6 +76,55 @@ export component Press inherits TouchArea {
     mouse-cursor: pointer;
 }
 
+// Where the keyboard is, so that what scrolls can bring it into view.
+export global Reach {
+    in-out property <length> y;
+    in-out property <length> height;
+    in-out property <int> turn;
+    public function here(y: length, height: length) {
+        self.y = y;
+        self.height = height;
+        self.turn += 1;
+    }
+}
+
+// Makes what it lies on a stop for the keyboard, with a ring around it.
+export component Keys inherits FocusScope {
+    in property <length> corner: Theme.radius-control;
+    // For what cuts off everything outside it.
+    in property <bool> inside;
+    // Left and right change a value instead of moving on.
+    in property <bool> turns;
+    callback pressed;
+    callback turned(int);
+    property <length> out: inside ? 0px : Theme.border-focus + Theme.space-adjacent;
+    focus-on-click: false;
+    key-pressed(event) => {
+        if (event.text == " " || event.text == Key.Return) {
+            // A key that is held down presses once.
+            if (!event.repeat) { root.pressed(); }
+            return accept;
+        }
+        if (root.turns && event.text == Key.LeftArrow) { root.turned(-1); return accept; }
+        if (root.turns && event.text == Key.RightArrow) { root.turned(1); return accept; }
+        if (event.text == Key.DownArrow || event.text == Key.RightArrow) { Act.run("focus:next"); return accept; }
+        if (event.text == Key.UpArrow || event.text == Key.LeftArrow) { Act.run("focus:back"); return accept; }
+        return reject;
+    }
+    changed has-focus => {
+        if (self.has-focus) { Reach.here(self.absolute-position.y, self.height); }
+    }
+    if root.has-focus: Rectangle {
+        x: -root.out;
+        y: -root.out;
+        width: root.width + 2 * root.out;
+        height: root.height + 2 * root.out;
+        border-radius: root.corner + root.out;
+        border-width: Theme.border-focus;
+        border-color: Theme.fg;
+    }
+}
+
 export component Button inherits Rectangle {
     in property <string> text;
     in property <string> icon;
@@ -103,6 +152,7 @@ export component Button inherits Rectangle {
         if root.text != "": Words { text: root.text; color: root.ink; font-size: root.small ? Theme.text-note : Theme.text-body; }
     }
     press := Press { y: (parent.height - self.height) / 2; height: max(parent.height, Theme.touch-target); clicked => { root.clicked(); } }
+    Keys { pressed => { root.clicked(); } }
 }
 
 export component Switch inherits Rectangle {
@@ -124,6 +174,7 @@ export component Switch inherits Rectangle {
         background: root.on ? Theme.on : Theme.fg;
     }
     Press { y: (parent.height - self.height) / 2; height: max(parent.height, Theme.touch-target); clicked => { root.clicked(); } }
+    Keys { corner: root.border-radius; pressed => { root.clicked(); } }
 }
 
 // A line with a switch at the end.
@@ -150,6 +201,8 @@ export component Toggle inherits HorizontalLayout {
 export component Row inherits Rectangle {
     in property <Item> item;
     in property <bool> selected;
+    // Not where a field moves the choice itself.
+    in property <bool> stop: true;
     callback clicked;
     min-height: Theme.size-row;
     border-radius: Theme.radius-row;
@@ -190,6 +243,7 @@ export component Row inherits Rectangle {
         }
     }
     press := Press { clicked => { root.clicked(); } }
+    Keys { enabled: root.stop; inside: true; corner: root.border-radius; pressed => { root.clicked(); } }
 }
 
 export component Tile inherits Rectangle {
@@ -219,6 +273,7 @@ export component Tile inherits Rectangle {
         }
     }
     press := Press { clicked => { root.clicked(); } }
+    Keys { corner: root.border-radius; pressed => { root.clicked(); } }
 }
 
 export component Slide inherits Rectangle {
@@ -261,6 +316,12 @@ export component Slide inherits Rectangle {
             if (event.kind == PointerEventKind.down) { self.follow(); }
         }
         moved => { self.follow(); }
+    }
+    Keys {
+        inside: true;
+        corner: root.border-radius;
+        turns: true;
+        turned(way) => { root.moved(clamp(root.value + way * 5, 0, root.maximum)); }
     }
 }
 
