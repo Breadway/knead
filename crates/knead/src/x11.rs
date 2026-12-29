@@ -111,6 +111,48 @@ fn claim(display: u32) -> Option<UnixListener> {
     listener.ok()
 }
 
+/// Ends the Xwayland for a display, by asking our own child to stop. Killing
+/// its Wayland client instead only takes effect at the next event, which an
+/// idle session may not have.
+fn stop_xwayland(display: u32) {
+    let wanted = format!(":{display}");
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|s| s.parse::<i32>().ok())
+        else {
+            continue;
+        };
+        let Ok(stat) = fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        let Some((_, rest)) = stat.rsplit_once(") ") else {
+            continue;
+        };
+        let parent = rest
+            .split_whitespace()
+            .nth(1)
+            .and_then(|p| p.parse::<i32>().ok());
+        if parent != Some(std::process::id() as i32) {
+            continue;
+        }
+        let Ok(cmd) = fs::read(entry.path().join("cmdline")) else {
+            continue;
+        };
+        let mut args = cmd.split(|b| *b == 0);
+        let name = args.next().unwrap_or_default();
+        let number = args.next().unwrap_or_default();
+        if name.ends_with(b"Xwayland") && number == wanted.as_bytes() {
+            // SAFETY: a plain signal to our own child.
+            unsafe { libc::kill(pid, libc::SIGTERM) };
+        }
+    }
+}
+
 fn give_up(display: u32) {
     let _ = fs::remove_file(socket_file(display));
     let _ = fs::remove_file(lock_file(display));
@@ -145,6 +187,23 @@ pub fn is_dialog(window: &X11Surface) -> bool {
         )
     );
     kind || window.is_modal() || window.is_transient_for().is_some()
+}
+
+/// Some apps draw their own shadow around what is seen, inside their window.
+/// The window is that much bigger than its place, and starts before it.
+fn with_shadow(
+    seen: Rectangle<i32, Logical>,
+    (left, right, top, bottom): (i32, i32, i32, i32),
+) -> Rectangle<i32, Logical> {
+    Rectangle::new(
+        (seen.loc.x - left, seen.loc.y - top).into(),
+        (seen.size.w + left + right, seen.size.h + top + bottom).into(),
+    )
+}
+
+fn whole_window(window: &X11Surface, seen: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+    let frame = window.frame_extents();
+    with_shadow(seen, (frame.left, frame.right, frame.top, frame.bottom))
 }
 
 /// Dialogs, and windows that cannot change size, are left to float.
@@ -287,11 +346,9 @@ impl Knead {
             };
             let (send, count) = channel::channel();
             std::thread::spawn(move || send.send(count_apps(display)));
-            let _ = state.handle.insert_source(count, |event, (), state| {
-                if let channel::Event::Msg(Some(0)) = event
-                    && let Some(token) = state.x11.server.take()
-                {
-                    state.handle.remove(token);
+            let _ = state.handle.insert_source(count, move |event, (), _| {
+                if let channel::Event::Msg(Some(0)) = event {
+                    stop_xwayland(display);
                 }
             });
             wait = (wait * 2).min(Duration::from_secs(120));
@@ -334,7 +391,7 @@ impl Knead {
             (self.place.x + rect.x + border).round() as i32,
             (self.place.y + rect.y + border).round() as i32,
         );
-        let wanted = Rectangle::new(at.into(), size.into());
+        let wanted = whole_window(window, Rectangle::new(at.into(), size.into()));
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
             if window.is_fullscreen() != fullscreen {
                 window.set_fullscreen(fullscreen)?;
@@ -396,7 +453,12 @@ impl Knead {
             (self.place.x + area.x).round() as i32,
             (self.place.y + area.y).round() as i32,
         );
-        let _ = window.configure(Rectangle::new(at.into(), size));
+        let mut wanted = Rectangle::new(at.into(), size);
+        // A floating window asked for its size, shadow and all.
+        if !wants_to_float(window) {
+            wanted = whole_window(window, wanted);
+        }
+        let _ = window.configure(wanted);
     }
 
     /// What the pointer is given. Things can be dropped on X11 windows, but
@@ -604,10 +666,16 @@ impl XwmHandler for Knead {
     }
 
     fn property_notify(&mut self, _: XwmId, window: X11Surface, property: WmWindowProperty) {
-        if matches!(property, WmWindowProperty::Title | WmWindowProperty::Class)
-            && let Some(id) = self.id_of_x11(&window)
-        {
-            self.retitled(id);
+        let Some(id) = self.id_of_x11(&window) else {
+            return;
+        };
+        match property {
+            WmWindowProperty::Title | WmWindowProperty::Class => self.retitled(id),
+            WmWindowProperty::FrameExtents => {
+                let screen = self.screen_of(id).unwrap_or_default();
+                self.on(&screen, Self::changed);
+            }
+            _ => {}
         }
     }
 
@@ -703,5 +771,19 @@ impl XwmHandler for Knead {
         }
         // Not from in here: the old socket goes with the source just removed.
         self.handle.insert_idle(Self::listen_for_x11);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::with_shadow;
+    use smithay::utils::Rectangle;
+
+    #[test]
+    fn a_shadow_is_added_around_what_is_seen() {
+        let seen = Rectangle::new((100, 50).into(), (300, 200).into());
+        assert_eq!(with_shadow(seen, (0, 0, 0, 0)), seen);
+        let whole = Rectangle::new((80, 40).into(), (350, 240).into());
+        assert_eq!(with_shadow(seen, (20, 30, 10, 30)), whole);
     }
 }

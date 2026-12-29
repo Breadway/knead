@@ -461,6 +461,9 @@ pub fn search(
         open.truncate(4);
         groups.push(("Open windows".into(), open));
 
+        let sessions = breadcode_hits(&breadcode_sessions(), &q);
+        groups.push(("breadcode sessions".into(), sessions));
+
         let everyone = rank("scenes", &q).is_some();
         let named = scenes
             .iter()
@@ -491,6 +494,45 @@ pub fn search(
     }
     groups.retain(|(_, hits)| !hits.is_empty());
     groups
+}
+
+/// Sessions the open breadcode window listed, newest first.
+fn breadcode_sessions() -> Vec<(String, String, String)> {
+    let read = || -> Option<String> {
+        let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
+        fs::read_to_string(Path::new(&dir).join("breadcode/sessions.json")).ok()
+    };
+    let Some(all) = read().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else {
+        return Vec::new();
+    };
+    all.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| {
+            Some((
+                s["id"].as_str()?.to_owned(),
+                s["title"].as_str().unwrap_or("New session").to_owned(),
+                s["folder"].as_str().unwrap_or("").to_owned(),
+            ))
+        })
+        .collect()
+}
+
+fn breadcode_hits(sessions: &[(String, String, String)], q: &str) -> Vec<Hit> {
+    let home = home().display().to_string();
+    sessions
+        .iter()
+        .filter(|(_, title, folder)| rank(title, q).is_some() || rank(folder, q).is_some())
+        .take(5)
+        .map(|(id, title, folder)| Hit {
+            act: format!("breadcode:{id}"),
+            icon: "note".into(),
+            title: title.clone(),
+            note: format!("breadcode · {}", folder.replacen(&home, "~", 1)),
+            end: "Open".into(),
+            ..Hit::default()
+        })
+        .collect()
 }
 
 /// The names of workspaces on every screen, and whether each is in use now.
@@ -544,6 +586,59 @@ pub fn files(query: &str) -> Vec<Hit> {
         })
     })
     .collect()
+}
+
+fn web_socket(request: &Value) -> Option<Value> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
+    let mut stream = UnixStream::connect(Path::new(&dir).join("breadweb.sock")).ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(1))).ok()?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(1)))
+        .ok()?;
+    writeln!(stream, "{request}").ok()?;
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line).ok()?;
+    serde_json::from_str(&line).ok()
+}
+
+/// Asks breadweb for tabs, bookmarks and pages that were visited.
+pub fn web(query: &str) -> Vec<Hit> {
+    let request = json!({ "type": "query", "query": query, "limit": 5 });
+    web_hits(&web_socket(&request).unwrap_or_default())
+}
+
+fn web_hits(reply: &Value) -> Vec<Hit> {
+    let hits = reply["hits"].as_array().into_iter().flatten();
+    hits.filter_map(|hit| {
+        let url = hit["url"].as_str()?;
+        let shown = url.split_once("://").map_or(url, |(_, rest)| rest);
+        let (act, note, end) = match (hit["kind"].as_str()?, hit["tab"].as_i64()) {
+            ("tab", Some(tab)) => {
+                let space = hit["space"].as_str().unwrap_or_default();
+                (
+                    format!("web-tab:{tab}"),
+                    format!("Open in {space}"),
+                    "Switch",
+                )
+            }
+            ("bookmark", _) => (format!("web:{url}"), format!("Bookmark, {shown}"), "Open"),
+            _ => (format!("web:{url}"), shown.to_owned(), "Open"),
+        };
+        Some(Hit {
+            act,
+            icon: "globe".into(),
+            title: hit["title"].as_str().unwrap_or(url).to_owned(),
+            note,
+            end: end.into(),
+            ..Hit::default()
+        })
+    })
+    .collect()
+}
+
+/// Shows a tab, or opens an address, in breadweb.
+pub fn web_open(request: &Value) {
+    web_socket(request);
 }
 
 /// "5 min", "timer 90s" or "2 hour timer", in seconds.
@@ -693,6 +788,20 @@ mod tests {
     }
 
     #[test]
+    fn tabs_are_switched_to_and_pages_are_opened() {
+        let hits = web_hits(&json!({ "hits": [
+            { "kind": "tab", "tab": 7, "url": "https://a.test", "title": "A", "space": "Work" },
+            { "kind": "history", "url": "https://b.test/x", "title": "B" },
+            { "kind": "history" },
+        ] }));
+        let acts: Vec<_> = hits.iter().map(|h| h.act.as_str()).collect();
+        assert_eq!(acts, ["web-tab:7", "web:https://b.test/x"]);
+        assert_eq!(hits[0].note, "Open in Work");
+        assert_eq!(hits[1].note, "b.test/x");
+        assert!(web_hits(&Value::Null).is_empty());
+    }
+
+    #[test]
     fn workspaces_are_named_and_found() {
         let state = json!({ "screens": [
             { "active": true, "workspaces": [{ "name": "Mail", "active": true }, { "active": false }] },
@@ -752,5 +861,27 @@ mod tests {
             "Lock screen"
         );
         assert!(search("qqqq", &apps, &["Desk".into()], &state).is_empty());
+    }
+
+    #[test]
+    fn breadcode_sessions_match_titles_and_folders() {
+        let sessions = vec![
+            (
+                "ses_1".into(),
+                "Fix the wallet tests".into(),
+                "/home/me/Projects/wallet".into(),
+            ),
+            (
+                "ses_2".into(),
+                "Plan the trip".into(),
+                "/home/me/notes".into(),
+            ),
+        ];
+        let hits = breadcode_hits(&sessions, "wal");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].act, "breadcode:ses_1");
+        assert_eq!(hits[0].title, "Fix the wallet tests");
+        assert!(breadcode_hits(&sessions, "zzz").is_empty());
+        assert_eq!(breadcode_hits(&sessions, "trip")[0].act, "breadcode:ses_2");
     }
 }

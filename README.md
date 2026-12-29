@@ -13,8 +13,11 @@ cargo build --release
 target/release/knead kitty
 ```
 
-It reads `binds.json` and `settings.json` from `~/.config/hypr`, or from
-`KNEAD_CONFIG_DIR`. While nested it uses Alt wherever they say Super, because
+Knead keeps its config in `~/.config/knead`. On its first boot it copies
+`binds.json`, `settings.json`, `monitors.json`, `autostart.json` and
+`bos-settings-v2.json` from `~/.config/hypr` when they are missing there,
+and from then on its own copies win, file by file. `KNEAD_CONFIG_DIR`
+points at another folder instead, as the tests use. While nested it uses Alt wherever they say Super, because
 the desktop outside keeps Super for itself. App shortcuts run real commands;
 the ones that would lock or suspend the real session are refused.
 
@@ -48,8 +51,9 @@ keyboard layout and scrolling come from `settings.json`, and then from
 `knead msg '{"request":"monitors"}'` lists the screens. `knead screen off` turns
 them off until something is touched, and hypridle can ask for that.
 
-To choose Knead on the login screen, with `knead` in `/usr/local/bin` or
-`~/.local/bin`:
+`bakery install knead` puts Knead, its bar and the login scripts in
+`~/.local/bin`, and `bakery update knead` keeps them current. To choose
+Knead on the login screen, the session file still goes in by hand:
 
 ```sh
 sudo install -m755 data/knead-session /usr/local/bin/
@@ -145,11 +149,17 @@ Changes apply when you save it.
 - **What to do:** `float`, `size` for the ones that float, `workspace` by number
   or name, `opacity` from 0 to 1, and `blur` behind it. Named workspaces are
   numbered in the order of the rules, before any others, so the first one named
-  here is always workspace 1. They are only there while they have windows.
+  here is always workspace 1. They are only there while they have windows. Swiping, or
+  `e+1` and `e-1`, goes one number at a time and opens a closed one, so none is
+  jumped over.
 - `position` is where a floating window's corner goes, from the left and the top
   of the screen. Numbers below 0 count from the right and the bottom.
 - `pin` keeps a window on every workspace, above all others, and makes it float.
   The `pin` action does the same for the focused window.
+- `side`, `"left"` or `"right"`, gives a window a strip of the screen to itself, on
+  every workspace. Other windows move over for it, and back when it closes. The
+  strip is as tall as it can be and shaped like `size`, such as `[1080, 2392]`
+  for a phone. A full screen window covers it.
 - `"focus": false` never gives a window the keyboard. The mouse still works in it.
 - `border_size`, `rounding` and `"shadow": false` change the frame of one window.
   These, `opacity` and `blur` also change windows that are already open.
@@ -323,12 +333,39 @@ on another workspace, and nothing is sent while the screen is locked. If another
 desktop is running on another console, the portal belongs to that one, so log out
 of it first.
 
+## Everyday apps and hardware
+
+- **Night light**: BOS Settings and `hyprsunset` use `hyprland_ctm_control_manager_v1`. The graphics chip applies the colour matrix. If it cannot, Knead draws it, which still lowers red, green and blue but cannot mix them. In a window the desktop outside owns the colours, so it is not offered there.
+- **Variable refresh rate**: `"vrr": 1` in `monitors.json` keeps it on, `2` or `3` only while a window fills the screen, and `0` keeps it off. A screen that does not support it says so in the log and stays at a fixed rate. `monitors` over the socket says whether each screen uses it now.
+- **HDR**: `"hdr": true` for a screen in `monitors.json` shows HDR10 when its EDID and connector support it, and is ignored on screens that do not. The screen is driven with 10-bit PQ in BT.2020 and `HDR_OUTPUT_METADATA`; ordinary sRGB windows are converted with their white at 203 cd/m². Apps can describe their pixels with `wp_color_management_v1` (parametric sRGB and HDR10 BT.2020/PQ), and HDR surfaces are drawn beside sRGB ones without being treated as sRGB. HDR is offered only on a full, unturned picture. `monitors` over the socket says `hdr` (in use) and `hdrAvailable` for each screen. In a window, `KNEAD_HDR=1` forces the HDR drawing path for testing.
+- **Typing**: text-input-v3 and input-method-v2 work with input methods such as IBus and fcitx5, and `zwp_virtual_keyboard_v1` works with `wtype`. A virtual keyboard's keymap is used only while its keys arrive, and the real keyboard's layout comes back afterwards.
+- **Apps coming to the front**: `xdg_activation_v1`. A token is accepted only from the app that has the keyboard or pointer, and expires after 10 seconds. A notification that is clicked hands the app a token over the socket (`{"request":"token"}`).
+- **Games and remote desktops**: `zwp_keyboard_shortcuts_inhibit_manager_v1` holds every key bind while an app asks, except the binds that lock the screen.
+- **The rest**: `wp_presentation` reports when frames reach the screen, pinch and hold gestures go to apps, `wp_alpha_modifier_v1` and `xdg_foreign` are offered, and `wp_security_context_manager_v1` lets sandboxes connect: an app inside one cannot copy the screen, keep a window list, control the clipboard, lock the session or set the night light.
+- **Not offered**: commit timing, fifo, explicit sync (`linux-drm-syncobj`), content type, toplevel icons, the XDG system bell and output power management. No BOS app asks for them, and the renderer does not use them yet. The existing `zwlr_foreign_toplevel_manager_v1` list, which the portal uses, is kept.
+
 ## Lock screen
 
 `lock`, or `loginctl lock-session` in a bind, starts breadlock, or the command
 in `KNEAD_LOCKER`. Until it unlocks, Knead shows nothing else, runs no binds, and
 refuses screenshots and the socket. If the locker crashes the screen stays
 locked and the locker is started again. A nested Knead locks only itself.
+
+## Login screen
+
+`knead --login breadgreet` shows only the login screen, and ends when it does.
+No keys, scripts, bar or programs work in it, apart from switching consoles.
+With greetd, use `data/knead-greeter`: if Knead or the login screen cannot start
+twice in a row, it shows it in `cage` instead, and then a login in text.
+
+```toml
+[default_session]
+command = "/usr/local/bin/knead-greeter"
+user = "greeter"
+```
+
+When the screen already shows the right size and rate, Knead does not turn it
+off and on while starting, so there is no mode change after logging in.
 
 ## Lua
 
@@ -351,16 +388,22 @@ end)
 | | |
 |---|---|
 | `bread.knead` | `set`, `bind`, `unbind`, `act` |
-| Events | `bread.on`, `once`, `off`, `emit`, `wait`, `spawn` |
+| Events | `bread.on`, `once`, `off`, `emit`, `wait`, `wait_any`, `wait_all`, `spawn` |
 | Timers | `bread.after`, `every`, `cancel`, `debounce` |
 | State | `bread.state.get`, `active_window`, `active_workspace` |
-| Other | `bread.exec`, `notify`, `log`, `warn`, `error`, `fs.read`, `fs.exists`, `fs.expand`, `json.decode`, `machine.name` |
+| Other | `bread.exec`, `notify`, `log`, `warn`, `error`, `fs.read`, `exists`, `readlink`, `expand`, `json.decode`, `machine.name`, `tags`, `has_tag` |
 
 `set` takes the names used in `settings.json`, plus `spring`. `act` and `bind`
 take the same actions as `binds.json`. Knead sends `bread.system.startup`,
 `bread.knead.window.opened`, `closed`, `moved` and `focused`, and
 `bread.knead.workspace.changed`. Everything outside `bread.knead` works as it
 does in breadd, which has many more functions.
+
+A script runs in one place, and its folder says which: `~/.config/knead` in
+Knead, for keys, rules, looks and what has to happen within a frame, and
+`~/.config/bread` in breadd, for devices, widgets, workflows and anything slow.
+The common part comes from the `bread-lua` crate in the bread repo, and both run
+its `same.lua` in their tests.
 
 Loading may take 500 ms and each handler 50 ms, with 64 MB of memory between
 them. A handler that runs over is stopped and turned off. The limit is checked

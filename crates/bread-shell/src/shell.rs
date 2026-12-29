@@ -139,6 +139,7 @@ pub struct Shell {
     sounded: Option<Instant>,
     query: String,
     files: (String, Vec<Hit>),
+    web: (String, Vec<Hit>),
     hits: Vec<Hit>,
     selected: usize,
     clips: Vec<keep::Clip>,
@@ -155,6 +156,9 @@ pub struct Shell {
     live: String,
     recording: Option<live::Recording>,
     build: Option<widgets::Build>,
+    downloads: Vec<crate::web::Download>,
+    /// The window of breadweb that is listened to.
+    browser: Option<u64>,
     peek: live::Peek,
     auto: auto::Automations,
     look: Value,
@@ -220,6 +224,26 @@ fn drawing(path: &Path, size: u32) -> Option<Image> {
 }
 
 /// Start something that outlives us, without leaving a zombie.
+/// Ask the open breadcode window to show a session; start one if it is not open.
+fn open_breadcode(session: &str) {
+    let ask = || -> Option<()> {
+        use std::io::Write;
+        let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
+        let mut stream = std::os::unix::net::UnixStream::connect(
+            std::path::Path::new(&dir).join("breadcode/window.sock"),
+        )
+        .ok()?;
+        stream
+            .set_write_timeout(Some(Duration::from_secs(1)))
+            .ok()?;
+        writeln!(stream, "{}", json!({"request": "open", "session": session})).ok()?;
+        Some(())
+    };
+    if ask().is_none() {
+        launch(&["breadcode", "--session", session]);
+    }
+}
+
 fn launch(command: &[&str]) {
     let status = Command::new("setsid")
         .arg("-f")
@@ -326,6 +350,8 @@ impl Shell {
             live: String::new(),
             recording: None,
             build: None,
+            downloads: Vec::new(),
+            browser: None,
             peek: live::Peek::default(),
             auto: auto::Automations::default(),
             look: Value::Null,
@@ -362,6 +388,7 @@ impl Shell {
             sounded: None,
             query: String::new(),
             files: (String::new(), Vec::new()),
+            web: (String::new(), Vec::new()),
             hits: Vec::new(),
             selected: 0,
             clips: Vec::new(),
@@ -725,6 +752,7 @@ impl Shell {
             "find" => {
                 self.query.clear();
                 self.files = Default::default();
+                self.web = Default::default();
                 self.to.job(|| Message::Apps(find::apps()));
             }
             "clip" => {
@@ -1089,6 +1117,7 @@ impl Shell {
             body: n.body.as_str().into(),
             at: n.at.as_str().into(),
             urgent: n.urgent,
+            openable: n.actions.iter().any(|(key, _)| key == "default"),
             acts: list(labels.map(|(_, label)| label.as_str().into()).collect()),
         }
     }
@@ -1096,12 +1125,15 @@ impl Shell {
     fn fill_find(&mut self) {
         let names: Vec<String> = self.scenes.iter().map(|s| s.name.clone()).collect();
         let mut groups = find::search(&self.query, &self.apps, &names, &self.state);
-        if !self.files.1.is_empty() && self.files.0 == self.query.trim() {
+        for (name, (query, hits)) in [("Web", &self.web), ("Files", &self.files)] {
+            if hits.is_empty() || query != self.query.trim() {
+                continue;
+            }
             let after = groups
                 .iter()
                 .position(|(name, _)| name == "Commands")
                 .unwrap_or(groups.len());
-            groups.insert(after, ("Files".into(), self.files.1.clone()));
+            groups.insert(after, (name.into(), hits.clone()));
         }
         self.hits = groups.iter().flat_map(|(_, hits)| hits.clone()).collect();
         self.selected = self.selected.min(self.hits.len().saturating_sub(1));
@@ -1371,6 +1403,7 @@ impl Shell {
             "rec" => return self.fill_recording(),
             "share" => return self.fill_sharing(),
             "build" => return self.fill_build(),
+            "web" => return self.fill_downloads(),
             _ => {}
         }
         let Some(t) = &self.timer else { return };
@@ -1436,6 +1469,7 @@ impl Shell {
         });
         let live = self.build_item().into_iter().chain(live);
         let live = live.chain(self.recording_item());
+        let live = live.chain(self.downloads_item());
         let live = live.chain(self.sharing_item());
         self.bar.set_live(list(live.collect()));
     }
@@ -1649,7 +1683,25 @@ impl Shell {
                 notices::acted(bus, id, &key);
             }
         }
-        self.forget(host, id, 2);
+        // Closed by the server after its action, not dismissed by the user.
+        self.forget(host, id, 3);
+    }
+
+    /// The body of a notification was clicked: invoke its default action.
+    fn notice_default(&mut self, host: &mut HostOf, id: u32) {
+        let all = self.notices.iter().chain(&self.showing);
+        let has = all
+            .filter(|n| n.id == id)
+            .find_map(|n| n.actions.iter().find(|(k, _)| k == "default").map(|_| ()));
+        if has.is_none() {
+            return;
+        }
+        if id < OURS
+            && let Some(bus) = &self.bus
+        {
+            notices::acted(bus, id, "default");
+        }
+        self.forget(host, id, 3);
     }
 
     // Doing things
@@ -1742,6 +1794,10 @@ impl Shell {
                 self.close(host);
                 knead::act(json!({ "action": "exec", "command": rest }));
             }
+            "breadcode" => {
+                self.close(host);
+                open_breadcode(rest);
+            }
             "knead" => {
                 self.close(host);
                 knead::act(json!({ "action": rest }));
@@ -1753,6 +1809,18 @@ impl Shell {
             "share" => self.share_key(host, rest),
             "copy" => {
                 copy(None, rest.as_bytes());
+                self.close(host);
+            }
+            "web-pause" => {
+                let request = json!({ "type": "pause", "on": rest == "on" });
+                std::thread::spawn(move || find::web_open(&request));
+            }
+            "web" | "web-tab" => {
+                let request = match rest.parse::<i64>() {
+                    Ok(tab) if verb == "web-tab" => json!({ "type": "show", "tab": tab }),
+                    _ => json!({ "type": "open", "url": rest }),
+                };
+                std::thread::spawn(move || find::web_open(&request));
                 self.close(host);
             }
             "file" => {
@@ -1943,6 +2011,7 @@ impl Shell {
                 let (id, which) = rest.split_once(':').unwrap_or((rest, "0"));
                 self.notice_act(host, id.parse().unwrap_or(0), which.parse().unwrap_or(0));
             }
+            "note-open" => self.notice_default(host, rest.parse().unwrap_or(0)),
             other => tracing::warn!("nothing is called {other}"),
         }
     }
@@ -2331,6 +2400,7 @@ impl Shell {
             self.fill_spaces(&screen);
         }
         self.check_build();
+        self.find_browser();
         if self.view == "find" {
             self.refresh(host);
         }
@@ -2470,6 +2540,13 @@ impl Shell {
                     self.refresh(host);
                 }
             }
+            Message::Web(query, hits) => {
+                if self.view == "find" && query == self.query.trim() {
+                    self.web = (query, hits);
+                    self.refresh(host);
+                }
+            }
+            Message::Downloads(all) => self.downloading(host, all),
             Message::Joined(_, trouble) => {
                 self.trouble = trouble.unwrap_or_default();
                 self.read(Topic::Wifi);
@@ -2499,6 +2576,12 @@ impl Shell {
                     let wanted = !query.starts_with('>') && query.len() > 2;
                     if self.view == "find" && wanted && query != self.files.0 {
                         self.files = (query.clone(), Vec::new());
+                        self.web = (query.clone(), Vec::new());
+                        let words = query.clone();
+                        self.to.job(move || {
+                            let hits = find::web(&words);
+                            Message::Web(words, hits)
+                        });
                         self.to.job(move || {
                             let hits = find::files(&query);
                             Message::Files(query, hits)

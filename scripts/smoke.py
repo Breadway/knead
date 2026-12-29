@@ -185,16 +185,28 @@ def check(what, ok, detail=""):
         failures.append(what)
 
 
+def grim(*args):
+    """Runs grim, which sometimes waits for ever on the hidden screen."""
+    for tries in range(3):
+        try:
+            return subprocess.run(
+                ["grim", *args], env=OUTER, capture_output=True, check=True, timeout=8
+            ).stdout
+        except subprocess.TimeoutExpired:
+            if tries == 2:
+                raise
+            time.sleep(0.2)
+
+
 def shot(name):
     if SHOTS:
         os.makedirs(SHOTS, exist_ok=True)
-        subprocess.run(["grim", f"{SHOTS}/{name}.png"], env=OUTER, check=True)
+        grim(f"{SHOTS}/{name}.png")
 
 
 def pixels(x, y, w, h):
     """Rows of (r, g, b) from the hidden screen."""
-    command = ["grim", "-t", "ppm", "-g", f"{x},{y} {w}x{h}", "-"]
-    data = subprocess.check_output(command, env=OUTER)
+    data = grim("-t", "ppm", "-g", f"{x},{y} {w}x{h}", "-")
     data = data[len(data) - w * h * 3 :]
     return [[tuple(data[i : i + 3]) for i in range(r * w * 3, (r + 1) * w * 3, 3)] for r in range(h)]
 
@@ -879,6 +891,76 @@ def effects(pointer):
     time.sleep(0.8)
 
 
+def colour_management():
+    """Ask for an image description's information, which ends with a destructor event."""
+    path = os.path.join(os.environ["XDG_RUNTIME_DIR"], os.environ["WAYLAND_DISPLAY"])
+    sock = socket.socket(socket.AF_UNIX)
+    sock.settimeout(5)
+    sock.connect(path)
+    buffer = b""
+
+    def send(obj, opcode, body=b""):
+        sock.sendall(struct.pack("II", obj, (len(body) + 8) << 16 | opcode) + body)
+
+    def text(value):
+        raw = value.encode() + b"\0"
+        return struct.pack("I", len(raw)) + raw + b"\0" * (-len(raw) % 4)
+
+    def read():
+        nonlocal buffer
+        while len(buffer) < 8:
+            chunk = sock.recv(65536)
+            if not chunk:
+                raise EOFError("wayland socket closed")
+            buffer += chunk
+        obj, word = struct.unpack_from("II", buffer, 0)
+        size, opcode = word >> 16, word & 0xFFFF
+        while len(buffer) < size:
+            chunk = sock.recv(65536)
+            if not chunk:
+                raise EOFError("wayland socket closed")
+            buffer += chunk
+        body = buffer[8:size]
+        buffer = buffer[size:]
+        return obj, opcode, body
+
+    try:
+        send(1, 1, struct.pack("I", 2))
+        send(1, 0, struct.pack("I", 3))
+        manager = None
+        while True:
+            obj, opcode, body = read()
+            if obj == 2 and opcode == 0:
+                name, length = struct.unpack_from("II", body, 0)
+                if body[8 : 8 + length - 1] == b"wp_color_manager_v1":
+                    manager = name
+            elif obj == 3 and opcode == 0:
+                break
+        check("the colour manager is offered", manager is not None)
+        if manager is None:
+            return
+        send(2, 0, struct.pack("I", manager) + text("wp_color_manager_v1") + struct.pack("II", 1, 4))
+        send(4, 6, struct.pack("I", 5))
+        send(5, 1, struct.pack("I", 6))
+        seen = set()
+        while True:
+            obj, opcode, body = read()
+            if obj == 6:
+                seen.add(opcode)
+                if opcode == 0:
+                    break
+        check(
+            "image description information arrives and ends with done",
+            {0, 3, 5, 6} <= seen,
+            sorted(seen),
+        )
+        check("knead survives image description information", os.path.exists(f"/proc/{PID}"))
+    except (OSError, EOFError) as error:
+        check("image description information does not close the connection", False, error)
+    finally:
+        sock.close()
+
+
 def main():
     pointer = Input()
     for name in ("one", "two", "three"):
@@ -950,6 +1032,7 @@ def main():
     for bad in ("nonsense", '{"request":"do","action":"focus"}', '{"request":"do","action":"exec","command":"systemctl suspend"}'):
         check("bad request refused", not ask(bad)["ok"])
 
+    colour_management()
     scripting(pointer)
     arranging(pointer)
     talking()

@@ -182,6 +182,7 @@ impl Knead {
                 at: (r.x + theme.tab_pad * s, r.y + r.h / 2.0).into(),
                 align: Align::Left,
                 size: theme.tab_text,
+                spacing: 0.0,
                 width: r.w / s - 2.0 * theme.tab_pad,
                 scale: s,
                 colour: if front {
@@ -223,6 +224,7 @@ impl Knead {
                 at: (middle.x, middle.y).into(),
                 align: Align::Centre,
                 size: theme.drop_text,
+                spacing: 0.0,
                 width: 400.0,
                 scale: 1.0,
                 colour: look.on_accent(),
@@ -286,6 +288,7 @@ impl Knead {
                 at: (r.x + wide / 2.0 + inset, y).into(),
                 align: Align::Centre,
                 size: theme.overview_number_size,
+                spacing: 0.0,
                 width: 60.0,
                 scale: 1.0,
                 colour: if plate.lit {
@@ -314,6 +317,7 @@ impl Knead {
                 at: (r.x + wide + theme.overview_name_gap, y).into(),
                 align: Align::Left,
                 size: theme.overview_name_size,
+                spacing: 0.0,
                 width: r.w - wide - theme.overview_name_pad,
                 scale: 1.0,
                 colour: look.text,

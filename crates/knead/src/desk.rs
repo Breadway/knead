@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use knead_core::{Direction, Rect, WindowId, World, desk};
 use smithay::{
-    desktop::{find_popup_root_surface, layer_map_for_output},
+    desktop::{find_popup_root_surface, layer_map_for_output, utils::OutputPresentationFeedback},
     output::Output,
     reexports::wayland_server::{backend::GlobalId, protocol::wl_surface::WlSurface},
     utils::{Logical, Point},
@@ -62,6 +62,8 @@ pub struct Frames {
     pub timer: bool,
     /// The last one showed only the lock screen.
     pub covered: bool,
+    /// Who wants to know when the last one was seen.
+    pub curious: Option<OutputPresentationFeedback>,
 }
 
 impl Knead {

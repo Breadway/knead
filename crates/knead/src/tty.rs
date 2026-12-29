@@ -1,12 +1,14 @@
 //! Runs Knead on a console of its own: the login session, the screen, and
 //! the keyboard, mouse and touchpad.
 
+use std::time::Duration;
+
 use anyhow::{Context, Result, anyhow};
 use knead_core::config::Inputs;
 use knead_render::{Display, Found, Plan, Screen};
 use smithay::{
     backend::{
-        drm::DrmEvent,
+        drm::{DrmEvent, DrmEventTime as Time},
         input::InputEvent,
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         session::{Event as SessionEvent, Session, libseat::LibSeatSession},
@@ -78,8 +80,15 @@ impl Tty {
         let keys = LibinputInputBackend::new(libinput.clone());
 
         handle
-            .insert_source(frames, |event, _, state| match event {
-                DrmEvent::VBlank(crtc) => state.presented(crtc),
+            .insert_source(frames, |event, about, state| match event {
+                DrmEvent::VBlank(crtc) => {
+                    let when = about.as_ref().and_then(|a| match a.time {
+                        Time::Monotonic(when) => Some(when),
+                        Time::Realtime(_) => None,
+                    });
+                    let number = about.as_ref().map_or(0, |a| a.sequence);
+                    state.presented(crtc, when, number);
+                }
                 DrmEvent::Error(error) => warn!("screen: {error}"),
             })
             .map_err(|e| anyhow!("{e}"))?;
@@ -169,6 +178,7 @@ impl Knead {
             set_up(device, &inputs);
         }
         tty.inputs = inputs.clone();
+        self.forget_keys();
         let keys = smithay::input::keyboard::XkbConfig {
             layout: &inputs.layout,
             variant: &inputs.variant,
@@ -232,11 +242,12 @@ impl Knead {
     }
 
     /// The last frame is on the screen, so the next one can be drawn.
-    fn presented(&mut self, crtc: crtc::Handle) {
+    fn presented(&mut self, crtc: crtc::Handle, when: Option<Duration>, number: u32) {
         let Some(main) = self.gfx.screen().and_then(|s| s.presented(crtc)) else {
             return;
         };
         self.on(&main, |state| {
+            state.frame_seen(when, number);
             let behind = state.gfx.screen().is_some_and(|s| s.behind(&main));
             if state.frames.queued || behind {
                 state.redraw();

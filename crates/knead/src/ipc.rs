@@ -149,6 +149,10 @@ impl Knead {
         if self.locked() && !matches!(request, Request::Stats | Request::Screens { .. }) {
             return Reply::failed("the screen is locked");
         }
+        // The user it runs as may do all of this, but nobody has logged in yet.
+        if self.login && !matches!(request, Request::State | Request::Stats | Request::Monitors) {
+            return Reply::failed("nobody has logged in");
+        }
         match request {
             Request::State => Reply::done(Some(self.describe())),
             Request::Monitors => Reply::done(Some(self.describe_monitors())),
@@ -159,11 +163,18 @@ impl Knead {
             Request::Screens { on } if self.power_screens(on) => Reply::done(None),
             Request::Screens { .. } => Reply::failed("this Knead runs in a window"),
             Request::Stats => Reply::done(serde_json::to_value(self.take_stats()).ok()),
+            Request::Pointer => Reply::done(Some(json!({
+                "x": self.pointer_at.x,
+                "y": self.pointer_at.y,
+                "screen": self.output.name(),
+                "rect": self.place,
+            }))),
             Request::Reload => match self.reload() {
                 Ok(()) => Reply::done(None),
                 Err(why) => Reply::failed(why),
             },
             Request::Subscribe => Reply::done(None),
+            Request::Token => Reply::done(Some(self.new_token().into())),
             Request::Settings => Reply::done(Some(self.world.look.told())),
             Request::Themes => Reply::done(Some(self.describe_themes())),
             Request::ThemeValues { theme, tone } => {

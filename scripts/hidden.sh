@@ -54,7 +54,12 @@ wait_for "$run/o/wayland-1"
 # No bar unless a test asks, so that window positions stay simple.
 export KNEAD_SHELL=${KNEAD_SHELL:-}
 # Never the real locker: wrong passwords count against the real account.
-export KNEAD_LOCKER=${KNEAD_LOCKER:-$root/target/release/examples/locker}
+# Quoted: Knead runs it as a shell command, and the checkout may be under a
+# folder with a space in its name.
+if [ -z "${KNEAD_LOCKER:-}" ]; then
+    printf -v KNEAD_LOCKER '%q' "$root/target/release/examples/locker"
+fi
+export KNEAD_LOCKER
 # Off unless a test asks, since display numbers are shared with the live desktop.
 export KNEAD_X11=${KNEAD_X11:-0}
 export KNEAD_LOGFILE=${KNEAD_LOGFILE:-$run/knead.log}

@@ -42,7 +42,7 @@ use smithay::{
 };
 use tracing::warn;
 
-use crate::{capture::fill, state::Knead};
+use crate::{capture::fill, sandbox::trusted, state::Knead};
 
 /// Made from the protocol file, which belongs to Hyprland.
 #[allow(
@@ -684,6 +684,10 @@ impl GlobalDispatch2<ZwlrForeignToplevelManagerV1, Knead> for Global {
             state.introduce(&list, id, &told);
         }
     }
+
+    fn can_view(&self, client: &Client) -> bool {
+        trusted(client)
+    }
 }
 
 impl Dispatch2<ZwlrForeignToplevelManagerV1, Knead> for List {
@@ -748,6 +752,10 @@ impl GlobalDispatch2<ZwlrScreencopyManagerV1, Knead> for Global {
         init: &mut DataInit<'_, Knead>,
     ) {
         init.init(resource, Copies);
+    }
+
+    fn can_view(&self, client: &Client) -> bool {
+        trusted(client)
     }
 }
 
@@ -845,6 +853,10 @@ impl GlobalDispatch2<HyprlandToplevelExportManagerV1, Knead> for Global {
     ) {
         init.init(resource, Copies);
     }
+
+    fn can_view(&self, client: &Client) -> bool {
+        trusted(client)
+    }
 }
 
 impl Dispatch2<HyprlandToplevelExportManagerV1, Knead> for Copies {
@@ -922,6 +934,10 @@ impl GlobalDispatch2<HyprlandToplevelMappingManagerV1, Knead> for Global {
         init: &mut DataInit<'_, Knead>,
     ) {
         init.init(resource, Copies);
+    }
+
+    fn can_view(&self, client: &Client) -> bool {
+        trusted(client)
     }
 }
 

@@ -14,6 +14,7 @@ mod record;
 mod scenes;
 mod shell;
 mod system;
+mod web;
 
 use anyhow::Result;
 use knead_ipc::Event;
@@ -78,6 +79,10 @@ pub enum Message {
     Apps(Vec<find::App>),
     /// The query these are for, and what was found.
     Files(String, Vec<find::Hit>),
+    /// Tabs, bookmarks and visited pages, for what was typed.
+    Web(String, Vec<find::Hit>),
+    /// What breadweb is downloading.
+    Downloads(Vec<web::Download>),
     /// Why joining a network failed, or nothing if it worked.
     Joined(String, Option<String>),
     Notice(notices::Notice),

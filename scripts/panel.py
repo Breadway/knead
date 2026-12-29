@@ -614,8 +614,12 @@ def arranged(keys):
     shot("rearranged")
     put(bar_position="top", bar_right=["control", "battery"], bar_hidden=["control", "clock"])
     shot("hidden-items")
-    ink = lambda x, w: sum(p != at(500, 20) for row in pixels(x, 8, w, 24) for p in row)
-    check("items can be left out of any order", ink(10, 180) == 0 and ink(1800, 110) > 0, (ink(10, 180), ink(1800, 110)))
+    def ink(x, w):
+        plain = at(500, 20)
+        return sum(p != plain for row in pixels(x, 8, w, 24) for p in row)
+    left_out = lambda: ink(10, 180) == 0 and ink(1800, 110) > 0
+    until("items can be left out of any order", left_out, 5)
+    check("and stay out", left_out(), (ink(10, 180), ink(1800, 110)))
     put(bar_hidden=[])
     check("and come back", ink(10, 180) > 0)
     reply = put(bar_right=["toaster"])
@@ -788,6 +792,58 @@ def at_panel():
     return pixels(1890, 300, 1, 1)[0][0] not in ((0x20, 0x50, 0x60), (0x60, 0x20, 0x50))
 
 
+def downloads(keys):
+    """What breadweb says it is downloading, from a stand-in for it."""
+    path = os.environ["XDG_RUNTIME_DIR"] + "/breadweb.sock"
+    heard, streams = [], []
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(path)
+    server.listen()
+
+    def answer():
+        while True:
+            try:
+                stream = server.accept()[0]
+            except OSError:
+                return
+            heard.append(json.loads(stream.makefile().readline()))
+            if heard[-1]["type"] == "follow":
+                streams.append(stream)
+
+    def tell(*all):
+        streams[0].sendall(json.dumps({"downloads": all}).encode() + b"\n")
+        time.sleep(0.8)
+
+    threading.Thread(target=answer, daemon=True).start()
+    terminal("web", "--class", "breadweb", "-o", "background=#205060")
+    until("the bar listens to breadweb", lambda: streams, 4)
+    # Left of the clock, where there is nothing but this.
+    spots = lambda: {p for row in pixels(800, 12, 70, 16) for p in row}
+    time.sleep(0.5)
+    check("there is nothing in the bar at first", len(spots()) == 1)
+    loaf = {"name": "loaf.iso", "note": "45 MB of 100 MB", "received": 45, "total": 100, "paused": False}
+    tell(loaf)
+    shot("download")
+    check("a download shows in the bar", len(spots()) > 1)
+    keys.click(860, 20)
+    time.sleep(0.9)
+    shot("download-panel")
+    check("clicking it shows more", panel_height() > 60, panel_height())
+    tell({**loaf, "received": 80, "note": "80 MB of 100 MB", "paused": True}, {**loaf, "received": 10})
+    shot("download-two")
+    check("it stays open as they go on", panel_height() > 60, panel_height())
+    tell()
+    check("it closes when they are done", panel_height() < 20, panel_height())
+    check("and leaves the bar", len(spots()) == 1)
+    tell(loaf)
+    streams[0].shutdown(socket.SHUT_RDWR)
+    time.sleep(0.8)
+    check("a breadweb that is gone downloads nothing", len(spots()) == 1)
+    server.close()
+    os.remove(path)
+    smoke.leave(smoke.apps[-1])
+
+
 def main():
     global BREADD
     BREADD = Breadd()
@@ -892,6 +948,7 @@ def main():
     automations(keys)
     breadds(keys)
     recording(keys)
+    downloads(keys)
     bar(keys)
     arranged(keys)
     dressed(keys)
@@ -911,8 +968,7 @@ def main():
     check("and the window under it stayed", 1 in windows() and windows()[1]["rect"]["y"] == 50)
     db.close()
     do("exit")
-    time.sleep(1)
-    check("it leaves with Knead", not os.path.exists(f"/proc/{again}"))
+    until("it leaves with Knead", lambda: not os.path.exists(f"/proc/{again}"), 8)
 
 
 try:
