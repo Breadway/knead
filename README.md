@@ -281,6 +281,21 @@ stops again. This needs `ffmpeg`, and uses the graphics chip to encode if it
 can. "Hide the bar" in the control panel, or `bar_autohide` in the settings,
 keeps the bar away until the mouse reaches its edge of the screen.
 
+## Touch
+
+- One or two fingers go to the app. A tap also focuses its window.
+- Three fingers sideways change workspace. Three up, or a pinch, open the
+  overview, where windows and workspaces can be tapped and dragged.
+- Hold three fingers still on a window to pick it up. Drag the gap between
+  windows to resize them.
+- Swipe in from the left edge for search, and from the right for the control
+  panel.
+
+The screen turns with a device that has an accelerometer: while it is folded
+into a tablet, or always if it has no hinge. "Turn the screen" in the control
+panel, or `turn_screen` in the settings, keeps it as it is. This needs
+`iio-sensor-proxy`. There is no on-screen keyboard yet.
+
 ## Widgets and builds
 
 Widgets that breadd's Lua modules register show in the bar and the control

@@ -399,7 +399,14 @@ impl Knead {
                 .and_then(|start| start.focus)
                 .is_some_and(|(s, _)| s.surface.id().same_client_as(&surface.wl_surface().id()));
         if theirs {
-            self.take_mouse(id, mouse(id));
+            return self.take_mouse(id, mouse(id));
+        }
+        let touch = self.seat.get_touch().filter(|t| t.has_grab(serial));
+        let start = touch.and_then(|t| t.grab_start_data());
+        let start = start.and_then(|s| s.focus);
+        let ours = surface.wl_surface().id();
+        if start.is_some_and(|(s, _)| s.surface.id().same_client_as(&ours)) {
+            self.finger_takes(id, mouse);
         }
     }
 
@@ -420,6 +427,8 @@ impl Knead {
             }
             pointer.set_grab(self, PopupPointerGrab::new(grab), serial, Focus::Keep);
         }
+        // Fingers are not held, so they can also reach what is beside it.
+        self.touch.menu = Some(grab.clone());
     }
 
     pub fn keep_on_screen(&mut self, popup: &PopupSurface) {
@@ -486,7 +495,7 @@ impl OutputHandler for Knead {}
 impl SeatHandler for Knead {
     type KeyboardFocus = KeyFocus;
     type PointerFocus = Under;
-    type TouchFocus = WlSurface;
+    type TouchFocus = Under;
 
     fn seat_state(&mut self) -> &mut SeatState<Self> {
         &mut self.seats
@@ -613,6 +622,19 @@ impl WaylandDndGrabHandler for Knead {
             (GrabType::Pointer, Some((start, pointer))) => {
                 let grab = DnDGrab::new_pointer(&self.display, start, source, seat);
                 pointer.set_grab(self, grab, serial, Focus::Keep);
+                self.carrying = Some(icon);
+                self.queue_redraw();
+            }
+            (GrabType::Touch, _) => {
+                let touch = seat.get_touch();
+                let Some((touch, start)) =
+                    touch.and_then(|t| Some((t.clone(), t.grab_start_data()?)))
+                else {
+                    return source.cancel();
+                };
+                self.pointer_at = start.location - self.corner();
+                let grab = DnDGrab::new_touch(&self.display, start, source, seat);
+                touch.set_grab(self, grab, serial);
                 self.carrying = Some(icon);
                 self.queue_redraw();
             }

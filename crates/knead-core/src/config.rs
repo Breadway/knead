@@ -244,6 +244,8 @@ pub struct Look {
     pub wallpaper: String,
     /// Keep the bar away until the mouse reaches its edge of the screen.
     pub bar_autohide: bool,
+    /// The screen turns with the device.
+    pub turn_screen: bool,
     /// When the keyboard follows the mouse to another window.
     pub follow_mouse: Follow,
     /// Windows can be resized by their borders.
@@ -314,6 +316,7 @@ impl Default for Look {
             spring: SpringConfig::default(),
             wallpaper: String::new(),
             bar_autohide: false,
+            turn_screen: true,
             follow_mouse: Follow::Moves,
             resize_on_border: true,
             bar_side: Side::Top,
@@ -371,6 +374,7 @@ impl Look {
             "shadow_render_power" => self.shadow.power = number(1.0, 4.0)?,
             "blur_enabled" => self.blur_enabled = on()?,
             "bar_autohide" => self.bar_autohide = on()?,
+            "turn_screen" => self.turn_screen = on()?,
             "follow_mouse" => {
                 // BOS Settings has also written it as text.
                 let text = value.as_str().and_then(|t| t.parse().ok());
@@ -547,6 +551,7 @@ impl Look {
             "spring": self.spring,
             "wallpaper": self.wallpaper,
             "bar_autohide": self.bar_autohide,
+            "turn_screen": self.turn_screen,
             "follow_mouse": self.follow_mouse as u8,
             "resize_on_border": self.resize_on_border,
             "bar_position": match self.bar_side {

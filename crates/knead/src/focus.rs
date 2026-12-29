@@ -16,6 +16,10 @@ use smithay::{
             GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent, MotionEvent,
             PointerTarget, RelativeMotionEvent,
         },
+        touch::{
+            DownEvent, FrameMarker, MotionEvent as TouchMotion, OrientationEvent, ShapeEvent,
+            TouchTarget, UpEvent,
+        },
     },
     reexports::wayland_server::{DisplayHandle, protocol::wl_surface::WlSurface},
     utils::{IsAlive, Logical, Point, Serial},
@@ -180,6 +184,30 @@ impl PointerTarget<Knead> for Under {
 
     fn leave(&self, seat: &Seat<Knead>, data: &mut Knead, serial: Serial, time: InputTime) {
         PointerTarget::leave(&self.surface, seat, data, serial, time);
+    }
+}
+
+macro_rules! pass_touch {
+    ($($name:ident: $event:ty,)*) => {
+        $(fn $name(&self, seat: &Seat<Knead>, data: &mut Knead, event: $event) {
+            TouchTarget::$name(&self.surface, seat, data, event);
+        })*
+    };
+}
+
+impl TouchTarget<Knead> for Under {
+    pass_touch! {
+        down: &DownEvent,
+        up: &UpEvent,
+        motion: &TouchMotion,
+        frame: FrameMarker,
+        cancel: FrameMarker,
+        shape: &ShapeEvent,
+        orientation: &OrientationEvent,
+    }
+
+    fn last_frame(&self, seat: &Seat<Knead>, data: &mut Knead) -> Option<FrameMarker> {
+        TouchTarget::last_frame(&self.surface, seat, data)
     }
 }
 

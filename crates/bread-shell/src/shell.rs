@@ -910,7 +910,7 @@ impl Shell {
             ..item(id, icon, title)
         };
         let state = |on: bool| if on { "On" } else { "Off" }.to_owned();
-        self.panel.set_quick(list(vec![
+        let mut quick = vec![
             tile(
                 "wifi",
                 if self.wifi.on { "wifi" } else { "nowifi" },
@@ -943,7 +943,12 @@ impl Shell {
                 self.look["bar_autohide"] == true,
                 state(self.look["bar_autohide"] == true),
             ),
-        ]));
+        ];
+        if self.state["turns"] == true {
+            let on = self.look["turn_screen"] == true;
+            quick.push(tile("turn", "undo", "Turn the screen", on, state(on)));
+        }
+        self.panel.set_quick(list(quick));
         self.panel.set_volume(self.sound.volume);
         self.panel.set_muted(self.sound.muted);
         let sinks = self.sound.sinks.iter().map(|(name, title, on)| Item {
@@ -1977,6 +1982,7 @@ impl Shell {
                     self.close(host);
                 }
             }
+            "turn" => self.keep_turning(),
             "peek" => self.point_at(host, rest.parse().ok()),
             "paper" => self.recolour(Some(rest.into())),
             verb if verb.starts_with("hold-") => self.hold_act(host, verb, rest),

@@ -175,6 +175,8 @@ pub struct Knead {
 
     pub seat: Seat<Knead>,
     pub held: Held,
+    pub touch: crate::touch::Touch,
+    pub turning: crate::turn::Turning,
     /// This is only the login screen: see `main::login`.
     pub login: bool,
     pub pointer_at: Point<f64, Logical>,
@@ -374,6 +376,8 @@ impl Knead {
             typing: Typing::new(&dh),
             seat,
             held: Held::default(),
+            touch: crate::touch::Touch::default(),
+            turning: crate::turn::Turning::default(),
             login: false,
             pointer_at: (0.0, 0.0).into(),
             stats: Stats::default(),

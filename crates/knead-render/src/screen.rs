@@ -33,7 +33,7 @@ use smithay::{
         },
         wayland_server::protocol::wl_shm,
     },
-    utils::{DeviceFd, Physical, Rectangle, Scale, Size, Transform},
+    utils::{DeviceFd, Physical, Point, Rectangle, Scale, Size, Transform},
 };
 use tracing::{info, warn};
 
@@ -738,6 +738,29 @@ impl Screen {
         Some((head.mode.size(), rate_of(&head.mode), &head.main))
     }
 
+    /// Where a touch is in the picture, as apps count it, and the picture's
+    /// screen. `at` gives the place on a screen of some size. Without the name
+    /// of the screen that was touched, it is taken to be the built-in one.
+    pub fn touched(
+        &self,
+        name: Option<&str>,
+        at: impl Fn(PixelSize) -> (f64, f64),
+    ) -> Option<(&str, (f64, f64))> {
+        let built_in = |h: &&Head| ["eDP", "LVDS", "DSI"].iter().any(|p| h.name.starts_with(p));
+        let named = self.heads.iter().find(|h| Some(h.name.as_str()) == name);
+        let head = named
+            .or_else(|| self.heads.iter().find(built_in))
+            .or_else(|| self.heads.first())?;
+        let size = head.mode.size();
+        let mut at = at(size);
+        if let Some(placed) = &head.placed {
+            let picture = placed.texture.size();
+            at = in_picture(at, size, (picture.w, picture.h), placed.turn);
+        }
+        let scale = self.scale(&head.main);
+        Some((&head.main, (at.0 / scale, at.1 / scale)))
+    }
+
     /// Turn the screens themselves off. The next frame turns them on again.
     pub fn set_dark(&mut self, dark: bool) {
         self.dark = dark;
@@ -1096,6 +1119,22 @@ impl Head {
     }
 }
 
+/// Undoes what [`Placed::draw`] does to a point.
+fn in_picture(
+    (x, y): (f64, f64),
+    (w, h): PixelSize,
+    picture: (i32, i32),
+    turn: Transform,
+) -> (f64, f64) {
+    let shown = turn.transform_size(Size::<i32, Physical>::from(picture));
+    let left = f64::from((i32::from(w) - shown.w) / 2);
+    let top = f64::from((i32::from(h) - shown.h) / 2);
+    let at = Point::<f64, Physical>::from((x - left, y - top));
+    let at = turn.transform_point_in(at, &shown.to_f64());
+    let within = |v: f64, most: i32| v.clamp(0.0, f64::from(most) - 1.0);
+    (within(at.x, picture.0), within(at.y, picture.1))
+}
+
 impl Placed {
     /// Draw the picture to one side, to go in the middle of a larger screen.
     fn draw(
@@ -1132,5 +1171,20 @@ impl Placed {
             rounded: None,
             space: None,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn touches_follow_a_turned_picture() {
+        let at = |turn, picture| in_picture((480.0, 300.0), (1920, 1200), picture, turn);
+        assert_eq!(at(Transform::_90, (1200, 1920)), (900.0, 480.0));
+        assert_eq!(at(Transform::_180, (1920, 1200)), (1440.0, 900.0));
+        assert_eq!(at(Transform::_270, (1200, 1920)), (300.0, 1440.0));
+        // With bars above and below.
+        assert_eq!(at(Transform::Normal, (1920, 1080)), (480.0, 240.0));
     }
 }

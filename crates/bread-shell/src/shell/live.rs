@@ -290,6 +290,13 @@ impl Shell {
 
     // The bar
 
+    pub(super) fn keep_turning(&mut self) {
+        let turn = self.look["turn_screen"] != true;
+        if let Err(error) = paper::keep("turn_screen", json!(turn)) {
+            tracing::warn!("look.json: {error}");
+        }
+    }
+
     pub(super) fn hide_bar(&mut self) {
         let hide = self.look["bar_autohide"] != true;
         if let Err(error) = paper::keep("bar_autohide", json!(hide)) {
