@@ -14,6 +14,7 @@ use smithay::{
         session::{Event as SessionEvent, Session, libseat::LibSeatSession},
         udev::{UdevBackend, UdevEvent, all_gpus, primary_gpu},
     },
+    input::tablet::{TabletDescriptor, TabletSeatTrait},
     output::Output,
     reexports::{
         calloop::LoopHandle,
@@ -151,10 +152,21 @@ impl Knead {
                             self.seat.add_touch();
                         }
                     }
+                    if device.has_capability(DeviceCapability::TabletTool) {
+                        // Only those that are also a screen are ever calibrated.
+                        self.pen.on_screen = device.config_calibration_has_matrix();
+                        let about = TabletDescriptor::from(&device);
+                        let pens = self.seat.tablet_seat();
+                        pens.add_wp_tablet(&self.display, &about);
+                    }
                     tty.devices.push(device);
                 }
                 InputEvent::DeviceRemoved { device } => {
                     tty.devices.retain(|d| d != device);
+                    if device.has_capability(DeviceCapability::TabletTool) {
+                        let about = TabletDescriptor::from(device);
+                        self.seat.tablet_seat().remove_tablet(&about);
+                    }
                     let touch = |d: &Device| d.has_capability(DeviceCapability::Touch);
                     if touch(device) && !tty.devices.iter().any(touch) {
                         self.seat.remove_touch();

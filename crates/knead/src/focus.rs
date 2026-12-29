@@ -4,7 +4,7 @@
 use std::{borrow::Cow, sync::Arc};
 
 use smithay::{
-    backend::input::{InputTime, KeyState},
+    backend::input::{InputTime, KeyState, TabletToolDescriptor},
     desktop::PopupKind,
     input::{
         Seat,
@@ -15,6 +15,10 @@ use smithay::{
             GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent,
             GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent, MotionEvent,
             PointerTarget, RelativeMotionEvent,
+        },
+        tablet::{
+            Tablet,
+            tool::{self, TabletToolTarget},
         },
         touch::{
             DownEvent, FrameMarker, MotionEvent as TouchMotion, OrientationEvent, ShapeEvent,
@@ -208,6 +212,46 @@ impl TouchTarget<Knead> for Under {
 
     fn last_frame(&self, seat: &Seat<Knead>, data: &mut Knead) -> Option<FrameMarker> {
         TouchTarget::last_frame(&self.surface, seat, data)
+    }
+}
+
+macro_rules! pass_pen {
+    ($($name:ident: $event:ty,)*) => {
+        $(fn $name(
+            &self,
+            seat: &Seat<Knead>,
+            data: &mut Knead,
+            tool: &TabletToolDescriptor,
+            event: $event,
+        ) {
+            TabletToolTarget::$name(&self.surface, seat, data, tool, event);
+        })*
+    };
+}
+
+impl TabletToolTarget<Knead> for Under {
+    pass_pen! {
+        down: &tool::DownEvent,
+        up: &tool::UpEvent,
+        motion: &tool::MotionEvent,
+        axis: tool::AxisFrame,
+        button: &tool::ButtonEvent,
+        frame: InputTime,
+    }
+
+    fn proximity_in(
+        &self,
+        seat: &Seat<Knead>,
+        data: &mut Knead,
+        tool: &TabletToolDescriptor,
+        tablet: &Tablet,
+        serial: Serial,
+    ) {
+        TabletToolTarget::proximity_in(&self.surface, seat, data, tool, tablet, serial);
+    }
+
+    fn proximity_out(&self, seat: &Seat<Knead>, data: &mut Knead, tool: &TabletToolDescriptor) {
+        TabletToolTarget::proximity_out(&self.surface, seat, data, tool);
     }
 }
 

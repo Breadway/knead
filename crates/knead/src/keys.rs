@@ -289,14 +289,14 @@ impl Knead {
             self.keys.panel = false;
         }
         if self.keys.panel || self.keys.on.is_some() {
-            self.text_changed(self.keys.panel && self.touch.last);
+            self.text_changed(self.keys.panel && self.by_hand());
         }
     }
 
     /// A field in the panel can be typed in, or no longer.
     pub fn panel_types(&mut self, on: bool) {
         self.keys.panel = on;
-        self.text_changed(on && self.touch.last);
+        self.text_changed(on && self.by_hand());
     }
 
     pub fn toggle_keys(&mut self) {

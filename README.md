@@ -296,6 +296,13 @@ into a tablet, or always if it has no hinge. "Turn the screen" in the control
 panel, or `turn_screen` in the settings, keeps it as it is. This needs
 `iio-sensor-proxy`.
 
+A pen on the screen or on a drawing tablet gives apps its pressure, tilt and
+buttons. Apps that do not know about pens, the bar and Knead itself see a mouse,
+with the lower button for a right click. Fingers do nothing while a pen is near,
+so a hand can rest on the screen.
+
+While the device is folded, its own keyboard and touchpad do nothing.
+
 A keyboard comes up from the bottom when a text field is tapped, while the
 device is folded or if no other keyboard is there. It works on the login and lock
 screens too, and has the letters of the layout in use. Tap Shift twice to keep

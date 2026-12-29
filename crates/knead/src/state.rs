@@ -176,6 +176,8 @@ pub struct Knead {
     pub seat: Seat<Knead>,
     pub held: Held,
     pub touch: crate::touch::Touch,
+    pub pen: crate::pen::Pen,
+    _pens: smithay::wayland::tablet_manager::TabletManagerState,
     pub turning: crate::turn::Turning,
     pub keys: crate::keys::Keys,
     /// This is only the login screen: see `main::login`.
@@ -378,6 +380,8 @@ impl Knead {
             seat,
             held: Held::default(),
             touch: crate::touch::Touch::default(),
+            pen: crate::pen::Pen::default(),
+            _pens: smithay::wayland::tablet_manager::TabletManagerState::new::<Self>(&dh),
             turning: crate::turn::Turning::default(),
             keys: crate::keys::Keys::default(),
             login: false,

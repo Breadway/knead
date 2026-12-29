@@ -9,7 +9,8 @@ use smithay::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, GestureBeginEvent,
         GestureEndEvent, GesturePinchUpdateEvent as _, GestureSwipeUpdateEvent, InputBackend,
         InputEvent, KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, Switch,
-        SwitchState, SwitchToggleEvent, TouchEvent,
+        SwitchState, SwitchToggleEvent, TabletToolButtonEvent, TabletToolEvent, TabletToolTipEvent,
+        TouchEvent,
     },
     input::{
         keyboard::{FilterResult, Keycode, ModifiersState, xkb},
@@ -18,6 +19,7 @@ use smithay::{
             GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent, MotionEvent,
             PointerHandle,
         },
+        tablet::TabletSeatTrait,
     },
     reexports::{
         calloop::{RegistrationToken, timer::TimeoutAction},
@@ -166,6 +168,13 @@ impl Knead {
             .cloned()
     }
 
+    /// Whether a mouse button is for moving windows, with the keys held now.
+    pub fn moves_windows(&self, button: u32) -> bool {
+        let held = self.seat.get_keyboard().map(|k| mods(&k.modifier_state()));
+        let bind = held.and_then(|held| self.find_bind(held, |t| *t == Trigger::Button(button)));
+        bind.is_some() && !self.locked()
+    }
+
     fn act_or_warn(&mut self, action: &Action) {
         if let Err(why) = self.act(action) {
             tracing::debug!("{action:?}: {why}");
@@ -205,7 +214,17 @@ impl Knead {
             self.queue_redraw();
         }
         match event {
+            // It is the hand that holds the pen.
+            InputEvent::TouchDown { .. } if self.pen.near => {}
             InputEvent::TouchDown { event } => self.finger_down(&event),
+            InputEvent::TabletToolProximity { event } => self.pen_near(&event),
+            InputEvent::TabletToolAxis { event } => self.pen_moved(&event),
+            InputEvent::TabletToolTip { event } => self.pen_tip(&event, event.tip_state()),
+            InputEvent::TabletToolButton { event } => {
+                if let Some(tool) = self.seat.tablet_seat().get_tool(&event.tool()) {
+                    self.pen_button(&tool, event.button(), event.button_state(), event.time());
+                }
+            }
             InputEvent::TouchMotion { event } => {
                 let at = self.touched_at(&event);
                 self.finger_moves(event.slot(), at, event.time());
