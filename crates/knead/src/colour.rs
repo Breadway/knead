@@ -482,7 +482,7 @@ impl Dispatch2<WpImageDescriptionCreatorParamsV1, Knead> for ParamData {
 impl Dispatch2<WpImageDescriptionV1, Knead> for DescData {
     fn request(
         &self,
-        _state: &mut Knead,
+        state: &mut Knead,
         _client: &Client,
         _object: &WpImageDescriptionV1,
         request: wp_image_description_v1::Request,
@@ -512,7 +512,11 @@ impl Dispatch2<WpImageDescriptionV1, Knead> for DescData {
                 if self.desc.max_fall > 0 {
                     info.target_max_fall(self.desc.max_fall);
                 }
-                info.done();
+                // `done` is a destructor event. Sending it here would remove the
+                // new info object before wayland-backend attaches its data.
+                state.handle.insert_idle(move |_| {
+                    info.done();
+                });
             }
             _ => {}
         }
