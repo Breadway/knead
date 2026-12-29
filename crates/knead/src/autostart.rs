@@ -15,7 +15,8 @@ const CORE: [&str; 7] = [
     "gsettings set org.gnome.desktop.interface icon-theme Papirus-Dark",
     "gsettings set org.gnome.desktop.interface cursor-theme Bibata-Modern-Ice",
     "gsettings set org.gnome.desktop.interface cursor-size 24",
-    "if command -v bread-polkit >/dev/null; then exec bread-polkit; \
+    "if command -v bread-auth >/dev/null; then exec bread-auth; \
+     elif command -v bread-polkit >/dev/null; then exec bread-polkit; \
      else exec /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1; fi",
 ];
 
