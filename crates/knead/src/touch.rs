@@ -87,29 +87,22 @@ impl Touch {
 impl Knead {
     /// Where on the desk an event is. A touchscreen belongs to one screen.
     pub fn touched_at<B: InputBackend>(
-        &self,
+        &mut self,
         event: &impl smithay::backend::input::AbsolutePositionEvent<B>,
     ) -> At {
-        let outputs = || std::iter::once(&self.output).chain(self.others.iter().map(|m| &m.output));
-        let named = |name: &String| outputs().find(|o| o.name() == *name);
-        let built_in = |o: &&smithay::output::Output| {
-            let name = o.name();
-            ["eDP", "LVDS", "DSI"].iter().any(|p| name.starts_with(p))
+        let on = |(w, h): (u16, u16)| {
+            let at = event.position_transformed((i32::from(w), i32::from(h)).into());
+            (at.x, at.y)
         };
-        let known = self.touch.screen.as_ref().and_then(named);
-        let output = known.or_else(|| outputs().find(built_in));
-        let output = output.unwrap_or(&self.output);
-        let others = self.others.iter().find(|m| m.output == *output);
-        let place = others.map_or(self.place, |m| m.place);
-        let size = Size::<f64, Logical>::from((place.w, place.h)).to_i32_round();
-        // In a window the picture is only upside down for the graphics.
-        let turn = match self.tty {
-            Some(_) => output.current_transform(),
-            None => smithay::utils::Transform::Normal,
+        let name = self.touch.screen.as_deref();
+        let Some((main, (x, y))) = self.gfx.screen().and_then(|s| s.touched(name, on)) else {
+            // In a window.
+            let size = Size::<f64, Logical>::from((self.place.w, self.place.h));
+            return event.position_transformed(size.to_i32_round());
         };
-        let panel = turn.invert().transform_size(size);
-        let at = event.position_transformed(panel);
-        turn.transform_point_in(at, &panel.to_f64()) + Point::from((place.x, place.y))
+        let other = self.others.iter().find(|m| m.output.name() == main);
+        let place = other.map_or(self.place, |m| m.place);
+        (place.x + x, place.y + y).into()
     }
 
     pub fn finger_down<B: InputBackend>(
