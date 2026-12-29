@@ -29,7 +29,13 @@ const MAX_ROUNDS: usize = 32;
 const LOOK_FILE: &str = "look.json";
 const RULES_FILE: &str = "rules.json";
 const PREFERENCES: &str = "bos-settings-v2.json";
-const JSON_FILES: [&str; 4] = ["binds.json", "settings.json", "monitors.json", PREFERENCES];
+const JSON_FILES: [&str; 5] = [
+    "binds.json",
+    "settings.json",
+    "monitors.json",
+    "autostart.json",
+    PREFERENCES,
+];
 
 #[derive(Default)]
 pub struct Scripts {
@@ -89,20 +95,76 @@ pub fn json_dir() -> Option<PathBuf> {
     dir("KNEAD_CONFIG_DIR", "hypr")
 }
 
-fn lua_dir() -> Option<PathBuf> {
+/// Where Knead keeps its own files: its Lua, its look, its themes.
+fn knead_dir() -> Option<PathBuf> {
     dir("KNEAD_LUA_DIR", "knead")
+}
+
+/// Which of the two homes a config file comes from, if either is known:
+/// Knead's own copy when there is one, and the hypr folder otherwise.
+fn pick(knead: Option<&Path>, hypr: Option<&Path>, name: &str) -> Option<PathBuf> {
+    let own = knead.map(|d| d.join(name));
+    if own.as_ref().is_some_and(|p| p.exists()) {
+        return own;
+    }
+    hypr.map(|d| d.join(name))
+}
+
+/// The file called `name` as Knead reads it.
+pub fn config_file(name: &str) -> Option<PathBuf> {
+    pick(knead_dir().as_deref(), json_dir().as_deref(), name)
+}
+
+/// First boot: bring the JSON files over from the hypr folder, so Knead
+/// keeps its own copies from then on. With `KNEAD_CONFIG_DIR` set the hypr
+/// folder is one made for a test, and nothing is brought over.
+fn bring_over() {
+    if std::env::var_os("KNEAD_CONFIG_DIR").is_some() {
+        return;
+    }
+    let (Some(hypr), Some(knead)) = (json_dir(), knead_dir()) else {
+        return;
+    };
+    copy_missing(&knead, &hypr);
+}
+
+/// Copy each file in `hypr` that `knead` does not have yet. Returns the
+/// names copied.
+fn copy_missing(knead: &Path, hypr: &Path) -> Vec<&'static str> {
+    let mut done = Vec::new();
+    if std::fs::create_dir_all(knead).is_err() {
+        return done;
+    }
+    for name in JSON_FILES {
+        let (from, to) = (hypr.join(name), knead.join(name));
+        if !from.exists() || to.exists() {
+            continue;
+        }
+        match std::fs::copy(&from, &to) {
+            Ok(_) => {
+                info!("copied {name} from {} to {}", from.display(), to.display());
+                done.push(name);
+            }
+            Err(error) => warn!(
+                "could not copy {} to {}: {error}",
+                from.display(),
+                to.display()
+            ),
+        }
+    }
+    done
 }
 
 /// Only there once something in it was changed.
 fn preferences() -> Option<String> {
-    std::fs::read_to_string(json_dir()?.join(PREFERENCES)).ok()
+    std::fs::read_to_string(config_file(PREFERENCES)?).ok()
 }
 
 /// Put the theme and what was chosen in the panel on top of `settings.json`.
 /// `theme` and `day` are for another theme or side of it than was chosen.
 fn dress(look: &mut Look, theme: Option<&str>, day: Option<bool>) -> Vec<String> {
     let mut problems = Vec::new();
-    let Some(dir) = lua_dir() else {
+    let Some(dir) = knead_dir() else {
         return problems;
     };
     let mut chosen = Map::new();
@@ -156,7 +218,7 @@ fn dress(look: &mut Look, theme: Option<&str>, day: Option<bool>) -> Vec<String>
 fn load(state: Value) -> Loaded {
     let mut problems = Vec::new();
     let read = |name: &str| {
-        let path = json_dir()?.join(name);
+        let path = config_file(name)?;
         match std::fs::read_to_string(&path) {
             Ok(text) => Some(text),
             Err(error) => {
@@ -197,14 +259,14 @@ fn load(state: Value) -> Loaded {
     // Chosen in the panel, so it wins over the file above but not over Lua.
     problems.extend(dress(&mut look, None, None));
     let mut rules = Rules::usual();
-    let text = lua_dir().and_then(|d| std::fs::read_to_string(d.join(RULES_FILE)).ok());
+    let text = knead_dir().and_then(|d| std::fs::read_to_string(d.join(RULES_FILE)).ok());
     if let Some(text) = text {
         match Rules::parse(&text) {
             Ok(more) => rules.extend(more),
             Err(why) => problems.push(format!("{RULES_FILE}: {why}")),
         }
     }
-    let runtime = lua_dir()
+    let runtime = knead_dir()
         .map_or(Ok(None), |dir| Runtime::load(&dir, state))
         .unwrap_or_else(|error| {
             problems.push(error);
@@ -231,6 +293,7 @@ impl Knead {
             self.binds.clear();
             return;
         }
+        bring_over();
         let loaded = load(self.script_state());
         self.scripts.error = join(&loaded.problems);
         self.use_config(loaded);
@@ -345,7 +408,7 @@ impl Knead {
             }
             None => None,
         };
-        let text = json_dir().and_then(|d| std::fs::read_to_string(d.join("settings.json")).ok());
+        let text = config_file("settings.json").and_then(|p| std::fs::read_to_string(p).ok());
         let mut look = text
             .and_then(|t| config::parse_look(&t).ok())
             .unwrap_or_default()
@@ -358,7 +421,7 @@ impl Knead {
 
     /// Every theme file, and why it cannot be used if that is so.
     pub fn describe_themes(&self) -> Value {
-        let files = lua_dir().and_then(|d| std::fs::read_dir(d.join("themes")).ok());
+        let files = knead_dir().and_then(|d| std::fs::read_dir(d.join("themes")).ok());
         let files = files.into_iter().flatten().flatten().map(|f| f.path());
         let files = files.filter(|p| p.extension().is_some_and(|e| e == "json"));
         let mut names: Vec<String> = files
@@ -392,7 +455,7 @@ impl Knead {
     /// Reload when a file is saved. The kernel says when, so this costs
     /// nothing while nothing changes.
     fn watch_config(&mut self) {
-        if let Some(dir) = lua_dir()
+        if let Some(dir) = knead_dir()
             && let Err(error) = std::fs::create_dir_all(dir.join("themes"))
         {
             warn!("{}: {error}", dir.display());
@@ -407,8 +470,8 @@ impl Knead {
                     | inotify::WatchFlags::DELETE;
                 inotify::add_watch(&events, dir?, mask).ok()
             };
-            let themes = lua_dir().map(|d| d.join("themes"));
-            let watched = (add(json_dir()), add(lua_dir()), add(themes));
+            let themes = knead_dir().map(|d| d.join("themes"));
+            let watched = (add(json_dir()), add(knead_dir()), add(themes));
             Ok((events, watched))
         };
         let (events, (json, lua, themes)) = match watch() {
@@ -430,7 +493,8 @@ impl Knead {
                 ours |= name.is_some_and(|name| {
                     (json == Some(event.wd()) && JSON_FILES.contains(&name))
                         || (lua == Some(event.wd())
-                            && ([LOOK_FILE, RULES_FILE].contains(&name)
+                            && (JSON_FILES.contains(&name)
+                                || [LOOK_FILE, RULES_FILE].contains(&name)
                                 || Path::new(name).extension().is_some_and(|e| e == "lua")))
                 });
             }
@@ -662,4 +726,59 @@ impl Knead {
 
 fn join(problems: &[String]) -> Option<String> {
     (!problems.is_empty()).then(|| problems.join("; "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dirs(name: &str) -> (PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!("knead-config-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (knead, hypr) = (root.join("knead"), root.join("hypr"));
+        std::fs::create_dir_all(&knead).unwrap();
+        std::fs::create_dir_all(&hypr).unwrap();
+        (knead, hypr)
+    }
+
+    #[test]
+    fn kneads_own_file_wins() {
+        let (knead, hypr) = dirs("pick");
+        std::fs::write(hypr.join("settings.json"), "hypr").unwrap();
+        assert_eq!(
+            pick(Some(&knead), Some(&hypr), "settings.json"),
+            Some(hypr.join("settings.json"))
+        );
+        std::fs::write(knead.join("settings.json"), "knead").unwrap();
+        assert_eq!(
+            pick(Some(&knead), Some(&hypr), "settings.json"),
+            Some(knead.join("settings.json"))
+        );
+        assert_eq!(
+            pick(None, Some(&hypr), "settings.json"),
+            Some(hypr.join("settings.json"))
+        );
+        assert_eq!(pick(Some(&knead), None, "binds.json"), None);
+        let _ = std::fs::remove_dir_all(knead.parent().unwrap());
+    }
+
+    #[test]
+    fn first_boot_copies_only_what_is_missing() {
+        let (knead, hypr) = dirs("copy");
+        for name in ["binds.json", "settings.json", "monitors.json"] {
+            std::fs::write(hypr.join(name), format!("from hypr: {name}")).unwrap();
+        }
+        std::fs::write(knead.join("settings.json"), "already kneads").unwrap();
+        assert_eq!(copy_missing(&knead, &hypr), ["binds.json", "monitors.json"]);
+        assert_eq!(
+            std::fs::read_to_string(knead.join("settings.json")).unwrap(),
+            "already kneads"
+        );
+        assert_eq!(
+            std::fs::read_to_string(knead.join("binds.json")).unwrap(),
+            "from hypr: binds.json"
+        );
+        assert!(copy_missing(&knead, &hypr).is_empty());
+        let _ = std::fs::remove_dir_all(knead.parent().unwrap());
+    }
 }

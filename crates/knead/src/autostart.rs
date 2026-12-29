@@ -5,7 +5,7 @@ use std::{os::unix::net::UnixStream, path::PathBuf, process::Command};
 
 use tracing::{info, warn};
 
-use crate::{scripts::json_dir, state::Knead};
+use crate::{scripts::config_file, state::Knead};
 
 /// Needed by every session, whatever the user has chosen to start.
 const CORE: [&str; 7] = [
@@ -44,7 +44,7 @@ impl Knead {
                 start(TAKE_OVER);
             }
         }
-        let Some(path) = json_dir().map(|d| d.join("autostart.json")) else {
+        let Some(path) = config_file("autostart.json") else {
             return;
         };
         let listed = match std::fs::read_to_string(&path) {

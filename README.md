@@ -13,8 +13,11 @@ cargo build --release
 target/release/knead kitty
 ```
 
-It reads `binds.json` and `settings.json` from `~/.config/hypr`, or from
-`KNEAD_CONFIG_DIR`. While nested it uses Alt wherever they say Super, because
+Knead keeps its config in `~/.config/knead`. On its first boot it copies
+`binds.json`, `settings.json`, `monitors.json`, `autostart.json` and
+`bos-settings-v2.json` from `~/.config/hypr` when they are missing there,
+and from then on its own copies win, file by file. `KNEAD_CONFIG_DIR`
+points at another folder instead, as the tests use. While nested it uses Alt wherever they say Super, because
 the desktop outside keeps Super for itself. App shortcuts run real commands;
 the ones that would lock or suspend the real session are refused.
 

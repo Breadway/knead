@@ -13,7 +13,7 @@ use smithay::{
 };
 use tracing::{info, warn};
 
-use crate::{desk::Monitor, scripts::json_dir, state::Knead};
+use crate::{desk::Monitor, scripts::config_file, state::Knead};
 
 /// What `monitors.json` says about one screen.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -175,7 +175,7 @@ fn plan(used: &[(Found, Entry)]) -> Option<Plan> {
 
 /// Nothing if the file cannot be read, as while it is being written.
 pub fn settings() -> Option<Value> {
-    let path = json_dir()?.join("monitors.json");
+    let path = config_file("monitors.json")?;
     match std::fs::read(path) {
         Ok(text) => serde_json::from_slice(&text).ok(),
         Err(_) => Some(Value::Null),
