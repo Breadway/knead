@@ -193,6 +193,7 @@ impl Knead {
         {
             warn!("keyboard layout {}: {error}", inputs.layout);
         }
+        self.read_faces();
     }
 
     /// Show the caps lock light, and the others.

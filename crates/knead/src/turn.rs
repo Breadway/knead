@@ -94,7 +94,7 @@ fn folds(device: &Device) -> bool {
 }
 
 impl Knead {
-    fn has_device(&self, is: impl Fn(&Device) -> bool) -> bool {
+    pub fn has_device(&self, is: impl Fn(&Device) -> bool) -> bool {
         self.tty.as_ref().is_some_and(|t| t.devices.iter().any(is))
     }
 
@@ -120,6 +120,7 @@ impl Knead {
         if !held {
             self.turn_to(None);
         }
+        self.check_typing();
     }
 
     fn start_sensor(&mut self) {

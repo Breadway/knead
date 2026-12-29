@@ -5,7 +5,12 @@ use smithay::{
     backend::input::{Event, InputEvent, KeyboardKeyEvent},
     desktop::{PopupKind, PopupManager},
     input::keyboard::{FilterResult, KeymapFile},
-    reexports::wayland_server::{DisplayHandle, protocol::wl_surface::WlSurface},
+    reexports::{
+        wayland_protocols::wp::text_input::zv3::server::zwp_text_input_v3::{
+            ContentHint, ContentPurpose,
+        },
+        wayland_server::{DisplayHandle, protocol::wl_surface::WlSurface},
+    },
     utils::{Logical, Rectangle, SERIAL_COUNTER},
     wayland::{
         input_method::{
@@ -133,7 +138,15 @@ impl VirtualPointerHandler for Knead {
     }
 }
 
-impl TextInputActivation for Knead {}
+impl TextInputActivation for Knead {
+    fn activated(&mut self, _: Option<(ContentHint, ContentPurpose)>) {
+        self.text_changed(self.touch.last);
+    }
+
+    fn deactivated(&mut self) {
+        self.text_changed(false);
+    }
+}
 
 impl InputMethodHandler for Knead {
     fn new_popup(&mut self, surface: PopupSurface) {

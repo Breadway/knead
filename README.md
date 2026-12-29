@@ -294,7 +294,15 @@ keeps the bar away until the mouse reaches its edge of the screen.
 The screen turns with a device that has an accelerometer: while it is folded
 into a tablet, or always if it has no hinge. "Turn the screen" in the control
 panel, or `turn_screen` in the settings, keeps it as it is. This needs
-`iio-sensor-proxy`. There is no on-screen keyboard yet.
+`iio-sensor-proxy`.
+
+A keyboard comes up from the bottom when a text field is tapped, while the
+device is folded or if no other keyboard is there. It works on the login and lock
+screens too, and has the letters of the layout in use. Tap Shift twice to keep
+it. Swipe up from the bottom edge to bring the keyboard up for apps that do not
+say when they want one, or bind the `keyboard` action. `touch_keyboard` set to
+false in the settings stops it from coming by itself, and `keyboard_height`,
+`keyboard_gap`, `keyboard_radius` and `keyboard_text` change its looks.
 
 ## Widgets and builds
 

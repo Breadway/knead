@@ -1903,6 +1903,7 @@ impl World {
             | Action::Exit
             | Action::NameWorkspace { .. }
             | Action::Lock
+            | Action::Keyboard
             | Action::Panel { .. }
             | Action::Scene { .. }
             | Action::Call(_) => {

@@ -1983,6 +1983,12 @@ impl Shell {
                 }
             }
             "turn" => self.keep_turning(),
+            "typing" => {
+                let ask = json!({ "request": "typing", "on": rest == "1" });
+                if let Err(error) = knead::ask(&ask) {
+                    tracing::warn!("typing: {error}");
+                }
+            }
             "peek" => self.point_at(host, rest.parse().ok()),
             "paper" => self.recolour(Some(rest.into())),
             verb if verb.starts_with("hold-") => self.hold_act(host, verb, rest),

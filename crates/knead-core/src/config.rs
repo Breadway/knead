@@ -246,6 +246,8 @@ pub struct Look {
     pub bar_autohide: bool,
     /// The screen turns with the device.
     pub turn_screen: bool,
+    /// A keyboard comes up for touch where there is no other.
+    pub touch_keyboard: bool,
     /// When the keyboard follows the mouse to another window.
     pub follow_mouse: Follow,
     /// Windows can be resized by their borders.
@@ -317,6 +319,7 @@ impl Default for Look {
             wallpaper: String::new(),
             bar_autohide: false,
             turn_screen: true,
+            touch_keyboard: true,
             follow_mouse: Follow::Moves,
             resize_on_border: true,
             bar_side: Side::Top,
@@ -375,6 +378,7 @@ impl Look {
             "blur_enabled" => self.blur_enabled = on()?,
             "bar_autohide" => self.bar_autohide = on()?,
             "turn_screen" => self.turn_screen = on()?,
+            "touch_keyboard" => self.touch_keyboard = on()?,
             "follow_mouse" => {
                 // BOS Settings has also written it as text.
                 let text = value.as_str().and_then(|t| t.parse().ok());
@@ -552,6 +556,7 @@ impl Look {
             "wallpaper": self.wallpaper,
             "bar_autohide": self.bar_autohide,
             "turn_screen": self.turn_screen,
+            "touch_keyboard": self.touch_keyboard,
             "follow_mouse": self.follow_mouse as u8,
             "resize_on_border": self.resize_on_border,
             "bar_position": match self.bar_side {
