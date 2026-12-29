@@ -51,8 +51,9 @@ keyboard layout and scrolling come from `settings.json`, and then from
 `knead msg '{"request":"monitors"}'` lists the screens. `knead screen off` turns
 them off until something is touched, and hypridle can ask for that.
 
-To choose Knead on the login screen, with `knead` in `/usr/local/bin` or
-`~/.local/bin`:
+`bakery install knead` puts Knead, its bar and the login scripts in
+`~/.local/bin`, and `bakery update knead` keeps them current. To choose
+Knead on the login screen, the session file still goes in by hand:
 
 ```sh
 sudo install -m755 data/knead-session /usr/local/bin/
