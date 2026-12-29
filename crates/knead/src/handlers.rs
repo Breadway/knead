@@ -13,7 +13,6 @@ use smithay::{
         Seat, SeatHandler, SeatState,
         dnd::{DnDGrab, DndGrabHandler, DndTarget, GrabType, Source},
         pointer::{CursorIcon, CursorImageStatus, Focus},
-        tablet::TabletSeatHandler,
     },
     reexports::{
         wayland_protocols::xdg::{
@@ -381,6 +380,19 @@ impl Knead {
         });
     }
 
+    pub fn show_cursor(&mut self, image: CursorImageStatus) {
+        self.gfx.set_cursor(match &image {
+            CursorImageStatus::Hidden => None,
+            CursorImageStatus::Named(icon) => Some(*icon),
+            // In a window, only the desktop outside can draw the pointer.
+            CursorImageStatus::Surface(_) => Some(CursorIcon::Default),
+        });
+        self.cursor = image;
+        if self.gfx.draws_pointer() {
+            self.queue_redraw();
+        }
+    }
+
     /// An app asked to be moved or resized. Only believe it if it is replying
     /// to a button that is still held on it.
     fn mouse_request(
@@ -405,8 +417,11 @@ impl Knead {
         let start = touch.and_then(|t| t.grab_start_data());
         let start = start.and_then(|s| s.focus);
         let ours = surface.wl_surface().id();
-        if start.is_some_and(|(s, _)| s.surface.id().same_client_as(&ours)) {
+        let theirs = |under: &crate::focus::Under| under.surface.id().same_client_as(&ours);
+        if start.is_some_and(|(s, _)| theirs(&s)) {
             self.finger_takes(id, mouse);
+        } else {
+            self.pen_takes(serial, id, theirs, mouse);
         }
     }
 
@@ -502,16 +517,7 @@ impl SeatHandler for Knead {
     }
 
     fn cursor_image(&mut self, _: &Seat<Self>, image: CursorImageStatus) {
-        self.gfx.set_cursor(match &image {
-            CursorImageStatus::Hidden => None,
-            CursorImageStatus::Named(icon) => Some(*icon),
-            // In a window, only the desktop outside can draw the pointer.
-            CursorImageStatus::Surface(_) => Some(CursorIcon::Default),
-        });
-        self.cursor = image;
-        if self.gfx.draws_pointer() {
-            self.queue_redraw();
-        }
+        self.show_cursor(image);
     }
 
     fn led_state_changed(&mut self, _: &Seat<Self>, lights: smithay::input::keyboard::LedState) {
@@ -524,10 +530,6 @@ impl SeatHandler for Knead {
         set_data_device_focus(&self.display, seat, client.clone());
         set_primary_focus(&self.display, seat, client);
     }
-}
-
-impl TabletSeatHandler for Knead {
-    type ToolFocus = WlSurface;
 }
 
 impl SelectionHandler for Knead {

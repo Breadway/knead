@@ -87,6 +87,11 @@ impl Touch {
 }
 
 impl Knead {
+    /// A finger or a pen was used last, and not the mouse.
+    pub fn by_hand(&self) -> bool {
+        self.touch.last || self.pen.near
+    }
+
     /// Where on the desk an event is. A touchscreen belongs to one screen.
     pub fn touched_at<B: InputBackend>(
         &mut self,
@@ -197,11 +202,19 @@ impl Knead {
             self.pointer(here, time);
             return self.grab_edge(id, true);
         }
-        self.click_layer(match &hit {
+        self.press_on(hit.as_ref());
+        self.held.pressed_at = Some(here);
+        self.touch.using = Use::Apps;
+        self.give_finger(slot, at, time);
+    }
+
+    /// What is pressed gets the keyboard.
+    pub fn press_on(&mut self, hit: Option<&Hit>) {
+        self.click_layer(match hit {
             Some(Hit::Layer(surface, _)) => Some(surface),
             _ => None,
         });
-        if let Some(Hit::Window(id, _)) = &hit
+        if let Some(Hit::Window(id, _)) = hit
             && self.world.focused() != Some(*id)
             && self.world.takes_focus(*id)
         {
@@ -209,9 +222,6 @@ impl Knead {
             self.changed();
             self.refocus();
         }
-        self.held.pressed_at = Some(here);
-        self.touch.using = Use::Apps;
-        self.give_finger(slot, at, time);
     }
 
     fn give_finger(&mut self, slot: TouchSlot, at: At, time: InputTime) {
@@ -476,7 +486,7 @@ impl Knead {
     }
 
     /// A touch beside an open menu closes it.
-    fn leave_menu(&mut self, hit: Option<&Hit>) {
+    pub fn leave_menu(&mut self, hit: Option<&Hit>) {
         let Some(mut menu) = self.touch.menu.take().filter(|m| !m.has_ended()) else {
             return;
         };

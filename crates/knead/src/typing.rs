@@ -140,7 +140,7 @@ impl VirtualPointerHandler for Knead {
 
 impl TextInputActivation for Knead {
     fn activated(&mut self, _: Option<(ContentHint, ContentPurpose)>) {
-        self.text_changed(self.touch.last);
+        self.text_changed(self.by_hand());
     }
 
     fn deactivated(&mut self) {

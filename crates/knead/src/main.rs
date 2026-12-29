@@ -18,6 +18,7 @@ mod lock;
 mod monitors;
 mod names;
 mod night;
+mod pen;
 mod rules;
 mod sandbox;
 mod scene;
