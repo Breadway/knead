@@ -12,8 +12,13 @@ use calloop::RegistrationToken;
 use chrono::Local;
 use serde_json::{Value, json};
 
-use super::{HostOf, Shell, Tick, clock, item, list, paper};
-use crate::{Item, Message, find::home, notices::Notice};
+use super::{HostOf, Shell, Tick, clock, item, list, paper, short};
+use crate::{
+    Item, Message,
+    find::home,
+    notices::Notice,
+    web::{self, Download},
+};
 
 /// How long to rest on a workspace's number before it shows.
 const PEEK_AFTER: Duration = Duration::from_millis(400);
@@ -114,6 +119,79 @@ impl Shell {
             "cam",
             &clock(recording.since.elapsed().as_secs()),
         ))
+    }
+
+    /// breadweb is listened to for as long as it has a window.
+    pub(super) fn find_browser(&mut self) {
+        let windows = self.state["windows"].as_object().into_iter().flatten();
+        let mut ours: Vec<u64> = windows
+            .filter(|(_, w)| w["app"] == "breadweb")
+            .filter_map(|(id, _)| id.parse().ok())
+            .collect();
+        ours.sort_unstable();
+        if self.browser.is_some_and(|id| ours.contains(&id)) {
+            return;
+        }
+        self.browser = ours.first().copied();
+        if self.browser.is_some() {
+            crate::web::follow(self.to.clone());
+        }
+    }
+
+    pub(super) fn downloading(&mut self, host: &mut HostOf, all: Vec<Download>) {
+        let shown = self.downloads_item();
+        self.downloads = all;
+        if self.downloads_item() != shown {
+            self.show_live();
+        }
+        if self.view == "live" && self.live == "web" {
+            if self.downloads.is_empty() {
+                self.close(host);
+            } else {
+                self.refresh(host);
+            }
+        }
+    }
+
+    pub(super) fn downloads_item(&self) -> Option<Item> {
+        let first = self.downloads.first()?;
+        let far = match web::part(&self.downloads) {
+            Some(part) => format!("{:.0}%", (part * 100.0).floor()),
+            None if self.downloads.len() == 1 => first.note.clone(),
+            None => self.downloads.len().to_string(),
+        };
+        let paused = self.downloads.iter().all(|d| d.paused);
+        Some(item("web", if paused { "pause" } else { "down" }, &far))
+    }
+
+    pub(super) fn fill_downloads(&self) {
+        let Some(first) = self.downloads.first() else {
+            return;
+        };
+        let part = web::part(&self.downloads);
+        let what = match self.downloads.len() {
+            1 => format!("{}, {}", short(&first.name, 24), first.note),
+            n => format!("{n} downloads"),
+        };
+        self.panel.set_live_what(what.into());
+        let big = part.map_or_else(
+            || "Downloading".to_owned(),
+            |p| format!("{:.0}%", (p * 100.0).floor()),
+        );
+        self.panel.set_live_big(big.into());
+        self.panel.set_live_part(part.unwrap_or(1.0));
+        let paused = self.downloads.iter().all(|d| d.paused);
+        let pause = if paused {
+            item("web-pause:off", "", "Resume")
+        } else {
+            item("web-pause:on", "", "Pause")
+        };
+        let show = self.browser.map(|id| Item {
+            on: true,
+            ..item(format!("show:{id}"), "", "Show breadweb")
+        });
+        self.panel
+            .set_live_buttons(list(show.into_iter().chain([pause]).collect()));
     }
 
     /// Shown for as long as an app is watching the screen or a window.
