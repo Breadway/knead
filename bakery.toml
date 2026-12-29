@@ -1,0 +1,15 @@
+name = "knead"
+description = "The Bread OS Wayland compositor, with its bar and panel"
+binaries = ["knead", "bread-shell", "knead-session", "knead-greeter"]
+system_deps = ["fontconfig", "freetype2", "libdrm", "libglvnd", "libinput", "libseat", "libxkbcommon", "lua", "mesa", "systemd-libs", "wayland"]
+optional_system_deps = []
+bread_deps = []
+license_file = "LICENSE"
+data_archive = "knead-data.tar.gz"
+
+[install]
+post_install = [
+    "mkdir -p ~/.local/share/wayland-sessions ~/.config/xdg-desktop-portal",
+    "cp ~/.local/share/knead/knead.desktop ~/.local/share/wayland-sessions/knead.desktop 2>/dev/null || true",
+    "cp ~/.local/share/knead/knead-portals.conf ~/.config/xdg-desktop-portal/knead-portals.conf 2>/dev/null || true",
+]
