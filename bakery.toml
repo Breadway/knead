@@ -11,5 +11,6 @@ data_archive = "knead-data.tar.gz"
 post_install = [
     "mkdir -p ~/.local/share/wayland-sessions ~/.config/xdg-desktop-portal",
     "cp ~/.local/share/knead/knead.desktop ~/.local/share/wayland-sessions/knead.desktop 2>/dev/null || true",
-    "cp ~/.local/share/knead/knead-portals.conf ~/.config/xdg-desktop-portal/knead-portals.conf 2>/dev/null || true",
+    # Only where there is none yet: which keyring it names depends on the machine.
+    "for d in ~/.local/share /usr/local/share; do [ -e ~/.config/xdg-desktop-portal/knead-portals.conf ] || cp $d/knead/knead-portals.conf ~/.config/xdg-desktop-portal/knead-portals.conf 2>/dev/null || true; done",
 ]
