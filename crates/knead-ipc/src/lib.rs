@@ -26,6 +26,8 @@ pub enum Request {
     Screens { on: bool },
     /// Counters for checking that an idle desktop really is idle.
     Stats,
+    /// Where the pointer is on the active screen, and which screen that is.
+    Pointer,
     /// Keep the connection open and send an [`Event`] for each change.
     Subscribe,
     /// Every look and spring setting.

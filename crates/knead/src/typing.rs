@@ -16,6 +16,9 @@ use smithay::{
             VirtualKeyboardBackend, VirtualKeyboardDevice, VirtualKeyboardHandler,
             VirtualKeyboardManagerState, VirtualKeyboardSpecialEvent,
         },
+        virtual_pointer::{
+            VirtualPointerBackend, VirtualPointerHandler, VirtualPointerManagerState,
+        },
     },
 };
 use tracing::warn;
@@ -26,6 +29,7 @@ pub struct Typing {
     _text: TextInputManagerState,
     _methods: InputMethodManagerState,
     _keyboards: VirtualKeyboardManagerState,
+    _pointers: VirtualPointerManagerState,
     /// The real keyboard's layout, while a program uses one of its own.
     own_keys: Option<KeymapFile>,
 }
@@ -36,6 +40,7 @@ impl Typing {
             _text: TextInputManagerState::new::<Knead>(display),
             _methods: InputMethodManagerState::new::<Knead, _>(display, trusted),
             _keyboards: VirtualKeyboardManagerState::new::<Knead, _>(display, trusted),
+            _pointers: VirtualPointerManagerState::new::<Knead, _>(display, trusted),
             own_keys: None,
         }
     }
@@ -120,6 +125,12 @@ fn beside(
         above
     };
     (left, top)
+}
+
+impl VirtualPointerHandler for Knead {
+    fn process_virtual_pointer_event(&mut self, event: InputEvent<VirtualPointerBackend>) {
+        self.input(event);
+    }
 }
 
 impl TextInputActivation for Knead {}
