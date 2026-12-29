@@ -186,6 +186,7 @@ pub struct Knead {
     pub pointer_at: Point<f64, Logical>,
     pub stats: Stats,
     pub watch: crate::slow::Watch,
+    pub apart: crate::apart::Apart,
     timed_frames: u32,
     battery_saver: bool,
 
@@ -391,6 +392,7 @@ impl Knead {
             pointer_at: (0.0, 0.0).into(),
             stats: Stats::default(),
             watch: crate::slow::Watch::default(),
+            apart: crate::apart::Apart::default(),
             timed_frames: 0,
             battery_saver: false,
             compositor: CompositorState::new_v6::<Self>(&dh),
@@ -615,6 +617,10 @@ impl Knead {
         self.redress(id);
         if !self.place_in_scene(id) {
             self.send_by_rule(id);
+        }
+        if let Some(pid) = self.process_of(id) {
+            let (app, _) = self.names(id);
+            self.set_apart(app.unwrap_or_default(), pid);
         }
         self.changed();
         self.refocus();

@@ -1,6 +1,7 @@
 //! Knead, the Bread OS compositor.
 
 mod aim;
+mod apart;
 mod asks;
 mod autostart;
 mod away;
