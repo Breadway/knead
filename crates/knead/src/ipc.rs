@@ -163,6 +163,12 @@ impl Knead {
             Request::Screens { on } if self.power_screens(on) => Reply::done(None),
             Request::Screens { .. } => Reply::failed("this Knead runs in a window"),
             Request::Stats => Reply::done(serde_json::to_value(self.take_stats()).ok()),
+            Request::Pointer => Reply::done(Some(json!({
+                "x": self.pointer_at.x,
+                "y": self.pointer_at.y,
+                "screen": self.output.name(),
+                "rect": self.place,
+            }))),
             Request::Reload => match self.reload() {
                 Ok(()) => Reply::done(None),
                 Err(why) => Reply::failed(why),
