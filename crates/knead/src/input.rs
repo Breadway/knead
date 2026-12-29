@@ -655,6 +655,16 @@ impl Knead {
         else {
             return;
         };
+        let keys = match state {
+            _ if button != LEFT => false,
+            ButtonState::Pressed => {
+                self.held.mouse.is_none() && self.keys_down(None, self.pointer_at, time)
+            }
+            ButtonState::Released => self.keys_up(None, time),
+        };
+        if keys {
+            return;
+        }
         self.held.buttons = match state {
             ButtonState::Pressed => self.held.buttons + 1,
             ButtonState::Released => self.held.buttons.saturating_sub(1),

@@ -589,6 +589,55 @@ def menus(pointer):
     time.sleep(0.8)
 
 
+def on_screen_keys(pointer):
+    """The keyboard on the screen, with the mouse for a finger."""
+    top, unit, row = 1200 - 340, (1920 - 6) / 15, (340 - 6) / 5
+    spot = lambda column, line: (round(6 + unit * column), round(top + 6 + row * (line + 0.5)))
+    a, one, shift, space, hide = spot(2.2, 2), spot(1.5, 0), spot(1, 3), spot(7, 4), spot(14.5, 4)
+    log = os.environ["HOME"] + "/typed"
+    open(log, "w").close()
+    said = lambda: open(log).read().splitlines()
+    app, id = helper("menuapp.py", log)
+    do("show", window=id)
+    time.sleep(0.8)
+    room = lambda: max(w["rect"]["y"] + w["rect"]["h"] for w in placed_rects())
+    before = room()
+    check("no keyboard until it is asked for", not placed("keyboard") and before > top)
+    do("keyboard")
+    until("the keyboard comes when asked", lambda: placed("keyboard") and room() <= top)
+    time.sleep(0.8)
+    shot("keyboard")
+    # Away from the text field, whose cursor blinks.
+    do("show", window=next(w["id"] for w in placed_rects() if w["id"] != id))
+    time.sleep(1.5)
+    frames = lambda: ask({"request": "stats"})["data"]["frames"]
+    first = frames()
+    time.sleep(2)
+    check("it draws nothing while it waits", frames() == first, frames() - first)
+    do("show", window=id)
+    time.sleep(0.8)
+    pointer.click(*a)
+    pointer.click(*shift)
+    pointer.click(*a)
+    pointer.click(*a)
+    pointer.click(*space)
+    pointer.click(*shift)
+    pointer.click(*one)
+    time.sleep(0.3)
+    check("it types, with Shift for one letter", said()[-1:] == ["text aAa !"], said())
+    pointer.click(*shift)
+    pointer.click(*shift)
+    for _ in range(2):
+        pointer.click(*a)
+    pointer.click(*shift)
+    pointer.click(*a)
+    time.sleep(0.3)
+    check("Shift tapped twice stays until it is tapped again", said()[-1:] == ["text aAa !AAa"], said()[-1:])
+    pointer.click(*hide)
+    until("it goes away again", lambda: not placed("keyboard") and room() == before)
+    leave(app)
+
+
 def rules(pointer):
     """How chosen windows open and look."""
     lua = os.environ["KNEAD_LUA_DIR"]
@@ -1039,6 +1088,7 @@ def main():
     naming()
     following(pointer)
     menus(pointer)
+    on_screen_keys(pointer)
     rules(pointer)
     locking(pointer)
     effects(pointer)

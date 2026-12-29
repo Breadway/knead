@@ -339,6 +339,11 @@ theme! {
         contrast: 4.5, 1.0, 21.0;
         // The least room a press is taken in, however small the thing looks.
         touch_target: 36.0, 0.0, 200.0;
+        // The keyboard on the screen.
+        keyboard_height: 340.0, 120.0, 1200.0;
+        keyboard_gap: 6.0, 0.0, 40.0;
+        keyboard_radius: 10.0, 0.0, 500.0;
+        keyboard_text: 20.0, 4.0, 200.0;
         size_button: 34.0, 16.0, 200.0;
         size_button_small: 28.0, 16.0, 200.0;
         size_row: 42.0, 16.0, 300.0;

@@ -177,6 +177,7 @@ pub struct Knead {
     pub held: Held,
     pub touch: crate::touch::Touch,
     pub turning: crate::turn::Turning,
+    pub keys: crate::keys::Keys,
     /// This is only the login screen: see `main::login`.
     pub login: bool,
     pub pointer_at: Point<f64, Logical>,
@@ -378,6 +379,7 @@ impl Knead {
             held: Held::default(),
             touch: crate::touch::Touch::default(),
             turning: crate::turn::Turning::default(),
+            keys: crate::keys::Keys::default(),
             login: false,
             pointer_at: (0.0, 0.0).into(),
             stats: Stats::default(),
@@ -689,6 +691,7 @@ impl Knead {
                 self.raise_x11(&x11);
             }
         }
+        self.keys_refocus();
     }
 
     pub fn lay_out(&mut self, action: &Action) -> Result<(), String> {
@@ -710,6 +713,7 @@ impl Knead {
             return self.go_to_named(&name, matches!(action, Action::Move { .. }));
         }
         match action {
+            Action::Keyboard => self.toggle_keys(),
             // What BOS's binds and apps use to lock.
             Action::Exec { command } if command.trim() == "loginctl lock-session" => {
                 self.start_locker();
@@ -914,6 +918,9 @@ impl Knead {
 
     /// What is under a point.
     pub fn under(&self, at: Point<f64, Logical>) -> Option<Hit> {
+        if self.on_keys(at) {
+            return None;
+        }
         if self.locked() {
             let surface = self.lock_surface()?;
             let found = under_from_surface_tree(&surface, at, (0, 0), WindowSurfaceType::ALL);
@@ -1023,7 +1030,9 @@ impl Knead {
                 self.on_each(Self::queue_redraw);
             }
         }
-        let moving = moving || fading || covering;
+        let typing = self.keys_moving();
+        self.step_keys(dt.as_secs_f64());
+        let moving = moving || fading || covering || typing;
         self.frames.last = moving.then_some(begun);
         let relaid = std::mem::take(&mut self.frames.layout_dirty);
         if relaid {
@@ -1039,6 +1048,7 @@ impl Knead {
             self.scene()
         };
         let mut items = items;
+        items.splice(0..0, self.draw_keys());
         if self.is_active() {
             items.splice(0..0, self.pointer_item());
         }
@@ -1154,6 +1164,7 @@ impl Knead {
                     if state.world.animating()
                         || state.layers.animating()
                         || state.wall.animating()
+                        || state.keys_moving()
                         || state.lock.animating()
                     {
                         state.queue_redraw();

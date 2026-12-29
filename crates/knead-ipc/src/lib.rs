@@ -44,6 +44,9 @@ pub enum Request {
     Set {
         values: serde_json::Map<String, Value>,
     },
+    /// A field in the panel can be typed in, or no longer, so that the
+    /// keyboard on the screen comes and goes.
+    Typing { on: bool },
     /// Where in the bar windows go when they are put away.
     ShelfSpot { x: f64, y: f64 },
     /// Draw a workspace's windows inside the open panel, this far from its

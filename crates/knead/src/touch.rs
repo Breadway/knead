@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use knead_core::{Rect, WindowId};
+use knead_core::{Rect, WindowId, tree::Side};
 use smithay::{
     backend::input::{ButtonState, InputBackend, InputTime, TouchEvent, TouchSlot},
     desktop::{PopupGrab, PopupUngrabStrategy},
@@ -40,6 +40,8 @@ struct Finger {
     slot: TouchSlot,
     /// On the desk, as [`Knead::corner`] counts.
     at: At,
+    /// Where it came down.
+    from: At,
 }
 
 /// What the fingers that are down are for, until all of them are gone.
@@ -125,7 +127,10 @@ impl Knead {
                 self.switch_to(&name);
             }
         }
-        self.touch.fingers.push(Finger { slot, at });
+        if self.keys_down(Some(slot), at - self.corner(), time) {
+            return;
+        }
+        self.touch.fingers.push(Finger { slot, at, from: at });
         let count = self.touch.fingers.len();
         if self.locked() {
             self.touch.using = Use::Apps;
@@ -133,9 +138,8 @@ impl Knead {
         }
         match self.touch.using {
             Use::Nothing => {
-                let x = at.x - self.corner().x;
                 // The bar may be there, but it is not dragged.
-                if x < EDGE || x > self.screen_size().w - EDGE {
+                if self.edge_at(at).is_some() {
                     self.touch.using = Use::Edge(at);
                 } else {
                     self.finger_lands(slot, at, time);
@@ -286,14 +290,19 @@ impl Knead {
         finger.at = at;
         if let Use::Edge(from) = self.touch.using {
             let moved = at - from;
-            let left = from.x - self.corner().x < EDGE;
-            let inward = if left { moved.x } else { -moved.x };
-            if inward > PULL && inward > moved.y.abs() {
+            let side = self.edge_at(from).unwrap_or(Side::Left);
+            let (inward, along) = match side {
+                Side::Left => (moved.x, moved.y.abs()),
+                Side::Right => (-moved.x, moved.y.abs()),
+                Side::Bottom => (-moved.y, moved.x.abs()),
+                Side::Top => (moved.y, moved.x.abs()),
+            };
+            if inward > PULL && inward > along {
                 self.touch.using = Use::Spent;
-                return self.pulled_in(left);
+                return self.pulled_in(side);
             }
             // Along the edge, as one scrolls.
-            if moved.y.abs() <= STILL || moved.y.abs() < inward {
+            if along <= STILL || along < inward {
                 return;
             }
             self.edge_was_a_touch(from, time);
@@ -322,9 +331,14 @@ impl Knead {
     }
 
     pub fn finger_up(&mut self, slot: TouchSlot, time: InputTime) {
+        if self.keys_up(Some(slot), time) {
+            return;
+        }
         if let Use::Edge(from) = self.touch.using {
             self.edge_was_a_touch(from, time);
         }
+        let tapped = |f: &Finger| (f.at - f.from).x.hypot((f.at - f.from).y) < STILL;
+        let tap = self.touch.fingers.len() == 1 && self.touch.fingers.iter().all(tapped);
         self.touch.fingers.retain(|f| f.slot != slot);
         let left = self.touch.fingers.len();
         match self.touch.using {
@@ -332,6 +346,10 @@ impl Knead {
                 if let Some(touch) = self.seat.get_touch() {
                     let serial = SERIAL_COUNTER.next_serial();
                     touch.up(self, &UpEvent { slot, serial, time });
+                }
+                // The field may have been the one in use already.
+                if tap {
+                    self.text_changed(true);
                 }
             }
             Use::Mouse(true) if left == 0 => self.button(LEFT, ButtonState::Released, time),
@@ -393,6 +411,7 @@ impl Knead {
     /// The device gave up, for example since a palm is on it.
     pub fn fingers_gone(&mut self) {
         self.stop_hold();
+        self.release_keys();
         let using = std::mem::take(&mut self.touch.using);
         if using == Use::Apps {
             self.take_back(InputTime::now());
@@ -406,15 +425,28 @@ impl Knead {
         }
     }
 
-    /// A finger came in from the left or right.
-    fn pulled_in(&mut self, left: bool) {
-        use knead_core::tree::Side;
-        let side = if left { Side::Left } else { Side::Right };
+    /// The side of the screen this is at. The top one is the bar's.
+    fn edge_at(&self, at: At) -> Option<Side> {
+        let (at, size) = (at - self.corner(), self.screen_size());
+        match () {
+            () if at.x < EDGE => Some(Side::Left),
+            () if at.x > size.w - EDGE => Some(Side::Right),
+            () if at.y > size.h - EDGE => Some(Side::Bottom),
+            () => None,
+        }
+    }
+
+    /// A finger came in from a side.
+    fn pulled_in(&mut self, side: Side) {
         if self.world.look.bar_autohide && self.world.look.bar_side == side {
             self.at_bar = true;
             return self.queue_redraw();
         }
-        let open = if left { "find" } else { "control" };
+        let open = match side {
+            Side::Left => "find",
+            Side::Right => "control",
+            _ => return self.show_keys(true),
+        };
         self.broadcast("panel", &serde_json::json!({ "open": open }));
     }
 

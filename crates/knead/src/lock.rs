@@ -107,6 +107,7 @@ impl SessionLockHandler for Knead {
                 TimeoutAction::Drop
             });
         }
+        self.hide_keys();
         self.lock.locked = true;
         self.remember_lock();
         self.lock.owner = Some(confirmation.ext_session_lock().clone());
@@ -136,6 +137,7 @@ impl SessionLockHandler for Knead {
         };
         self.remember_lock();
         self.lock.cover(0.0);
+        self.hide_keys();
         self.refocus();
         self.repoint();
         self.on_each(Self::changed);

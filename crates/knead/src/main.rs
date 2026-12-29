@@ -12,6 +12,7 @@ mod handlers;
 mod input;
 mod ipc;
 mod keeper;
+mod keys;
 mod layers;
 mod lock;
 mod monitors;

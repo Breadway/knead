@@ -188,6 +188,10 @@ impl Knead {
                 Ok(()) => Reply::done(None),
                 Err(why) => Reply::failed(why),
             },
+            Request::Typing { on } => {
+                self.panel_types(on);
+                Reply::done(None)
+            }
             Request::ShelfSpot { x, y } => {
                 self.world.set_shelf_spot(knead_core::Point { x, y });
                 self.changed();
@@ -327,7 +331,7 @@ impl Knead {
         // Always in the same order, whichever is the current one.
         screens.sort_by_key(|s| s["name"].as_str().unwrap_or_default().to_owned());
         json!({ "screens": screens, "workspaces": self.world.state(), "windows": titles, "config_error": self.scripts.error,
-            "sharing": self.sharing.active(), "turns": self.can_turn(), "layers": self.layer_names(),
+            "sharing": self.sharing.active(), "turns": self.can_turn(), "keyboard": self.keys_shown(), "layers": self.layer_names(),
             "shelf": self.world.shelf(), "overview": self.world.overview(),
             "pips": self.world.pips().iter().map(|(id, _)| id).collect::<Vec<_>>() })
     }

@@ -290,6 +290,7 @@ export component Field inherits Rectangle {
         text-cursor-width: Theme.text-cursor;
         edited => { root.edited(self.text); }
         accepted => { root.accepted(); }
+        changed has-focus => { Act.run(self.has-focus ? "typing:1" : "typing:0"); }
         key-pressed(event) => {
             return root.key(event.text, event.modifiers.control) ? accept : reject;
         }
