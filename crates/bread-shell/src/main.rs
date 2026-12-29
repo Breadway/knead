@@ -13,6 +13,7 @@ mod pick;
 mod record;
 mod scenes;
 mod shell;
+mod sums;
 mod system;
 mod web;
 

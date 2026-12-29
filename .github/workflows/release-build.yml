@@ -16,7 +16,7 @@ jobs:
     container: archlinux:latest
     steps:
       - name: Install what the build needs
-        run: pacman -Syu --noconfirm --needed base-devel git rustup fontconfig freetype2 libdrm libglvnd libinput seatd libxkbcommon lua mesa pkgconf systemd-libs wayland
+        run: pacman -Syu --noconfirm --needed base-devel git rustup fontconfig freetype2 libdrm libglvnd libinput seatd libxkbcommon lua mesa gmp mpfr libmpc pkgconf systemd-libs wayland
       - uses: actions/checkout@v4
       - name: Install Rust
         run: |

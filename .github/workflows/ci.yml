@@ -11,12 +11,12 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    # Ubuntu's MPC is too old for the calculator's engine.
+    container: archlinux:latest
     steps:
-      - uses: actions/checkout@v4
       - name: Install system libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libwayland-dev libegl-dev libgbm-dev libdrm-dev libudev-dev libfontconfig-dev libseat-dev libinput-dev
+        run: pacman -Syu --noconfirm --needed base-devel git python rustup fontconfig freetype2 libdrm libglvnd libinput seatd libxkbcommon lua mesa gmp mpfr libmpc pkgconf systemd-libs wayland
+      - uses: actions/checkout@v4
       - name: Install Rust
         run: |
           # Pinned, so that new lints arrive when we choose.

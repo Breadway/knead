@@ -1,7 +1,7 @@
 name = "knead"
 description = "The Bread OS Wayland compositor, with its bar and panel"
 binaries = ["knead", "bread-shell", "knead-session", "knead-greeter"]
-system_deps = ["fontconfig", "freetype2", "libdrm", "libglvnd", "libinput", "seatd", "libxkbcommon", "lua", "mesa", "systemd-libs", "wayland"]
+system_deps = ["fontconfig", "freetype2", "gmp", "libdrm", "libglvnd", "libinput", "libmpc", "seatd", "libxkbcommon", "lua", "mesa", "mpfr", "systemd-libs", "wayland"]
 optional_system_deps = []
 bread_deps = []
 license_file = "LICENSE"

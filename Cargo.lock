@@ -297,6 +297,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
+name = "az"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "be5eb007b7cacc6c660343e96f650fedf4b5a77512399eb952ca6642cf8d13f7"
+
+[[package]]
 name = "base64"
 version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -428,6 +434,7 @@ name = "bread-shell"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "breadcalc-engine",
  "calloop 0.14.5",
  "calloop-wayland-source",
  "chrono",
@@ -448,6 +455,15 @@ dependencies = [
  "tracing-subscriber",
  "wayland-protocols",
  "zbus",
+]
+
+[[package]]
+name = "breadcalc-engine"
+version = "0.1.0"
+source = "git+https://github.com/Breadway/breadcalc?rev=811727d4d20bd2573655cfb436b04d17650cef55#811727d4d20bd2573655cfb436b04d17650cef55"
+dependencies = [
+ "gmp-mpfr-sys",
+ "rug",
 ]
 
 [[package]]
@@ -1476,6 +1492,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2c4ee00b289aba7a9e5306d57c2d05499b2e5dc427f84ac708bd2c090212cf3e"
 dependencies = [
  "gl_generator",
+]
+
+[[package]]
+name = "gmp-mpfr-sys"
+version = "1.7.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "04507b6ecc8be9bb3ed657d1834b98b1e2e6207629732157feed01ecbb0d5a1d"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3778,6 +3804,18 @@ dependencies = [
  "snafu",
  "unicode-linebreak",
  "unicode-width",
+]
+
+[[package]]
+name = "rug"
+version = "1.31.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f9fb99a92aa67f58c9035a3d84681f198b4627998ea33009c0d90f21b0b28767"
+dependencies = [
+ "az",
+ "gmp-mpfr-sys",
+ "libc",
+ "libm",
 ]
 
 [[package]]

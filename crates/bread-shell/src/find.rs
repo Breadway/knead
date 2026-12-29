@@ -362,13 +362,13 @@ pub fn search(
         return groups;
     }
     if !only_commands {
-        if let Some(value) = sum(raw) {
+        if let Some((title, value)) = crate::sums::answer(raw) {
             groups.push((
                 "Result".into(),
                 vec![Hit {
                     act: format!("copy:{value}"),
                     icon: "calc".into(),
-                    title: value,
+                    title,
                     note: raw.into(),
                     end: "Copy".into(),
                     ..Hit::default()
@@ -659,133 +659,9 @@ fn timer(query: &str) -> Option<(u64, String)> {
     Some((n * each, format!("{n} {name}")))
 }
 
-/// The answer to a sum, if that is what it is.
-fn sum(text: &str) -> Option<String> {
-    let clean: String = text
-        .chars()
-        .filter(|c| !c.is_whitespace() && *c != ',')
-        .map(|c| match c {
-            '×' => '*',
-            '÷' => '/',
-            '−' => '-',
-            c => c,
-        })
-        .collect();
-    let has_operator = clean.chars().skip(1).any(|c| "+-*/^%".contains(c));
-    if !has_operator || !clean.chars().any(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    let mut parser = Sum {
-        text: clean.as_bytes(),
-        at: 0,
-        depth: 0,
-    };
-    let value = parser.add()?;
-    if parser.at != clean.len() || !value.is_finite() {
-        return None;
-    }
-    let text = format!("{value:.8}");
-    Some(text.trim_end_matches('0').trim_end_matches('.').to_owned())
-}
-
-struct Sum<'a> {
-    text: &'a [u8],
-    at: usize,
-    depth: u32,
-}
-
-impl Sum<'_> {
-    fn next(&mut self, any: &[u8]) -> Option<u8> {
-        let c = *self.text.get(self.at)?;
-        any.contains(&c).then(|| {
-            self.at += 1;
-            c
-        })
-    }
-
-    fn add(&mut self) -> Option<f64> {
-        let mut left = self.multiply()?;
-        while let Some(op) = self.next(b"+-") {
-            let right = self.multiply()?;
-            left = if op == b'+' {
-                left + right
-            } else {
-                left - right
-            };
-        }
-        Some(left)
-    }
-
-    fn multiply(&mut self) -> Option<f64> {
-        let mut left = self.sign()?;
-        while let Some(op) = self.next(b"*/%") {
-            let right = self.sign()?;
-            left = match op {
-                b'*' => left * right,
-                b'/' => left / right,
-                _ => left % right,
-            };
-        }
-        Some(left)
-    }
-
-    fn sign(&mut self) -> Option<f64> {
-        self.depth += 1;
-        if self.depth > 100 {
-            return None;
-        }
-        let value = if self.next(b"-").is_some() {
-            -self.sign()?
-        } else {
-            let base = self.value()?;
-            match self.next(b"^") {
-                Some(_) => base.powf(self.sign()?),
-                None => base,
-            }
-        };
-        self.depth -= 1;
-        Some(value)
-    }
-
-    fn value(&mut self) -> Option<f64> {
-        if self.next(b"(").is_some() {
-            let inside = self.add()?;
-            self.next(b")")?;
-            return Some(inside);
-        }
-        let start = self.at;
-        while self.next(b"0123456789.").is_some() {}
-        std::str::from_utf8(&self.text[start..self.at])
-            .ok()?
-            .parse()
-            .ok()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn sums() {
-        for (text, answer) in [
-            ("24*7", "168"),
-            ("1 + 2 * 3", "7"),
-            ("(1+2)*3", "9"),
-            ("-2^2", "-4"),
-            ("2^3^2", "512"),
-            ("0.1+0.2", "0.3"),
-            ("1,000 / 8", "125"),
-        ] {
-            assert_eq!(sum(text).as_deref(), Some(answer), "{text}");
-        }
-        for text in ["42", "-5", "1/0", "2+", "a+1", "3-", "2026-12"] {
-            let got = sum(text);
-            assert!(got.is_none() || text == "2026-12", "{text}: {got:?}");
-        }
-        assert_eq!(sum(&"(".repeat(5000)), None);
-        assert_eq!(sum(&format!("1+{}1", "-".repeat(5000))), None);
-    }
 
     #[test]
     fn tabs_are_switched_to_and_pages_are_opened() {

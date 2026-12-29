@@ -18,7 +18,7 @@ use resvg::{tiny_skia, usvg};
 use serde_json::{Value, json};
 use slint::{
     Color, ComponentHandle, Image, Model, ModelRc, SharedString, VecModel,
-    platform::{WindowEvent, software_renderer::MinimalSoftwareWindow},
+    platform::{Key, WindowEvent, software_renderer::MinimalSoftwareWindow},
 };
 
 use knead_core::tree::Side;
@@ -166,6 +166,25 @@ pub struct Shell {
 
 fn list<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(items))
+}
+
+/// `old` with these items in it. What is shown for each is kept, and with it
+/// the place of the keyboard.
+fn renew<T: Clone + PartialEq + 'static>(old: ModelRc<T>, items: Vec<T>) -> ModelRc<T> {
+    let Some(rows) = old.as_any().downcast_ref::<VecModel<T>>() else {
+        return list(items);
+    };
+    while rows.row_count() > items.len() {
+        rows.remove(rows.row_count() - 1);
+    }
+    for (n, item) in items.into_iter().enumerate() {
+        match rows.row_data(n) {
+            Some(now) if now == item => {}
+            Some(_) => rows.set_row_data(n, item),
+            None => rows.push(item),
+        }
+    }
+    old
 }
 
 fn colour(text: &str) -> Option<Color> {
@@ -948,7 +967,7 @@ impl Shell {
             let on = self.look["turn_screen"] == true;
             quick.push(tile("turn", "undo", "Turn the screen", on, state(on)));
         }
-        self.panel.set_quick(list(quick));
+        self.panel.set_quick(renew(self.panel.get_quick(), quick));
         self.panel.set_volume(self.sound.volume);
         self.panel.set_muted(self.sound.muted);
         let sinks = self.sound.sinks.iter().map(|(name, title, on)| Item {
@@ -956,7 +975,8 @@ impl Shell {
             end: if *on { "In use".into() } else { "".into() },
             ..item(format!("sink:{name}"), "vol", title)
         });
-        self.panel.set_sinks(list(sinks.collect()));
+        self.panel
+            .set_sinks(renew(self.panel.get_sinks(), sinks.collect()));
         let power = [
             ("lock", "Lock"),
             ("suspend", "Suspend"),
@@ -974,7 +994,8 @@ impl Shell {
                 )
             }
         });
-        self.panel.set_power(list(power.to_vec()));
+        self.panel
+            .set_power(renew(self.panel.get_power(), power.to_vec()));
     }
 
     fn fill_wifi(&mut self) {
@@ -1003,7 +1024,8 @@ impl Shell {
                 ..item(format!("net:{}", n.name), "wifi", &n.name)
             }
         });
-        self.panel.set_networks(list(networks.collect()));
+        self.panel
+            .set_networks(renew(self.panel.get_networks(), networks.collect()));
     }
 
     fn fill_bt(&mut self) {
@@ -1021,7 +1043,8 @@ impl Shell {
             end: if d.connected { "Disconnect" } else { "Connect" }.into(),
             ..item(format!("dev:{}", d.address), "bt", &d.name)
         });
-        self.panel.set_devices(list(devices.collect()));
+        self.panel
+            .set_devices(renew(self.panel.get_devices(), devices.collect()));
     }
 
     fn fill_system(&mut self) {
@@ -1085,7 +1108,8 @@ impl Shell {
 
     fn fill_clock(&mut self) {
         let notes = self.notices.iter().take(12).map(Self::note_of);
-        self.panel.set_notes(list(notes.collect()));
+        self.panel
+            .set_notes(renew(self.panel.get_notes(), notes.collect()));
         self.panel.set_quiet(self.quiet);
         let today = Local::now().date_naive();
         self.panel
@@ -1214,12 +1238,13 @@ impl Shell {
                 )
             });
         }
-        self.panel.set_clips(list(items));
+        self.panel.set_clips(renew(self.panel.get_clips(), items));
         let filters = ["All", "Text", "Images"].map(|f| Item {
             on: f == self.clip_filter,
             ..item(format!("clip-filter:{f}"), "", f)
         });
-        self.panel.set_clip_filters(list(filters.to_vec()));
+        self.panel
+            .set_clip_filters(renew(self.panel.get_clip_filters(), filters.to_vec()));
     }
 
     fn fill_pad(&mut self) {
@@ -1241,7 +1266,8 @@ impl Shell {
             on: !empty && id == kind,
             ..item(format!("kind:{id}"), icon, title)
         });
-        self.panel.set_kinds(list(kinds.to_vec()));
+        self.panel
+            .set_kinds(renew(self.panel.get_kinds(), kinds.to_vec()));
         let hint = match note.time {
             _ if empty => "The type is worked out as you write.".into(),
             Some(t) => format!("Will remind you {}", t.format("%A %-d %B at %H:%M")),
@@ -1270,7 +1296,7 @@ impl Shell {
                 tiles: list(tiles.collect()),
             });
         }
-        self.panel.set_scenes(list(cards));
+        self.panel.set_scenes(renew(self.panel.get_scenes(), cards));
         let spaces = self.state["workspaces"].as_array();
         let here = spaces.and_then(|s| s.iter().find(|s| s["active"] == true));
         let some = here.is_some_and(|s| s["windows"].as_array().is_some_and(|w| !w.is_empty()));
@@ -1430,14 +1456,17 @@ impl Shell {
         } else {
             "Pause"
         };
-        self.panel.set_live_buttons(list(vec![
-            Item {
-                on: true,
-                ..item("timer-pause", "", pause)
-            },
-            item("timer-more", "", "Add a minute"),
-            item("timer-stop", "", "Stop"),
-        ]));
+        self.panel.set_live_buttons(renew(
+            self.panel.get_live_buttons(),
+            vec![
+                Item {
+                    on: true,
+                    ..item("timer-pause", "", pause)
+                },
+                item("timer-more", "", "Add a minute"),
+                item("timer-stop", "", "Stop"),
+            ],
+        ));
     }
 
     // Things that count
@@ -1882,6 +1911,7 @@ impl Shell {
                 self.show_live();
             }
             "go" => self.choose(host),
+            "focus" => self.move_focus(rest == "next"),
             "move" => {
                 let count = match self.view.as_str() {
                     "clip" => self.clips_shown().len(),
@@ -2082,6 +2112,14 @@ impl Shell {
             _ => return,
         }
         self.refresh(host);
+    }
+
+    /// The keyboard goes to the next thing in the panel, or the one before.
+    fn move_focus(&self, on: bool) {
+        let text: SharedString = if on { Key::Tab } else { Key::Backtab }.into();
+        let window = &self.panel_window;
+        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(WindowEvent::KeyReleased { text });
     }
 
     fn slide(&mut self, host: &mut HostOf, what: &str, value: f32) {

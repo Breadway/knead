@@ -103,7 +103,7 @@ fn brightness(colour: [f32; 4]) -> f64 {
     0.2126 * line(r) + 0.7152 * line(g) + 0.0722 * line(b)
 }
 
-fn contrast(a: [f32; 4], b: [f32; 4]) -> f64 {
+pub(crate) fn contrast(a: [f32; 4], b: [f32; 4]) -> f64 {
     let (a, b) = (brightness(a), brightness(b));
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }

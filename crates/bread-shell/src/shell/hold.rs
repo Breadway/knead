@@ -7,7 +7,7 @@ use std::{
 
 use slint::ComponentHandle;
 
-use super::{HostOf, Shell, copy, item, list, short};
+use super::{HostOf, Shell, copy, item, renew, short};
 use crate::{Ghost, Theme, host::Payload, host::component};
 
 const MOST: usize = 30;
@@ -171,7 +171,8 @@ impl Shell {
             },
             ..item(id.to_string(), thing.icon(), &thing.name())
         });
-        self.panel.set_held(list(rows.collect()));
+        self.panel
+            .set_held(renew(self.panel.get_held(), rows.collect()));
     }
 
     pub(super) fn hold_act(&mut self, host: &mut HostOf, verb: &str, id: &str) {
