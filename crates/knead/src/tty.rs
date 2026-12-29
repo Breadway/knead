@@ -83,6 +83,7 @@ impl Tty {
         handle
             .insert_source(frames, |event, about, state| match event {
                 DrmEvent::VBlank(crtc) => {
+                    state.watch.woke(crate::slow::Why::Screen);
                     let when = about.as_ref().and_then(|a| match a.time {
                         Time::Monotonic(when) => Some(when),
                         Time::Realtime(_) => None,
@@ -100,7 +101,10 @@ impl Tty {
             })
             .map_err(|e| anyhow!("{e}"))?;
         handle
-            .insert_source(keys, |event, (), state| state.device_event(event))
+            .insert_source(keys, |event, (), state| {
+                state.watch.woke(crate::slow::Why::Input);
+                state.device_event(event);
+            })
             .map_err(|e| anyhow!("{e}"))?;
         let tty = Self {
             session,

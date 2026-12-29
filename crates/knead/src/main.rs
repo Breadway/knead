@@ -27,6 +27,7 @@ mod scripts;
 mod session;
 mod share;
 mod sleep;
+mod slow;
 mod state;
 mod touch;
 mod tty;

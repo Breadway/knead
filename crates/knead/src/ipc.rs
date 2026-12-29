@@ -93,7 +93,10 @@ fn connect(handle: &LoopHandle<'static, Knead>, stream: UnixStream) {
     let mut pending = Vec::new();
     let added = handle.insert_source(
         Generic::new(stream, Interest::READ, Mode::Level),
-        move |_, stream, state| Ok(serve(&mut &**stream, &mut pending, state)),
+        move |_, stream, state| {
+            state.watch.woke(crate::slow::Why::Control);
+            Ok(serve(&mut &**stream, &mut pending, state))
+        },
     );
     if let Err(error) = added {
         warn!("control socket: {error}");
