@@ -11,6 +11,7 @@ export struct Note {
     body: string,
     at: string,
     urgent: bool,
+    openable: bool,
     acts: [string],
 }
 
@@ -56,6 +57,11 @@ export component NoteCard inherits Rectangle {
     background: bare ? transparent : Theme.raise;
     border-width: note.urgent && !bare ? Theme.border-card : Theme.border-none;
     border-color: Theme.red;
+    if note.openable: TouchArea {
+        width: parent.width;
+        height: parent.height;
+        clicked => { Act.run("note-open:" + note.id); }
+    }
     VerticalLayout {
         padding: bare ? Theme.space-tight : Theme.space-wider;
         padding-right: Theme.space-note-action;

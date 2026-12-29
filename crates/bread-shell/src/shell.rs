@@ -1117,6 +1117,7 @@ impl Shell {
             body: n.body.as_str().into(),
             at: n.at.as_str().into(),
             urgent: n.urgent,
+            openable: n.actions.iter().any(|(key, _)| key == "default"),
             acts: list(labels.map(|(_, label)| label.as_str().into()).collect()),
         }
     }
@@ -1682,7 +1683,25 @@ impl Shell {
                 notices::acted(bus, id, &key);
             }
         }
-        self.forget(host, id, 2);
+        // Closed by the server after its action, not dismissed by the user.
+        self.forget(host, id, 3);
+    }
+
+    /// The body of a notification was clicked: invoke its default action.
+    fn notice_default(&mut self, host: &mut HostOf, id: u32) {
+        let all = self.notices.iter().chain(&self.showing);
+        let has = all
+            .filter(|n| n.id == id)
+            .find_map(|n| n.actions.iter().find(|(k, _)| k == "default").map(|_| ()));
+        if has.is_none() {
+            return;
+        }
+        if id < OURS
+            && let Some(bus) = &self.bus
+        {
+            notices::acted(bus, id, "default");
+        }
+        self.forget(host, id, 3);
     }
 
     // Doing things
@@ -1992,6 +2011,7 @@ impl Shell {
                 let (id, which) = rest.split_once(':').unwrap_or((rest, "0"));
                 self.notice_act(host, id.parse().unwrap_or(0), which.parse().unwrap_or(0));
             }
+            "note-open" => self.notice_default(host, rest.parse().unwrap_or(0)),
             other => tracing::warn!("nothing is called {other}"),
         }
     }
