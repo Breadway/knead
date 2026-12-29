@@ -196,6 +196,27 @@ fn with_overrides(mut all: Value, overrides: &[Value]) -> Value {
     all
 }
 
+fn is_built_in(name: &str) -> bool {
+    ["eDP", "LVDS", "DSI"].iter().any(|p| name.starts_with(p))
+}
+
+/// Turn a screen, and leave the rest of its settings.
+fn turn_one(all: &mut Value, name: &str, way: u32) {
+    if !all.is_object() {
+        *all = json!({});
+    }
+    if !all["monitors"].is_array() {
+        all["monitors"] = json!([]);
+    }
+    let Some(monitors) = all["monitors"].as_array_mut() else {
+        return;
+    };
+    match monitors.iter_mut().find(|m| m["output"] == name) {
+        Some(monitor) => monitor["transform"] = way.into(),
+        None => monitors.push(json!({ "output": name, "transform": way })),
+    }
+}
+
 /// The size of a picture as apps count it.
 fn seen(plan: &Plan) -> (f64, f64) {
     let (w, h) = plan.picture;
@@ -249,7 +270,15 @@ impl Knead {
 
     /// The file, with anything asked for over the socket in its place.
     fn monitor_settings(&self) -> Option<Value> {
-        Some(with_overrides(settings()?, &self.monitor_overrides))
+        let mut all = with_overrides(settings()?, &self.monitor_overrides);
+        if let Some(way) = self.turning.way {
+            let names = self.screens();
+            let only = names.first().filter(|_| names.len() == 1);
+            if let Some(name) = names.iter().find(|n| is_built_in(n)).or(only) {
+                turn_one(&mut all, name, way);
+            }
+        }
+        Some(all)
     }
 
     pub fn override_monitors(&mut self, monitors: Vec<Value>) -> Result<(), String> {
@@ -438,6 +467,17 @@ mod tests {
         assert_eq!(with_overrides(file.clone(), &[]), file);
         let alone = with_overrides(Value::Null, &asked);
         assert_eq!(alone["monitors"].as_array().map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn turning_a_screen_keeps_its_other_settings() {
+        let mut all = json!({ "monitors": [{ "output": "eDP-1", "scale": 1.5 }] });
+        turn_one(&mut all, "eDP-1", 3);
+        let one = entry(&all, "eDP-1");
+        assert_eq!((one.scale, one.turn), (Some(1.5), Transform::_270));
+        let mut none = Value::Null;
+        turn_one(&mut none, "eDP-1", 1);
+        assert_eq!(entry(&none, "eDP-1").turn, Transform::_90);
     }
 
     #[test]

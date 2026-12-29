@@ -103,9 +103,10 @@ component Control inherits VerticalLayout {
     in property <[Widget]> widgets;
     spacing: Theme.space-base;
     Title { text: "Control panel"; Button { icon: "gear"; text: "Settings"; clicked => { Act.run("exec:bos-settings"); } } }
-    for pair in 2: HorizontalLayout {
+    for pair in ceil(root.quick.length / 2): HorizontalLayout {
         spacing: Theme.space-base;
-        for side in 2: Tile {
+        alignment: start;
+        for side in min(2, root.quick.length - pair * 2): Tile {
             width: (root.width - 8px) / 2;
             item: root.quick[pair * 2 + side];
             clicked => { Act.run(self.item.id); }

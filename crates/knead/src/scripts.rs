@@ -447,6 +447,7 @@ impl Knead {
                 state.changed();
             });
             self.apply_effects();
+            self.check_turning();
             let all = self.world.look.told();
             self.broadcast("settings", &all);
         }

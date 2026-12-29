@@ -28,6 +28,7 @@ mod sleep;
 mod state;
 mod touch;
 mod tty;
+mod turn;
 mod typing;
 mod wallpaper;
 mod x11;

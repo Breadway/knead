@@ -293,6 +293,10 @@ impl Knead {
                 self.lid_closed = event.state() == SwitchState::On;
                 self.use_monitors();
             }
+            InputEvent::SwitchToggle { event } if event.switch() == Some(Switch::TabletMode) => {
+                self.turning.tablet = event.state() == SwitchState::On;
+                self.check_turning();
+            }
             _ => {}
         }
     }

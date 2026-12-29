@@ -32,7 +32,7 @@ const FIRST_CONSOLE: u32 = 0x1008_FE01;
 pub struct Tty {
     session: LibSeatSession,
     libinput: Libinput,
-    devices: Vec<Device>,
+    pub devices: Vec<Device>,
     pub inputs: Inputs,
 }
 
@@ -162,6 +162,9 @@ impl Knead {
                 }
                 _ => {}
             }
+        }
+        if let InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. } = event {
+            self.check_turning();
         }
         self.input(event);
     }
