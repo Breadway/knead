@@ -1,0 +1,65 @@
+name: release build
+
+# Builds releases, and publishes them on GitHub.
+# The publisher on the build host puts the artifact on dl.breadway.dev.
+on:
+  push:
+    tags: ['v*', '!v*-rc.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - name: Install what the build needs
+        run: pacman -Syu --noconfirm --needed base-devel git rustup fontconfig freetype2 libdrm libglvnd libinput seatd libxkbcommon lua mesa gmp mpfr libmpc pkgconf systemd-libs wayland
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal
+          rustup default 1.97.1
+      - name: Build and test
+        run: |
+          # The tests check permissions, which mean nothing to root.
+          useradd -m builder
+          chown -R builder .
+          cp -r ~/.rustup /home/builder/ && chown -R builder /home/builder/.rustup
+          runuser -u builder -- env HOME=/home/builder cargo test --workspace --locked
+          runuser -u builder -- env HOME=/home/builder cargo build --release --locked
+      - name: Collect the files
+        run: |
+          mkdir dist
+          cp target/release/knead dist/knead-x86_64
+          cp target/release/bread-shell dist/bread-shell-x86_64
+          cp data/knead-session dist/knead-session-x86_64
+          cp data/knead-greeter dist/knead-greeter-x86_64
+          chmod +x dist/knead-session-x86_64 dist/knead-greeter-x86_64
+          tar -czf dist/knead-data.tar.gz -C data knead.desktop knead-portals.conf
+          for f in dist/*-x86_64; do sha256sum "$f" | cut -d' ' -f1 > "$f.sha256"; done
+          cp LICENSE bakery.toml dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: knead-binaries
+          path: dist/
+
+  github-release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: knead-binaries
+          path: dist
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --title "knead $GITHUB_REF_NAME" --generate-notes dist/*

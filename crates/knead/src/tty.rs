@@ -14,6 +14,7 @@ use smithay::{
         session::{Event as SessionEvent, Session, libseat::LibSeatSession},
         udev::{UdevBackend, UdevEvent, all_gpus, primary_gpu},
     },
+    input::tablet::{TabletDescriptor, TabletSeatTrait},
     output::Output,
     reexports::{
         calloop::LoopHandle,
@@ -32,7 +33,7 @@ const FIRST_CONSOLE: u32 = 0x1008_FE01;
 pub struct Tty {
     session: LibSeatSession,
     libinput: Libinput,
-    devices: Vec<Device>,
+    pub devices: Vec<Device>,
     pub inputs: Inputs,
 }
 
@@ -82,6 +83,7 @@ impl Tty {
         handle
             .insert_source(frames, |event, about, state| match event {
                 DrmEvent::VBlank(crtc) => {
+                    state.watch.woke(crate::slow::Why::Screen);
                     let when = about.as_ref().and_then(|a| match a.time {
                         Time::Monotonic(when) => Some(when),
                         Time::Realtime(_) => None,
@@ -99,7 +101,10 @@ impl Tty {
             })
             .map_err(|e| anyhow!("{e}"))?;
         handle
-            .insert_source(keys, |event, (), state| state.device_event(event))
+            .insert_source(keys, |event, (), state| {
+                state.watch.woke(crate::slow::Why::Input);
+                state.device_event(event);
+            })
             .map_err(|e| anyhow!("{e}"))?;
         let tty = Self {
             session,
@@ -145,11 +150,37 @@ impl Knead {
                 InputEvent::DeviceAdded { device } => {
                     let mut device = device.clone();
                     set_up(&mut device, &tty.inputs);
+                    if device.has_capability(DeviceCapability::Touch) {
+                        self.touch.screen = device.output_name().map(|n| n.to_string());
+                        if self.seat.get_touch().is_none() {
+                            self.seat.add_touch();
+                        }
+                    }
+                    if device.has_capability(DeviceCapability::TabletTool) {
+                        // Only those that are also a screen are ever calibrated.
+                        self.pen.on_screen = device.config_calibration_has_matrix();
+                        let about = TabletDescriptor::from(&device);
+                        let pens = self.seat.tablet_seat();
+                        pens.add_wp_tablet(&self.display, &about);
+                    }
                     tty.devices.push(device);
                 }
-                InputEvent::DeviceRemoved { device } => tty.devices.retain(|d| d != device),
+                InputEvent::DeviceRemoved { device } => {
+                    tty.devices.retain(|d| d != device);
+                    if device.has_capability(DeviceCapability::TabletTool) {
+                        let about = TabletDescriptor::from(device);
+                        self.seat.tablet_seat().remove_tablet(&about);
+                    }
+                    let touch = |d: &Device| d.has_capability(DeviceCapability::Touch);
+                    if touch(device) && !tty.devices.iter().any(touch) {
+                        self.seat.remove_touch();
+                    }
+                }
                 _ => {}
             }
+        }
+        if let InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. } = event {
+            self.check_turning();
         }
         self.input(event);
     }
@@ -178,6 +209,7 @@ impl Knead {
         {
             warn!("keyboard layout {}: {error}", inputs.layout);
         }
+        self.read_faces();
     }
 
     /// Show the caps lock light, and the others.

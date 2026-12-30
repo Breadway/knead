@@ -24,7 +24,7 @@ HOME = os.environ["HOME"]
 DATA = HOME + "/.local/share"
 KEYS = dict(zip("qwertyuiop", range(16, 26))) | dict(zip("asdfghjkl", range(30, 39)))
 KEYS |= dict(zip("zxcvbnm", range(44, 51))) | dict(zip("1234567890", range(2, 12)))
-KEYS |= {" ": 57, "\n": 28, "esc": 1, "down": 108, "*": 9, "backspace": 14}
+KEYS |= {" ": 57, "\n": 28, "esc": 1, "down": 108, "up": 103, "left": 105, "right": 106, "tab": 15, "*": 9, "backspace": 14}
 smoke.KEYS = KEYS
 
 
@@ -735,6 +735,11 @@ def dressed(keys):
     put(contrast=1)
     check("unless the theme says not to", settings()["text_colour"] == "rgba(b0b0b0ff)")
 
+    put(theme="", contrast=4.5, tone="light")
+    now = settings()
+    check("light is light without a theme or wallpaper", now["day"] and now["panel_colour"] == "rgba(f0f4f4ff)", now["panel_colour"])
+    shot("light-plain")
+
     # Told about without being used
     put(theme="", tone="dark")
     listener = socket.socket(socket.AF_UNIX)
@@ -787,9 +792,118 @@ def dressed(keys):
     keys.move(700, 600)
 
 
+def by_keyboard(keys):
+    """The panel without the mouse."""
+    ring = (0xE8, 0xF1, 0xEF)
+
+    def ringed():
+        """Where the ring round the chosen thing is."""
+        rows = pixels(1500, 40, 420, 860)
+        # Letters have the same colour, but never this much of it side by side.
+        for y, row in enumerate(rows):
+            run = 0
+            for x, p in enumerate(row):
+                run = run + 1 if p == ring else 0
+                if run == 40:
+                    return (x - 39, y)
+        return None
+
+    keys.move(700, 600)
+    do("panel", open="control")
+    time.sleep(0.9)
+    check("nothing is ringed at first", ringed() is None, ringed())
+    seen = []
+    for _ in range(6):
+        keys.tap("tab")
+        time.sleep(0.25)
+        seen.append(ringed())
+    shot("keyboard")
+    check("Tab goes from one thing to the next", None not in seen and len(set(seen)) == 6, seen)
+    keys.tap("tab", smoke.SHIFT)
+    time.sleep(0.3)
+    check("Shift+Tab goes back", ringed() == seen[4], (ringed(), seen))
+    keys.tap("up")
+    time.sleep(0.3)
+    check("and so does an arrow", ringed() == seen[3], (ringed(), seen))
+    time.sleep(3)
+    check("it stays there while the panel is kept up to date", ringed() == seen[3], (ringed(), seen))
+    keys.tap("esc")
+    time.sleep(0.6)
+
+    # The switch of the first rule: after two tabs, New, Try and remove.
+    rules = HOME + "/.config/bread/rules.toml"
+    before = open(rules).read()
+    do("panel", open="auto")
+    time.sleep(0.9)
+    for _ in range(6):
+        keys.tap("tab")
+        time.sleep(0.15)
+    keys.tap("\n")
+    time.sleep(0.8)
+    shot("keyboard-switch")
+    check("Enter presses it", "[[rule-off]]" in open(rules).read(), open(rules).read())
+    keys.tap(" ")
+    time.sleep(0.8)
+    check("and so does Space, still in the same place", open(rules).read() == before, open(rules).read())
+    keys.tap("esc")
+    time.sleep(0.6)
+
+
 def at_panel():
     """The control panel is open at the right, below where notifications are."""
     return pixels(1890, 300, 1, 1)[0][0] not in ((0x20, 0x50, 0x60), (0x60, 0x20, 0x50))
+
+
+def downloads(keys):
+    """What breadweb says it is downloading, from a stand-in for it."""
+    path = os.environ["XDG_RUNTIME_DIR"] + "/breadweb.sock"
+    heard, streams = [], []
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(path)
+    server.listen()
+
+    def answer():
+        while True:
+            try:
+                stream = server.accept()[0]
+            except OSError:
+                return
+            heard.append(json.loads(stream.makefile().readline()))
+            if heard[-1]["type"] == "follow":
+                streams.append(stream)
+
+    def tell(*all):
+        streams[0].sendall(json.dumps({"downloads": all}).encode() + b"\n")
+        time.sleep(0.8)
+
+    threading.Thread(target=answer, daemon=True).start()
+    terminal("web", "--class", "breadweb", "-o", "background=#205060")
+    until("the bar listens to breadweb", lambda: streams, 4)
+    # Left of the clock, where there is nothing but this.
+    spots = lambda: {p for row in pixels(800, 12, 70, 16) for p in row}
+    time.sleep(0.5)
+    check("there is nothing in the bar at first", len(spots()) == 1)
+    loaf = {"name": "loaf.iso", "note": "45 MB of 100 MB", "received": 45, "total": 100, "paused": False}
+    tell(loaf)
+    shot("download")
+    check("a download shows in the bar", len(spots()) > 1)
+    keys.click(860, 20)
+    time.sleep(0.9)
+    shot("download-panel")
+    check("clicking it shows more", panel_height() > 60, panel_height())
+    tell({**loaf, "received": 80, "note": "80 MB of 100 MB", "paused": True}, {**loaf, "received": 10})
+    shot("download-two")
+    check("it stays open as they go on", panel_height() > 60, panel_height())
+    tell()
+    check("it closes when they are done", panel_height() < 20, panel_height())
+    check("and leaves the bar", len(spots()) == 1)
+    tell(loaf)
+    streams[0].shutdown(socket.SHUT_RDWR)
+    time.sleep(0.8)
+    check("a breadweb that is gone downloads nothing", len(spots()) == 1)
+    server.close()
+    os.remove(path)
+    smoke.leave(smoke.apps[-1])
 
 
 def main():
@@ -896,22 +1010,29 @@ def main():
     automations(keys)
     breadds(keys)
     recording(keys)
+    downloads(keys)
     bar(keys)
     arranged(keys)
     dressed(keys)
+    by_keyboard(keys)
     wallpapers(keys)
 
-    pid = subprocess.check_output(["pgrep", "-n", "bread-shell"], text=True).strip()
+    # Only the one this Knead started: the real desktop has one too.
+    ours = lambda: subprocess.run(["pgrep", "-P", str(smoke.PID), "-x", "bread-shell"], capture_output=True, text=True).stdout.strip()
+    pid = ours()
+    check("there is one shell", pid.isdigit(), pid)
+    if not pid.isdigit():
+        return
     pss = next(line for line in open(f"/proc/{pid}/smaps_rollup") if line.startswith("Pss:"))
     print(f"      the shell uses {int(pss.split()[1]) / 1024:.0f} MB")
     os.kill(int(pid), 9)
     time.sleep(1.5)
-    again = subprocess.run(["pgrep", "-n", "bread-shell"], capture_output=True, text=True).stdout.strip()
+    again = ours()
     check("the shell comes back after a crash", again not in ("", pid))
     time.sleep(0.5)
     left = subprocess.run(["pgrep", "-P", "1", "-f", "pactl subscribe"], capture_output=True, text=True).stdout.split()
-    ours = [p for p in left if os.environ["KNEAD_SOCKET"].encode() in open(f"/proc/{p}/environ", "rb").read()]
-    check("and leaves nothing running", not ours, ours)
+    stray = [p for p in left if os.environ["KNEAD_SOCKET"].encode() in open(f"/proc/{p}/environ", "rb").read()]
+    check("and leaves nothing running", not stray, stray)
     check("and the window under it stayed", 1 in windows() and windows()[1]["rect"]["y"] == 50)
     db.close()
     do("exit")

@@ -93,7 +93,10 @@ fn connect(handle: &LoopHandle<'static, Knead>, stream: UnixStream) {
     let mut pending = Vec::new();
     let added = handle.insert_source(
         Generic::new(stream, Interest::READ, Mode::Level),
-        move |_, stream, state| Ok(serve(&mut &**stream, &mut pending, state)),
+        move |_, stream, state| {
+            state.watch.woke(crate::slow::Why::Control);
+            Ok(serve(&mut &**stream, &mut pending, state))
+        },
     );
     if let Err(error) = added {
         warn!("control socket: {error}");
@@ -163,6 +166,12 @@ impl Knead {
             Request::Screens { on } if self.power_screens(on) => Reply::done(None),
             Request::Screens { .. } => Reply::failed("this Knead runs in a window"),
             Request::Stats => Reply::done(serde_json::to_value(self.take_stats()).ok()),
+            Request::Pointer => Reply::done(Some(json!({
+                "x": self.pointer_at.x,
+                "y": self.pointer_at.y,
+                "screen": self.output.name(),
+                "rect": self.place,
+            }))),
             Request::Reload => match self.reload() {
                 Ok(()) => Reply::done(None),
                 Err(why) => Reply::failed(why),
@@ -182,6 +191,10 @@ impl Knead {
                 Ok(()) => Reply::done(None),
                 Err(why) => Reply::failed(why),
             },
+            Request::Typing { on } => {
+                self.panel_types(on);
+                Reply::done(None)
+            }
             Request::ShelfSpot { x, y } => {
                 self.world.set_shelf_spot(knead_core::Point { x, y });
                 self.changed();
@@ -321,7 +334,7 @@ impl Knead {
         // Always in the same order, whichever is the current one.
         screens.sort_by_key(|s| s["name"].as_str().unwrap_or_default().to_owned());
         json!({ "screens": screens, "workspaces": self.world.state(), "windows": titles, "config_error": self.scripts.error,
-            "sharing": self.sharing.active(), "layers": self.layer_names(),
+            "sharing": self.sharing.active(), "turns": self.can_turn(), "keyboard": self.keys_shown(), "layers": self.layer_names(),
             "shelf": self.world.shelf(), "overview": self.world.overview(),
             "pips": self.world.pips().iter().map(|(id, _)| id).collect::<Vec<_>>() })
     }

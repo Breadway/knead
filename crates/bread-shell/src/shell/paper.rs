@@ -11,7 +11,7 @@ use anyhow::{Context, Result};
 use serde_json::{Map, Value, json};
 use slint::Image;
 
-use super::{HostOf, Shell, item, list};
+use super::{HostOf, Shell, item, renew};
 use crate::{
     Item, Message, Wall,
     colours::{self, TONES, Tone},
@@ -161,7 +161,8 @@ impl Shell {
 
     pub(super) fn close_papers(&mut self) {
         self.papers.shown = Vec::new();
-        self.panel.set_walls(list(Vec::new()));
+        self.panel
+            .set_walls(renew(self.panel.get_walls(), Vec::new()));
     }
 
     pub(super) fn paper(&mut self, host: &mut HostOf, path: PathBuf, picture: &image::RgbImage) {
@@ -183,12 +184,14 @@ impl Shell {
                 on: *path == Path::new(&current),
             }
         });
-        self.panel.set_walls(list(walls.collect()));
+        self.panel
+            .set_walls(renew(self.panel.get_walls(), walls.collect()));
         let tones = TONES.map(|(tone, name)| Item {
             on: tone == self.papers.tone,
             ..item(format!("tone:{name}"), "", name)
         });
-        self.panel.set_tones(list(tones.to_vec()));
+        self.panel
+            .set_tones(renew(self.panel.get_tones(), tones.to_vec()));
         let trouble = match self.papers.trouble.as_str() {
             "" if self.papers.shown.is_empty() => "Looking in Pictures/Wallpapers and Backgrounds",
             other => other,
@@ -216,11 +219,10 @@ impl Shell {
         };
         // The one just clicked may still be on its way.
         let Some(path) = path.or(self.papers.chosen.clone()).or_else(current) else {
-            // A theme may have a side for it all the same.
+            // Both sides have colours without one too.
             let kept = keep("day", json!(day)).and_then(|()| keep("tone", json!(tone.name())));
             self.papers.trouble = match kept {
                 Err(error) => error.to_string(),
-                Ok(()) if self.look["theme"] == "" => "Choose a wallpaper first".into(),
                 Ok(()) => String::new(),
             };
             return;

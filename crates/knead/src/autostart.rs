@@ -5,7 +5,7 @@ use std::{os::unix::net::UnixStream, path::PathBuf, process::Command};
 
 use tracing::{info, warn};
 
-use crate::{scripts::json_dir, state::Knead};
+use crate::{scripts::config_file, state::Knead};
 
 /// Needed by every session, whatever the user has chosen to start.
 const CORE: [&str; 7] = [
@@ -15,7 +15,8 @@ const CORE: [&str; 7] = [
     "gsettings set org.gnome.desktop.interface icon-theme Papirus-Dark",
     "gsettings set org.gnome.desktop.interface cursor-theme Bibata-Modern-Ice",
     "gsettings set org.gnome.desktop.interface cursor-size 24",
-    "if command -v bread-polkit >/dev/null; then exec bread-polkit; \
+    "if command -v bread-auth >/dev/null; then exec bread-auth; \
+     elif command -v bread-polkit >/dev/null; then exec bread-polkit; \
      else exec /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1; fi",
 ];
 
@@ -44,7 +45,7 @@ impl Knead {
                 start(TAKE_OVER);
             }
         }
-        let Some(path) = json_dir().map(|d| d.join("autostart.json")) else {
+        let Some(path) = config_file("autostart.json") else {
             return;
         };
         let listed = match std::fs::read_to_string(&path) {

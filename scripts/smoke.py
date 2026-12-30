@@ -589,6 +589,55 @@ def menus(pointer):
     time.sleep(0.8)
 
 
+def on_screen_keys(pointer):
+    """The keyboard on the screen, with the mouse for a finger."""
+    top, unit, row = 1200 - 340, (1920 - 6) / 15, (340 - 6) / 5
+    spot = lambda column, line: (round(6 + unit * column), round(top + 6 + row * (line + 0.5)))
+    a, one, shift, space, hide = spot(2.2, 2), spot(1.5, 0), spot(1, 3), spot(7, 4), spot(14.5, 4)
+    log = os.environ["HOME"] + "/typed"
+    open(log, "w").close()
+    said = lambda: open(log).read().splitlines()
+    app, id = helper("menuapp.py", log)
+    do("show", window=id)
+    time.sleep(0.8)
+    room = lambda: max(w["rect"]["y"] + w["rect"]["h"] for w in placed_rects())
+    before = room()
+    check("no keyboard until it is asked for", not placed("keyboard") and before > top)
+    do("keyboard")
+    until("the keyboard comes when asked", lambda: placed("keyboard") and room() <= top)
+    time.sleep(0.8)
+    shot("keyboard")
+    # Away from the text field, whose cursor blinks.
+    do("show", window=next(w["id"] for w in placed_rects() if w["id"] != id))
+    time.sleep(1.5)
+    frames = lambda: ask({"request": "stats"})["data"]["frames"]
+    first = frames()
+    time.sleep(2)
+    check("it draws nothing while it waits", frames() == first, frames() - first)
+    do("show", window=id)
+    time.sleep(0.8)
+    pointer.click(*a)
+    pointer.click(*shift)
+    pointer.click(*a)
+    pointer.click(*a)
+    pointer.click(*space)
+    pointer.click(*shift)
+    pointer.click(*one)
+    time.sleep(0.3)
+    check("it types, with Shift for one letter", said()[-1:] == ["text aAa !"], said())
+    pointer.click(*shift)
+    pointer.click(*shift)
+    for _ in range(2):
+        pointer.click(*a)
+    pointer.click(*shift)
+    pointer.click(*a)
+    time.sleep(0.3)
+    check("Shift tapped twice stays until it is tapped again", said()[-1:] == ["text aAa !AAa"], said()[-1:])
+    pointer.click(*hide)
+    until("it goes away again", lambda: not placed("keyboard") and room() == before)
+    leave(app)
+
+
 def rules(pointer):
     """How chosen windows open and look."""
     lua = os.environ["KNEAD_LUA_DIR"]
@@ -891,6 +940,76 @@ def effects(pointer):
     time.sleep(0.8)
 
 
+def colour_management():
+    """Ask for an image description's information, which ends with a destructor event."""
+    path = os.path.join(os.environ["XDG_RUNTIME_DIR"], os.environ["WAYLAND_DISPLAY"])
+    sock = socket.socket(socket.AF_UNIX)
+    sock.settimeout(5)
+    sock.connect(path)
+    buffer = b""
+
+    def send(obj, opcode, body=b""):
+        sock.sendall(struct.pack("II", obj, (len(body) + 8) << 16 | opcode) + body)
+
+    def text(value):
+        raw = value.encode() + b"\0"
+        return struct.pack("I", len(raw)) + raw + b"\0" * (-len(raw) % 4)
+
+    def read():
+        nonlocal buffer
+        while len(buffer) < 8:
+            chunk = sock.recv(65536)
+            if not chunk:
+                raise EOFError("wayland socket closed")
+            buffer += chunk
+        obj, word = struct.unpack_from("II", buffer, 0)
+        size, opcode = word >> 16, word & 0xFFFF
+        while len(buffer) < size:
+            chunk = sock.recv(65536)
+            if not chunk:
+                raise EOFError("wayland socket closed")
+            buffer += chunk
+        body = buffer[8:size]
+        buffer = buffer[size:]
+        return obj, opcode, body
+
+    try:
+        send(1, 1, struct.pack("I", 2))
+        send(1, 0, struct.pack("I", 3))
+        manager = None
+        while True:
+            obj, opcode, body = read()
+            if obj == 2 and opcode == 0:
+                name, length = struct.unpack_from("II", body, 0)
+                if body[8 : 8 + length - 1] == b"wp_color_manager_v1":
+                    manager = name
+            elif obj == 3 and opcode == 0:
+                break
+        check("the colour manager is offered", manager is not None)
+        if manager is None:
+            return
+        send(2, 0, struct.pack("I", manager) + text("wp_color_manager_v1") + struct.pack("II", 1, 4))
+        send(4, 6, struct.pack("I", 5))
+        send(5, 1, struct.pack("I", 6))
+        seen = set()
+        while True:
+            obj, opcode, body = read()
+            if obj == 6:
+                seen.add(opcode)
+                if opcode == 0:
+                    break
+        check(
+            "image description information arrives and ends with done",
+            {0, 3, 5, 6} <= seen,
+            sorted(seen),
+        )
+        check("knead survives image description information", os.path.exists(f"/proc/{PID}"))
+    except (OSError, EOFError) as error:
+        check("image description information does not close the connection", False, error)
+    finally:
+        sock.close()
+
+
 def main():
     pointer = Input()
     for name in ("one", "two", "three"):
@@ -962,12 +1081,14 @@ def main():
     for bad in ("nonsense", '{"request":"do","action":"focus"}', '{"request":"do","action":"exec","command":"systemctl suspend"}'):
         check("bad request refused", not ask(bad)["ok"])
 
+    colour_management()
     scripting(pointer)
     arranging(pointer)
     talking()
     naming()
     following(pointer)
     menus(pointer)
+    on_screen_keys(pointer)
     rules(pointer)
     locking(pointer)
     effects(pointer)

@@ -244,6 +244,10 @@ pub struct Look {
     pub wallpaper: String,
     /// Keep the bar away until the mouse reaches its edge of the screen.
     pub bar_autohide: bool,
+    /// The screen turns with the device.
+    pub turn_screen: bool,
+    /// A keyboard comes up for touch where there is no other.
+    pub touch_keyboard: bool,
     /// When the keyboard follows the mouse to another window.
     pub follow_mouse: Follow,
     /// Windows can be resized by their borders.
@@ -314,6 +318,8 @@ impl Default for Look {
             spring: SpringConfig::default(),
             wallpaper: String::new(),
             bar_autohide: false,
+            turn_screen: true,
+            touch_keyboard: true,
             follow_mouse: Follow::Moves,
             resize_on_border: true,
             bar_side: Side::Top,
@@ -337,6 +343,35 @@ impl Default for Look {
 }
 
 impl Look {
+    /// Light colours for those that nothing was chosen for.
+    fn lighten(&mut self) {
+        let usual = Self::default();
+        let pairs = [
+            (&mut self.panel, usual.panel, [0.941, 0.957, 0.957, 1.0]),
+            (
+                &mut self.asked_text,
+                usual.asked_text,
+                [0.078, 0.114, 0.11, 1.0],
+            ),
+            (
+                &mut self.active_border,
+                usual.active_border,
+                [0.055, 0.431, 0.373, 1.0],
+            ),
+            (
+                &mut self.inactive_border,
+                usual.inactive_border,
+                [0.741, 0.8, 0.796, 1.0],
+            ),
+        ];
+        for (colour, dark, light) in pairs {
+            if *colour == dark {
+                *colour = light;
+            }
+        }
+        self.sync_derived();
+    }
+
     /// Change one setting by the name it has in `settings.json`. Returns false
     /// if there is no such setting, and leaves it alone if the value is wrong.
     pub fn set(&mut self, key: &str, value: &Value) -> Result<bool, String> {
@@ -371,6 +406,8 @@ impl Look {
             "shadow_render_power" => self.shadow.power = number(1.0, 4.0)?,
             "blur_enabled" => self.blur_enabled = on()?,
             "bar_autohide" => self.bar_autohide = on()?,
+            "turn_screen" => self.turn_screen = on()?,
+            "touch_keyboard" => self.touch_keyboard = on()?,
             "follow_mouse" => {
                 // BOS Settings has also written it as text.
                 let text = value.as_str().and_then(|t| t.parse().ok());
@@ -547,6 +584,8 @@ impl Look {
             "spring": self.spring,
             "wallpaper": self.wallpaper,
             "bar_autohide": self.bar_autohide,
+            "turn_screen": self.turn_screen,
+            "touch_keyboard": self.touch_keyboard,
             "follow_mouse": self.follow_mouse as u8,
             "resize_on_border": self.resize_on_border,
             "bar_position": match self.bar_side {
@@ -769,6 +808,9 @@ pub fn dress(
     chosen: &Map<String, Value>,
 ) -> Vec<String> {
     let mut wrong = Vec::new();
+    if look.day_side {
+        look.lighten();
+    }
     for (key, value) in theme {
         match look.set(key, value) {
             Ok(true) if key == "tone" => wrong.push("a theme cannot choose its own side".into()),
@@ -934,6 +976,30 @@ mod tests {
         assert_ne!(look.all()["slider_fill"], before);
         assert!(look.set("radius_card", &serde_json::json!("big")).is_err());
         assert!(!look.set("not_a_token", &serde_json::json!(1)).unwrap());
+    }
+
+    #[test]
+    fn the_light_side_is_light_without_a_wallpaper() {
+        let mut look = Look {
+            day_side: true,
+            ..Look::default()
+        };
+        assert!(dress(&mut look, &Map::new(), &Map::new()).is_empty());
+        let all = look.all();
+        assert_eq!(all["day"], true);
+        let least = look.theme.contrast;
+        for (a, b) in [(look.text, look.panel), (look.active_border, look.panel)] {
+            assert!(crate::theme::contrast(a, b) >= least, "{a:?} on {b:?}");
+        }
+
+        // What was chosen stays.
+        let mut look = Look {
+            day_side: true,
+            ..Look::default()
+        };
+        let dark = serde_json::json!({ "panel_colour": "rgba(101820ff)" });
+        dress(&mut look, dark.as_object().unwrap(), &Map::new());
+        assert_eq!(look.all()["panel_colour"], "rgba(101820ff)");
     }
 
     #[test]

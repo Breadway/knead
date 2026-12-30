@@ -67,6 +67,7 @@ use smithay::{
 };
 use tracing::{info, warn};
 
+use crate::slow::{Laps, Why};
 use crate::{
     aim::Aim,
     asks::Asks,
@@ -175,10 +176,17 @@ pub struct Knead {
 
     pub seat: Seat<Knead>,
     pub held: Held,
+    pub touch: crate::touch::Touch,
+    pub pen: crate::pen::Pen,
+    _pens: smithay::wayland::tablet_manager::TabletManagerState,
+    pub turning: crate::turn::Turning,
+    pub keys: crate::keys::Keys,
     /// This is only the login screen: see `main::login`.
     pub login: bool,
     pub pointer_at: Point<f64, Logical>,
     pub stats: Stats,
+    pub watch: crate::slow::Watch,
+    pub apart: crate::apart::Apart,
     timed_frames: u32,
     battery_saver: bool,
 
@@ -312,6 +320,7 @@ impl Knead {
             .insert_source(
                 Generic::new(display, Interest::READ, Trigger::Level),
                 |_, display, state| {
+                    state.watch.woke(Why::Apps);
                     // SAFETY: the display is never dropped or replaced here.
                     unsafe { display.get_mut().dispatch_clients(state)? };
                     Ok(PostAction::Continue)
@@ -374,9 +383,16 @@ impl Knead {
             typing: Typing::new(&dh),
             seat,
             held: Held::default(),
+            touch: crate::touch::Touch::default(),
+            pen: crate::pen::Pen::default(),
+            _pens: smithay::wayland::tablet_manager::TabletManagerState::new::<Self>(&dh),
+            turning: crate::turn::Turning::default(),
+            keys: crate::keys::Keys::default(),
             login: false,
             pointer_at: (0.0, 0.0).into(),
             stats: Stats::default(),
+            watch: crate::slow::Watch::default(),
+            apart: crate::apart::Apart::default(),
             timed_frames: 0,
             battery_saver: false,
             compositor: CompositorState::new_v6::<Self>(&dh),
@@ -476,6 +492,7 @@ impl Knead {
 
     pub fn after_events(&mut self) {
         self.stats.wakeups += 1;
+        self.watch.turn();
         self.check_locker();
         self.remember_soon();
         self.share_windows();
@@ -601,6 +618,10 @@ impl Knead {
         if !self.place_in_scene(id) {
             self.send_by_rule(id);
         }
+        if let Some(pid) = self.process_of(id) {
+            let (app, _) = self.names(id);
+            self.set_apart(app.unwrap_or_default(), pid);
+        }
         self.changed();
         self.refocus();
     }
@@ -685,6 +706,7 @@ impl Knead {
                 self.raise_x11(&x11);
             }
         }
+        self.keys_refocus();
     }
 
     pub fn lay_out(&mut self, action: &Action) -> Result<(), String> {
@@ -706,6 +728,7 @@ impl Knead {
             return self.go_to_named(&name, matches!(action, Action::Move { .. }));
         }
         match action {
+            Action::Keyboard => self.toggle_keys(),
             // What BOS's binds and apps use to lock.
             Action::Exec { command } if command.trim() == "loginctl lock-session" => {
                 self.start_locker();
@@ -910,6 +933,9 @@ impl Knead {
 
     /// What is under a point.
     pub fn under(&self, at: Point<f64, Logical>) -> Option<Hit> {
+        if self.on_keys(at) {
+            return None;
+        }
         if self.locked() {
             let surface = self.lock_surface()?;
             let found = under_from_surface_tree(&surface, at, (0, 0), WindowSurfaceType::ALL);
@@ -998,6 +1024,7 @@ impl Knead {
             return;
         }
         let begun = Instant::now();
+        let mut laps = Laps::start();
         self.frames.queued = false;
         // After a rest, start with one ordinary frame instead of a big jump.
         let dt = self.frames.last.map_or(FRAME, |t| {
@@ -1019,12 +1046,15 @@ impl Knead {
                 self.on_each(Self::queue_redraw);
             }
         }
-        let moving = moving || fading || covering;
+        let typing = self.keys_moving();
+        self.step_keys(dt.as_secs_f64());
+        let moving = moving || fading || covering || typing;
         self.frames.last = moving.then_some(begun);
         let relaid = std::mem::take(&mut self.frames.layout_dirty);
         if relaid {
             self.configure_windows();
         }
+        laps.lap("arrange");
 
         let covering = self.lock.animating();
         let items = if covering {
@@ -1035,6 +1065,7 @@ impl Knead {
             self.scene()
         };
         let mut items = items;
+        items.splice(0..0, self.draw_keys());
         if self.is_active() {
             items.splice(0..0, self.pointer_item());
         }
@@ -1042,6 +1073,7 @@ impl Knead {
         if let Some(screen) = self.gfx.screen() {
             screen.set_full(&main, full && !self.lock.animating());
         }
+        laps.lap("scene");
         let mut picture = None;
         let wanted = self.capture.frames.iter().any(|(on, _)| *on == main);
         let scale = self.scale();
@@ -1063,12 +1095,14 @@ impl Knead {
                     (false, false)
                 }
             };
+        laps.lap("draw");
         if wanted {
             self.deliver_captures(picture.as_deref());
         }
         if draw_worked {
             self.share_screen(&items, drawn);
         }
+        laps.lap("share");
         // Not while a screen may still be showing the desktop.
         let behind = self.gfx.screen().is_some_and(|s| s.behind(&main));
         self.frames.covered = self.locked() && !covering && draw_worked && !behind;
@@ -1091,7 +1125,9 @@ impl Knead {
         } else {
             self.start_frame_timer();
         }
-        self.time_frame(begun.elapsed());
+        laps.lap("answer");
+        let took = self.watch.finish(laps, self.uptime());
+        self.time_frame(took);
     }
 
     pub fn uptime(&self) -> Duration {
@@ -1144,12 +1180,14 @@ impl Knead {
         let timer = self
             .handle
             .insert_source(Timer::from_duration(FRAME), move |_, _, state| {
+                state.watch.woke(Why::Timer);
                 state.on(&main, |state| {
                     state.frames.timer = false;
                     state.release_apps();
                     if state.world.animating()
                         || state.layers.animating()
                         || state.wall.animating()
+                        || state.keys_moving()
                         || state.lock.animating()
                     {
                         state.queue_redraw();
@@ -1166,7 +1204,10 @@ impl Knead {
         mut each: impl FnMut(&mut Self) -> TimeoutAction + 'static,
     ) -> Option<RegistrationToken> {
         self.handle
-            .insert_source(Timer::from_duration(first), move |_, _, state| each(state))
+            .insert_source(Timer::from_duration(first), move |_, _, state| {
+                state.watch.woke(Why::Timer);
+                each(state)
+            })
             .ok()
     }
 
@@ -1182,6 +1223,7 @@ impl Knead {
     pub fn take_stats(&mut self) -> Stats {
         let mut stats = self.stats.clone();
         stats.blurs = self.gfx.blurs();
+        stats.slow = self.watch.slow();
         if let Some((average, worst)) = self.gfx.take_gpu_times() {
             stats.gpu_ms_average = Some(average);
             stats.gpu_ms_worst = Some(worst);
@@ -1251,6 +1293,7 @@ fn in_panel(command: &str) -> Option<&'static str> {
         "breadbox" => Some("find"),
         "breadclip" => Some("clip"),
         "breadpad" => Some("pad"),
+        "breadman" => Some("notes"),
         "breadpaper library" | "breadpaper browse" => Some("paper"),
         _ => None,
     }

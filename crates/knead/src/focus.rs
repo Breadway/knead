@@ -4,7 +4,7 @@
 use std::{borrow::Cow, sync::Arc};
 
 use smithay::{
-    backend::input::{InputTime, KeyState},
+    backend::input::{InputTime, KeyState, TabletToolDescriptor},
     desktop::PopupKind,
     input::{
         Seat,
@@ -15,6 +15,14 @@ use smithay::{
             GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent,
             GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent, MotionEvent,
             PointerTarget, RelativeMotionEvent,
+        },
+        tablet::{
+            Tablet,
+            tool::{self, TabletToolTarget},
+        },
+        touch::{
+            DownEvent, FrameMarker, MotionEvent as TouchMotion, OrientationEvent, ShapeEvent,
+            TouchTarget, UpEvent,
         },
     },
     reexports::wayland_server::{DisplayHandle, protocol::wl_surface::WlSurface},
@@ -180,6 +188,70 @@ impl PointerTarget<Knead> for Under {
 
     fn leave(&self, seat: &Seat<Knead>, data: &mut Knead, serial: Serial, time: InputTime) {
         PointerTarget::leave(&self.surface, seat, data, serial, time);
+    }
+}
+
+macro_rules! pass_touch {
+    ($($name:ident: $event:ty,)*) => {
+        $(fn $name(&self, seat: &Seat<Knead>, data: &mut Knead, event: $event) {
+            TouchTarget::$name(&self.surface, seat, data, event);
+        })*
+    };
+}
+
+impl TouchTarget<Knead> for Under {
+    pass_touch! {
+        down: &DownEvent,
+        up: &UpEvent,
+        motion: &TouchMotion,
+        frame: FrameMarker,
+        cancel: FrameMarker,
+        shape: &ShapeEvent,
+        orientation: &OrientationEvent,
+    }
+
+    fn last_frame(&self, seat: &Seat<Knead>, data: &mut Knead) -> Option<FrameMarker> {
+        TouchTarget::last_frame(&self.surface, seat, data)
+    }
+}
+
+macro_rules! pass_pen {
+    ($($name:ident: $event:ty,)*) => {
+        $(fn $name(
+            &self,
+            seat: &Seat<Knead>,
+            data: &mut Knead,
+            tool: &TabletToolDescriptor,
+            event: $event,
+        ) {
+            TabletToolTarget::$name(&self.surface, seat, data, tool, event);
+        })*
+    };
+}
+
+impl TabletToolTarget<Knead> for Under {
+    pass_pen! {
+        down: &tool::DownEvent,
+        up: &tool::UpEvent,
+        motion: &tool::MotionEvent,
+        axis: tool::AxisFrame,
+        button: &tool::ButtonEvent,
+        frame: InputTime,
+    }
+
+    fn proximity_in(
+        &self,
+        seat: &Seat<Knead>,
+        data: &mut Knead,
+        tool: &TabletToolDescriptor,
+        tablet: &Tablet,
+        serial: Serial,
+    ) {
+        TabletToolTarget::proximity_in(&self.surface, seat, data, tool, tablet, serial);
+    }
+
+    fn proximity_out(&self, seat: &Seat<Knead>, data: &mut Knead, tool: &TabletToolDescriptor) {
+        TabletToolTarget::proximity_out(&self.surface, seat, data, tool);
     }
 }
 

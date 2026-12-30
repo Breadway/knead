@@ -18,7 +18,7 @@ use resvg::{tiny_skia, usvg};
 use serde_json::{Value, json};
 use slint::{
     Color, ComponentHandle, Image, Model, ModelRc, SharedString, VecModel,
-    platform::{WindowEvent, software_renderer::MinimalSoftwareWindow},
+    platform::{Key, WindowEvent, software_renderer::MinimalSoftwareWindow},
 };
 
 use knead_core::tree::Side;
@@ -146,6 +146,15 @@ pub struct Shell {
     clip_filter: &'static str,
     note: String,
     note_kind: String,
+    /// The note that the pad changes, if it is not a new one.
+    changing: Option<keep::Kept>,
+    /// Its reminder is to go.
+    timeless: bool,
+    kept: Vec<keep::Kept>,
+    kept_filter: &'static str,
+    kept_trouble: String,
+    /// The note that is removed if it is asked for once more.
+    doomed: String,
     scenes: Vec<Scene>,
     scene_trouble: String,
     shots: shot::Shots,
@@ -156,6 +165,9 @@ pub struct Shell {
     live: String,
     recording: Option<live::Recording>,
     build: Option<widgets::Build>,
+    downloads: Vec<crate::web::Download>,
+    /// The window of breadweb that is listened to.
+    browser: Option<u64>,
     peek: live::Peek,
     auto: auto::Automations,
     look: Value,
@@ -163,6 +175,25 @@ pub struct Shell {
 
 fn list<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(items))
+}
+
+/// `old` with these items in it. What is shown for each is kept, and with it
+/// the place of the keyboard.
+fn renew<T: Clone + PartialEq + 'static>(old: ModelRc<T>, items: Vec<T>) -> ModelRc<T> {
+    let Some(rows) = old.as_any().downcast_ref::<VecModel<T>>() else {
+        return list(items);
+    };
+    while rows.row_count() > items.len() {
+        rows.remove(rows.row_count() - 1);
+    }
+    for (n, item) in items.into_iter().enumerate() {
+        match rows.row_data(n) {
+            Some(now) if now == item => {}
+            Some(_) => rows.set_row_data(n, item),
+            None => rows.push(item),
+        }
+    }
+    old
 }
 
 fn colour(text: &str) -> Option<Color> {
@@ -347,6 +378,8 @@ impl Shell {
             live: String::new(),
             recording: None,
             build: None,
+            downloads: Vec::new(),
+            browser: None,
             peek: live::Peek::default(),
             auto: auto::Automations::default(),
             look: Value::Null,
@@ -390,6 +423,12 @@ impl Shell {
             clip_filter: "All",
             note: String::new(),
             note_kind: String::new(),
+            changing: None,
+            timeless: false,
+            kept: Vec::new(),
+            kept_filter: "Open",
+            kept_trouble: String::new(),
+            doomed: String::new(),
             to,
         };
         shell.match_screens(host)?;
@@ -724,11 +763,27 @@ impl Shell {
         }
         let known = [
             "control", "wifi", "bt", "system", "media", "clock", "find", "clip", "pad", "live",
-            "scenes", "paper", "hold", "auto", "log", "build", "peek", "share",
+            "scenes", "paper", "hold", "auto", "log", "build", "peek", "share", "notes",
         ];
         if !known.contains(&view) {
             tracing::warn!("there is no panel called {view}");
             return;
+        }
+        // Or the next new note would take the place of the one it was about.
+        if view != "pad" {
+            self.changing = None;
+        }
+        if view == "notes" {
+            match keep::notes() {
+                Some(Ok(notes)) => (self.kept, self.kept_trouble) = (notes, String::new()),
+                Some(Err(why)) => self.kept_trouble = format!("The notes cannot be read: {why:#}"),
+                // Not by its bare name, which would only open this again.
+                None => {
+                    self.close(host);
+                    knead::act(json!({ "action": "exec", "command": "exec breadman" }));
+                    return;
+                }
+            }
         }
         self.view = view.to_owned();
         self.open_on = active_screen(&self.state);
@@ -738,7 +793,9 @@ impl Shell {
             "hold" => 180.0,
             "auto" | "log" | "build" => self.bar_length(host) as f32 - 420.0,
             // High enough to have room for what is in it.
-            "find" | "clip" | "pad" | "paper" if self.upright() => host.height as f32 / 5.0,
+            "find" | "clip" | "pad" | "notes" | "paper" if self.upright() => {
+                host.height as f32 / 5.0
+            }
             _ => self.bar_length(host) as f32 / 2.0,
         });
         self.armed.clear();
@@ -756,8 +813,15 @@ impl Shell {
                 self.clips = keep::clips();
             }
             "pad" => {
-                self.note.clear();
-                self.note_kind.clear();
+                let old = self.changing.clone().unwrap_or_default();
+                (self.note, self.note_kind) = (old.body, old.kind);
+                self.timeless = false;
+                self.panel.set_pad_text(self.note.as_str().into());
+            }
+            "notes" => {
+                self.query.clear();
+                self.kept_filter = "Open";
+                self.doomed.clear();
             }
             "wifi" => {
                 self.asking.clear();
@@ -814,6 +878,7 @@ impl Shell {
         match self.view.as_str() {
             "paper" => self.close_papers(),
             "share" => self.end_share(),
+            "pad" => self.changing = None,
             _ => {}
         }
         self.view.clear();
@@ -886,6 +951,7 @@ impl Shell {
             "find" => self.fill_find(),
             "clip" => self.fill_clips(),
             "pad" => self.fill_pad(),
+            "notes" => self.fill_notes(),
             "live" => self.fill_live(),
             "scenes" => self.fill_scenes(),
             "paper" => self.fill_papers(),
@@ -905,7 +971,7 @@ impl Shell {
             ..item(id, icon, title)
         };
         let state = |on: bool| if on { "On" } else { "Off" }.to_owned();
-        self.panel.set_quick(list(vec![
+        let mut quick = vec![
             tile(
                 "wifi",
                 if self.wifi.on { "wifi" } else { "nowifi" },
@@ -938,7 +1004,12 @@ impl Shell {
                 self.look["bar_autohide"] == true,
                 state(self.look["bar_autohide"] == true),
             ),
-        ]));
+        ];
+        if self.state["turns"] == true {
+            let on = self.look["turn_screen"] == true;
+            quick.push(tile("turn", "undo", "Turn the screen", on, state(on)));
+        }
+        self.panel.set_quick(renew(self.panel.get_quick(), quick));
         self.panel.set_volume(self.sound.volume);
         self.panel.set_muted(self.sound.muted);
         let sinks = self.sound.sinks.iter().map(|(name, title, on)| Item {
@@ -946,7 +1017,8 @@ impl Shell {
             end: if *on { "In use".into() } else { "".into() },
             ..item(format!("sink:{name}"), "vol", title)
         });
-        self.panel.set_sinks(list(sinks.collect()));
+        self.panel
+            .set_sinks(renew(self.panel.get_sinks(), sinks.collect()));
         let power = [
             ("lock", "Lock"),
             ("suspend", "Suspend"),
@@ -964,7 +1036,8 @@ impl Shell {
                 )
             }
         });
-        self.panel.set_power(list(power.to_vec()));
+        self.panel
+            .set_power(renew(self.panel.get_power(), power.to_vec()));
     }
 
     fn fill_wifi(&mut self) {
@@ -993,7 +1066,8 @@ impl Shell {
                 ..item(format!("net:{}", n.name), "wifi", &n.name)
             }
         });
-        self.panel.set_networks(list(networks.collect()));
+        self.panel
+            .set_networks(renew(self.panel.get_networks(), networks.collect()));
     }
 
     fn fill_bt(&mut self) {
@@ -1011,7 +1085,8 @@ impl Shell {
             end: if d.connected { "Disconnect" } else { "Connect" }.into(),
             ..item(format!("dev:{}", d.address), "bt", &d.name)
         });
-        self.panel.set_devices(list(devices.collect()));
+        self.panel
+            .set_devices(renew(self.panel.get_devices(), devices.collect()));
     }
 
     fn fill_system(&mut self) {
@@ -1075,7 +1150,8 @@ impl Shell {
 
     fn fill_clock(&mut self) {
         let notes = self.notices.iter().take(12).map(Self::note_of);
-        self.panel.set_notes(list(notes.collect()));
+        self.panel
+            .set_notes(renew(self.panel.get_notes(), notes.collect()));
         self.panel.set_quiet(self.quiet);
         let today = Local::now().date_naive();
         self.panel
@@ -1112,6 +1188,7 @@ impl Shell {
             body: n.body.as_str().into(),
             at: n.at.as_str().into(),
             urgent: n.urgent,
+            openable: n.actions.iter().any(|(key, _)| key == "default"),
             acts: list(labels.map(|(_, label)| label.as_str().into()).collect()),
         }
     }
@@ -1203,19 +1280,31 @@ impl Shell {
                 )
             });
         }
-        self.panel.set_clips(list(items));
+        self.panel.set_clips(renew(self.panel.get_clips(), items));
         let filters = ["All", "Text", "Images"].map(|f| Item {
             on: f == self.clip_filter,
             ..item(format!("clip-filter:{f}"), "", f)
         });
-        self.panel.set_clip_filters(list(filters.to_vec()));
+        self.panel
+            .set_clip_filters(renew(self.panel.get_clip_filters(), filters.to_vec()));
     }
 
     fn fill_pad(&mut self) {
-        let note = keep::read_note(&self.note, Local::now());
         let empty = self.note.trim().is_empty();
+        let old = self.changing.as_ref();
+        let mut note = if empty || old.is_some_and(|o| o.body == self.note.trim()) {
+            keep::Note::default()
+        } else {
+            keep::read_note(&self.note)
+        };
+        if let Some(old) = old {
+            note.time = note.time.or(old.time).filter(|_| !self.timeless);
+        }
+        self.panel.set_pad_changes(old.is_some());
+        self.panel
+            .set_pad_timed(old.is_some() && note.time.is_some());
         let kind = if self.note_kind.is_empty() {
-            note.kind
+            &note.kind
         } else {
             &self.note_kind
         };
@@ -1230,13 +1319,102 @@ impl Shell {
             on: !empty && id == kind,
             ..item(format!("kind:{id}"), icon, title)
         });
-        self.panel.set_kinds(list(kinds.to_vec()));
+        self.panel
+            .set_kinds(renew(self.panel.get_kinds(), kinds.to_vec()));
         let hint = match note.time {
             _ if empty => "The type is worked out as you write.".into(),
             Some(t) => format!("Will remind you {}", t.format("%A %-d %B at %H:%M")),
             None => "Press Enter to save".into(),
         };
         self.panel.set_pad_hint(hint.into());
+    }
+
+    fn notes_shown(&self) -> Vec<&keep::Kept> {
+        keep::chosen(&self.kept, self.kept_filter, &self.query)
+    }
+
+    fn fill_notes(&mut self) {
+        const ROWS: usize = 9;
+        let shown = self.notes_shown();
+        let selected = self.selected.min(shown.len().saturating_sub(1));
+        let from = selected / ROWS * ROWS;
+        let now = Local::now();
+        let rows = shown
+            .iter()
+            .enumerate()
+            .skip(from)
+            .take(ROWS)
+            .map(|(i, n)| {
+                let kind = match n.kind.as_str() {
+                    "todo" => "To do",
+                    other => other,
+                };
+                let mut said = crate::hints::capital(kind);
+                if let Some(time) = n.time.filter(|_| !n.done) {
+                    let late = if time < now { ", was due" } else { "," };
+                    said += &format!("{late} {}", keep::day(time, now));
+                }
+                if n.repeats {
+                    said += ", repeats";
+                }
+                Item {
+                    on: i == selected,
+                    note: said.into(),
+                    end: if n.id == self.doomed { "Sure?" } else { "" }.into(),
+                    ..item(
+                        n.id.clone(),
+                        if n.done { "check" } else { "" },
+                        &short(&n.body, 90),
+                    )
+                }
+            });
+        let rows = rows.collect();
+        let count = shown.len();
+        let hint = if !self.kept_trouble.is_empty() {
+            self.kept_trouble.clone()
+        } else if count > ROWS {
+            format!("{} to {} of {count}", from + 1, (from + ROWS).min(count))
+        } else {
+            String::new()
+        };
+        self.selected = selected;
+        self.panel.set_kept(renew(self.panel.get_kept(), rows));
+        self.panel.set_kept_hint(hint.into());
+        self.panel.set_kept_pages(count > ROWS);
+        let filters = ["Open", "Upcoming", "Done"].map(|f| Item {
+            on: f == self.kept_filter,
+            ..item(format!("notes-filter:{f}"), "", f)
+        });
+        self.panel
+            .set_kept_filters(renew(self.panel.get_kept_filters(), filters.to_vec()));
+    }
+
+    /// Do something to a kept note, and show what came of it.
+    fn with_kept(&mut self, host: &mut HostOf, what: &str, id: &str) {
+        let Some(note) = self.kept.iter().find(|n| n.id == id).cloned() else {
+            return;
+        };
+        let doomed = std::mem::take(&mut self.doomed);
+        let done = match what {
+            "notes-open" => {
+                self.changing = Some(note);
+                return self.open(host, "pad", Some(self.anchor));
+            }
+            "notes-done" => keep::finish(id, !note.done),
+            _ if doomed == id => keep::remove(id),
+            _ => {
+                self.doomed = id.to_owned();
+                return self.refresh(host);
+            }
+        };
+        self.kept_trouble = match done {
+            Ok(()) => String::new(),
+            Err(why) => format!("{why:#}"),
+        };
+        if let Some(Ok(notes)) = keep::notes() {
+            self.kept = notes;
+        }
+        self.refresh(host);
     }
 
     fn fill_scenes(&mut self) {
@@ -1259,7 +1437,7 @@ impl Shell {
                 tiles: list(tiles.collect()),
             });
         }
-        self.panel.set_scenes(list(cards));
+        self.panel.set_scenes(renew(self.panel.get_scenes(), cards));
         let spaces = self.state["workspaces"].as_array();
         let here = spaces.and_then(|s| s.iter().find(|s| s["active"] == true));
         let some = here.is_some_and(|s| s["windows"].as_array().is_some_and(|w| !w.is_empty()));
@@ -1397,6 +1575,7 @@ impl Shell {
             "rec" => return self.fill_recording(),
             "share" => return self.fill_sharing(),
             "build" => return self.fill_build(),
+            "web" => return self.fill_downloads(),
             _ => {}
         }
         let Some(t) = &self.timer else { return };
@@ -1418,14 +1597,17 @@ impl Shell {
         } else {
             "Pause"
         };
-        self.panel.set_live_buttons(list(vec![
-            Item {
-                on: true,
-                ..item("timer-pause", "", pause)
-            },
-            item("timer-more", "", "Add a minute"),
-            item("timer-stop", "", "Stop"),
-        ]));
+        self.panel.set_live_buttons(renew(
+            self.panel.get_live_buttons(),
+            vec![
+                Item {
+                    on: true,
+                    ..item("timer-pause", "", pause)
+                },
+                item("timer-more", "", "Add a minute"),
+                item("timer-stop", "", "Stop"),
+            ],
+        ));
     }
 
     // Things that count
@@ -1462,6 +1644,7 @@ impl Shell {
         });
         let live = self.build_item().into_iter().chain(live);
         let live = live.chain(self.recording_item());
+        let live = live.chain(self.downloads_item());
         let live = live.chain(self.sharing_item());
         self.bar.set_live(list(live.collect()));
     }
@@ -1675,7 +1858,25 @@ impl Shell {
                 notices::acted(bus, id, &key);
             }
         }
-        self.forget(host, id, 2);
+        // Closed by the server after its action, not dismissed by the user.
+        self.forget(host, id, 3);
+    }
+
+    /// The body of a notification was clicked: invoke its default action.
+    fn notice_default(&mut self, host: &mut HostOf, id: u32) {
+        let all = self.notices.iter().chain(&self.showing);
+        let has = all
+            .filter(|n| n.id == id)
+            .find_map(|n| n.actions.iter().find(|(k, _)| k == "default").map(|_| ()));
+        if has.is_none() {
+            return;
+        }
+        if id < OURS
+            && let Some(bus) = &self.bus
+        {
+            notices::acted(bus, id, "default");
+        }
+        self.forget(host, id, 3);
     }
 
     // Doing things
@@ -1692,6 +1893,10 @@ impl Shell {
                 if let Some(clip) = self.clips_shown().get(self.selected) {
                     self.copy_clip(host, clip);
                 }
+            }
+            "notes" => {
+                let id = self.notes_shown().get(self.selected).map(|n| n.id.clone());
+                self.with_kept(host, "notes-open", &id.unwrap_or_default());
             }
             _ => {}
         }
@@ -1785,6 +1990,10 @@ impl Shell {
                 copy(None, rest.as_bytes());
                 self.close(host);
             }
+            "web-pause" => {
+                let request = json!({ "type": "pause", "on": rest == "on" });
+                std::thread::spawn(move || find::web_open(&request));
+            }
             "web" | "web-tab" => {
                 let request = match rest.parse::<i64>() {
                     Ok(tab) if verb == "web-tab" => json!({ "type": "show", "tab": tab }),
@@ -1847,11 +2056,14 @@ impl Shell {
                 self.show_live();
             }
             "go" => self.choose(host),
+            "focus" => self.move_focus(rest == "next"),
             "move" => {
                 let count = match self.view.as_str() {
                     "clip" => self.clips_shown().len(),
+                    "notes" => self.notes_shown().len(),
                     _ => self.hits.len(),
                 };
+                self.doomed.clear();
                 if count > 0 {
                     let step = if rest == "-1" { count - 1 } else { 1 };
                     self.selected = (self.selected + step) % count;
@@ -1892,6 +2104,37 @@ impl Shell {
                 self.refresh(host);
             }
             "save-note" => self.save_note(host),
+            "pad-timeless" => {
+                self.timeless = !self.timeless;
+                self.refresh(host);
+            }
+            "notes-filter" => {
+                self.kept_filter = match rest {
+                    "Upcoming" => "Upcoming",
+                    "Done" => "Done",
+                    _ => "Open",
+                };
+                self.selected = 0;
+                self.doomed.clear();
+                self.refresh(host);
+            }
+            "notes-page" => {
+                let count = self.notes_shown().len();
+                self.selected = match rest {
+                    "-1" => self.selected.saturating_sub(9),
+                    _ if self.selected / 9 < count.saturating_sub(1) / 9 => self.selected + 9,
+                    _ => self.selected,
+                };
+                self.refresh(host);
+            }
+            "notes-open" | "notes-done" | "notes-remove" => {
+                // The keys mean the one that is chosen.
+                let id = match rest {
+                    "" => self.notes_shown().get(self.selected).map(|n| n.id.clone()),
+                    id => Some(id.to_owned()),
+                };
+                self.with_kept(host, verb, &id.unwrap_or_default());
+            }
             "mute" => {
                 if !self.sound.muted {
                     self.did_mute(host);
@@ -1947,6 +2190,13 @@ impl Shell {
                     self.close(host);
                 }
             }
+            "turn" => self.keep_turning(),
+            "typing" => {
+                let ask = json!({ "request": "typing", "on": rest == "1" });
+                if let Err(error) = knead::ask(&ask) {
+                    tracing::warn!("typing: {error}");
+                }
+            }
             "peek" => self.point_at(host, rest.parse().ok()),
             "paper" => self.recolour(Some(rest.into())),
             verb if verb.starts_with("hold-") => self.hold_act(host, verb, rest),
@@ -1981,6 +2231,7 @@ impl Shell {
                 let (id, which) = rest.split_once(':').unwrap_or((rest, "0"));
                 self.notice_act(host, id.parse().unwrap_or(0), which.parse().unwrap_or(0));
             }
+            "note-open" => self.notice_default(host, rest.parse().unwrap_or(0)),
             other => tracing::warn!("nothing is called {other}"),
         }
     }
@@ -1989,14 +2240,17 @@ impl Shell {
         if self.note.trim().is_empty() {
             return;
         }
-        let mut note = keep::read_note(&self.note, Local::now());
-        for kind in ["todo", "reminder", "idea", "note", "question"] {
-            if self.note_kind == kind {
-                note.kind = kind;
+        if let Some(old) = self.changing.take() {
+            let done = keep::change(&old, &self.note, &self.note_kind, self.timeless);
+            self.open(host, "notes", Some(self.anchor));
+            if let Err(why) = done {
+                self.kept_trouble = format!("{why:#}");
+                self.refresh(host);
             }
+            return;
         }
-        let (title, body) = match keep::save(&note) {
-            Ok(()) => ("Saved", note.body),
+        let (title, body) = match keep::save(&self.note, &self.note_kind) {
+            Ok(body) => ("Saved", body),
             Err(error) => {
                 tracing::warn!("note: {error:#}");
                 ("The note was not saved properly", format!("{error}"))
@@ -2024,9 +2278,10 @@ impl Shell {
                     host.later(Duration::from_millis(160), Message::Tick(Tick::Files));
                 }
             }
-            "clip" => {
+            "clip" | "notes" => {
                 self.query = text;
                 self.selected = 0;
+                self.doomed.clear();
             }
             "pad" => self.note = text,
             "shot-key" => return self.shot_key(host, false, &text),
@@ -2039,6 +2294,14 @@ impl Shell {
             _ => return,
         }
         self.refresh(host);
+    }
+
+    /// The keyboard goes to the next thing in the panel, or the one before.
+    fn move_focus(&self, on: bool) {
+        let text: SharedString = if on { Key::Tab } else { Key::Backtab }.into();
+        let window = &self.panel_window;
+        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(WindowEvent::KeyReleased { text });
     }
 
     fn slide(&mut self, host: &mut HostOf, what: &str, value: f32) {
@@ -2369,6 +2632,7 @@ impl Shell {
             self.fill_spaces(&screen);
         }
         self.check_build();
+        self.find_browser();
         if self.view == "find" {
             self.refresh(host);
         }
@@ -2514,6 +2778,7 @@ impl Shell {
                     self.refresh(host);
                 }
             }
+            Message::Downloads(all) => self.downloading(host, all),
             Message::Joined(_, trouble) => {
                 self.trouble = trouble.unwrap_or_default();
                 self.read(Topic::Wifi);

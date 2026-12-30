@@ -1,11 +1,19 @@
-//! breadclip's history and breadpad's notes, in the files those apps use.
+//! breadclip's history and breadpad's notes. Their daemons are asked, and the
+//! files of those apps are only used where a daemon is too old or not there.
 
-use std::{fs, io::Write, path::PathBuf, process::Command, time::Duration};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    os::unix::net::UnixStream,
+    path::PathBuf,
+    process::Command,
+    time::Duration,
+};
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Datelike, Days, Local, NaiveTime, TimeDelta, TimeZone, Utc};
 use rusqlite::{Connection, OpenFlags, params};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::find::home;
 
@@ -27,6 +35,40 @@ pub struct Clip {
     pub pinned: bool,
 }
 
+/// Asks the daemon of `app`. Returns nothing if it is not there or too old to
+/// be asked.
+fn ask(app: &str, request: &Value) -> Option<Result<Value>> {
+    let folder = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+    let mut stream = UnixStream::connect(folder.join(format!("{app}.sock"))).ok()?;
+    let mut talk = || -> Result<Value> {
+        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+        stream.write_all(format!("{request}\n").as_bytes())?;
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line)?;
+        let answer: Value = serde_json::from_str(&line)?;
+        let why = answer["error"].as_str().unwrap_or("it was refused");
+        anyhow::ensure!(answer["ok"] == true, "{why}");
+        Ok(answer)
+    };
+    Some(talk())
+}
+
+fn from_answer(answer: &Value, now: i64) -> Vec<Clip> {
+    let entries = answer["entries"].as_array().into_iter().flatten();
+    let clip = |e: &Value| {
+        Some(Clip {
+            id: e["id"].as_i64()?,
+            age: now - e["time"].as_i64()?,
+            kind: e["mime"].as_str()?.to_owned(),
+            text: e["text"].as_str().unwrap_or_default().to_owned(),
+            image: e["image"].as_str().map(PathBuf::from),
+            pinned: e["pinned"] == true,
+        })
+    };
+    entries.filter_map(clip).collect()
+}
+
 /// Never creates the file: that is breadclip's job.
 fn history() -> Result<Connection> {
     let db = Connection::open_with_flags(
@@ -39,6 +81,9 @@ fn history() -> Result<Connection> {
 
 pub fn clips() -> Vec<Clip> {
     let read = || -> Result<Vec<Clip>> {
+        if let Some(answer) = ask("breadclip", &json!({ "type": "list", "limit": 200 })) {
+            return Ok(from_answer(&answer?, Utc::now().timestamp()));
+        }
         let db = history()?;
         let mut rows = db.prepare(
             "SELECT id, timestamp, mime_type, content, image_path, pinned FROM history
@@ -64,6 +109,12 @@ pub fn clips() -> Vec<Clip> {
 }
 
 pub fn pin(id: i64, pinned: bool) -> Result<()> {
+    if let Some(answer) = ask(
+        "breadclip",
+        &json!({ "type": "pin", "id": id, "pinned": pinned }),
+    ) {
+        return answer.map(drop);
+    }
     history()?.execute(
         "UPDATE history SET pinned = ?1 WHERE id = ?2",
         params![pinned, id],
@@ -72,6 +123,9 @@ pub fn pin(id: i64, pinned: bool) -> Result<()> {
 }
 
 pub fn forget(clip: &Clip) -> Result<()> {
+    if let Some(answer) = ask("breadclip", &json!({ "type": "delete", "id": clip.id })) {
+        return answer.map(drop);
+    }
     history()?.execute("DELETE FROM history WHERE id = ?1", [clip.id])?;
     if let Some(image) = &clip.image {
         let _ = fs::remove_file(image);
@@ -90,7 +144,7 @@ pub fn age(seconds: i64) -> String {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Note {
-    pub kind: &'static str,
+    pub kind: String,
     pub body: String,
     pub time: Option<DateTime<Local>>,
 }
@@ -120,8 +174,136 @@ fn clock(word: &str) -> Option<NaiveTime> {
     NaiveTime::from_hms_opt(hour, minute, 0)
 }
 
+/// A note that breadpad has kept.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Kept {
+    pub id: String,
+    pub body: String,
+    pub kind: String,
+    /// When it reminds, with any snooze.
+    pub time: Option<DateTime<Local>>,
+    pub repeats: bool,
+    pub done: bool,
+    /// When it was finished, or else written.
+    pub since: i64,
+}
+
+fn from_notes(answer: &Value) -> Vec<Kept> {
+    let when = |v: &Value| DateTime::parse_from_rfc3339(v.as_str()?).ok();
+    let notes = answer["notes"].as_array().into_iter().flatten();
+    let kept = |n: &Value| {
+        Some(Kept {
+            id: n["id"].as_str()?.to_owned(),
+            body: n["body"].as_str()?.to_owned(),
+            kind: n["type"].as_str()?.to_owned(),
+            time: when(&n["snoozed_until"])
+                .or_else(|| when(&n["time"]))
+                .map(|t| t.with_timezone(&Local)),
+            repeats: n["rrule"].is_string(),
+            done: n["done"] == true,
+            since: when(&n["completed"])
+                .or_else(|| when(&n["created"]))
+                .map_or(0, |t| t.timestamp_millis()),
+        })
+    };
+    notes.filter_map(kept).collect()
+}
+
+/// Returns nothing if breadpadd is not there or too old.
+pub fn notes() -> Option<Result<Vec<Kept>>> {
+    let answer = ask("breadpad", &json!({ "type": "list" }))?;
+    Some(answer.map(|a| from_notes(&a)))
+}
+
+/// What is wanted, in the order to show it: what is due first, then the newest.
+pub fn chosen<'a>(notes: &'a [Kept], which: &str, query: &str) -> Vec<&'a Kept> {
+    let query = query.to_lowercase();
+    let wanted = |n: &&Kept| {
+        let right = match which {
+            "Done" => n.done,
+            "Upcoming" => !n.done && n.time.is_some(),
+            _ => !n.done,
+        };
+        right && (n.body.to_lowercase().contains(&query) || n.kind.contains(&query))
+    };
+    let mut all: Vec<&Kept> = notes.iter().filter(wanted).collect();
+    all.sort_by_key(|n| {
+        let time = n
+            .time
+            .filter(|_| !n.done)
+            .map_or(i64::MAX, |t| t.timestamp());
+        (time, -n.since)
+    });
+    all
+}
+
+/// A time in few words, to go on a sentence with.
+pub fn day(time: DateTime<Local>, now: DateTime<Local>) -> String {
+    let clock = time.format("%H:%M");
+    match (time.date_naive() - now.date_naive()).num_days() {
+        -1 => format!("yesterday at {clock}"),
+        0 => format!("today at {clock}"),
+        1 => format!("tomorrow at {clock}"),
+        2..=6 => format!("{} at {clock}", time.format("%A")),
+        _ if time.year() == now.year() => format!("{} at {clock}", time.format("%-d %B")),
+        _ => format!("{} at {clock}", time.format("%-d %B %Y")),
+    }
+}
+
+fn tell(request: &Value) -> Result<()> {
+    let answer = ask("breadpad", request).context("breadpadd is not running")??;
+    if let Some(why) = answer["warning"].as_str() {
+        anyhow::bail!("{why}");
+    }
+    Ok(())
+}
+
+pub fn finish(id: &str, done: bool) -> Result<()> {
+    tell(&json!({ "type": "done", "id": id, "done": done }))
+}
+
+pub fn remove(id: &str) -> Result<()> {
+    tell(&json!({ "type": "delete", "id": id }))
+}
+
+/// Keep a note under another text. Its time stays unless the new text has one,
+/// or `timeless` takes it away.
+pub fn change(old: &Kept, text: &str, kind: &str, timeless: bool) -> Result<()> {
+    let mut request = json!({ "type": "change", "id": old.id, "body": text.trim(), "kind": kind });
+    // The old text was read already when it was written.
+    if text.trim() != old.body {
+        let read = ask("breadpad", &json!({ "type": "read", "text": text }));
+        let read = read.context("breadpadd is not running")??;
+        if read["time"].is_string() || read["rrule"].is_string() {
+            for name in ["body", "time", "rrule"] {
+                request[name] = read[name].clone();
+            }
+        }
+    }
+    if timeless {
+        request["time"] = Value::Null;
+        request["rrule"] = Value::Null;
+    }
+    tell(&request)
+}
+
+fn from_reading(answer: &Value) -> Option<Note> {
+    let time = answer["time"].as_str().map(DateTime::parse_from_rfc3339);
+    Some(Note {
+        kind: answer["kind"].as_str()?.to_owned(),
+        body: answer["body"].as_str()?.to_owned(),
+        time: time.transpose().ok()?.map(|t| t.with_timezone(&Local)),
+    })
+}
+
 /// Works out what kind of note this is, and when it is for.
-pub fn read_note(text: &str, now: DateTime<Local>) -> Note {
+pub fn read_note(text: &str) -> Note {
+    let said = ask("breadpad", &json!({ "type": "read", "text": text }));
+    let read = said.and_then(Result::ok).and_then(|a| from_reading(&a));
+    read.unwrap_or_else(|| guess(text, Local::now()))
+}
+
+fn guess(text: &str, now: DateTime<Local>) -> Note {
     let words: Vec<&str> = text.split_whitespace().collect();
     let low: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
     let mut used = vec![false; words.len()];
@@ -216,11 +398,36 @@ pub fn read_note(text: &str, now: DateTime<Local>) -> Note {
     } else {
         "note"
     };
-    Note { kind, body, time }
+    Note {
+        kind: kind.into(),
+        body,
+        time,
+    }
 }
 
-/// Adds a note, and a timer for it if it has a time.
-pub fn save(note: &Note) -> Result<()> {
+/// Adds a note, and a reminder if it has a time. A chosen `kind` wins over what
+/// is worked out. Returns what was kept.
+pub fn save(text: &str, kind: &str) -> Result<String> {
+    let mut request = json!({ "type": "add", "text": text });
+    if !kind.is_empty() {
+        request["kind"] = kind.into();
+    }
+    if let Some(answer) = ask("breadpad", &request) {
+        let answer = answer?;
+        if let Some(why) = answer["warning"].as_str() {
+            anyhow::bail!("{why}");
+        }
+        return Ok(answer["note"]["body"].as_str().unwrap_or(text).to_owned());
+    }
+    let mut note = guess(text, Local::now());
+    if !kind.is_empty() {
+        note.kind = kind.to_owned();
+    }
+    write(&note)?;
+    Ok(note.body)
+}
+
+fn write(note: &Note) -> Result<()> {
     let dir = data("breadpad");
     fs::create_dir_all(&dir)?;
     let nanos = Utc::now().timestamp_nanos_opt().unwrap_or(0);
@@ -257,12 +464,81 @@ pub fn save(note: &Note) -> Result<()> {
 mod tests {
     use super::*;
 
-    fn at(text: &str) -> (String, &'static str, Option<String>) {
+    fn at(text: &str) -> (String, String, Option<String>) {
         // A Saturday afternoon.
         let now = Local.with_ymd_and_hms(2026, 12, 26, 15, 0, 0).unwrap();
-        let n = read_note(text, now);
+        let n = guess(text, now);
         let time = n.time.map(|t| t.format("%d %H:%M").to_string());
         (n.body, n.kind, time)
+    }
+
+    #[test]
+    fn the_answer_of_breadclipd_is_read() {
+        let answer = json!({ "ok": true, "entries": [
+            { "id": 2, "time": 90, "mime": "text/plain", "text": "bread", "image": null, "pinned": true, "new": 1 },
+            { "id": 1, "time": 40, "mime": "image/png", "text": null, "image": "/a.png", "pinned": false },
+            { "nothing": "known" },
+        ]});
+        let clips = from_answer(&answer, 100);
+        assert_eq!(clips.len(), 2);
+        assert_eq!(
+            (clips[0].age, clips[0].text.as_str(), clips[0].pinned),
+            (10, "bread", true)
+        );
+        assert_eq!(clips[1].image, Some("/a.png".into()));
+    }
+
+    #[test]
+    fn the_answer_of_breadpadd_is_read() {
+        let answer = json!({ "ok": true, "body": "tea", "kind": "reminder",
+            "time": "2026-12-30T09:00:00Z", "rrule": null });
+        let note = from_reading(&answer).unwrap();
+        assert_eq!(
+            (note.kind.as_str(), note.body.as_str()),
+            ("reminder", "tea")
+        );
+        assert_eq!(note.time.unwrap().timestamp(), 1_798_621_200);
+        let plain = json!({ "body": "tea", "kind": "note", "time": null });
+        assert_eq!(from_reading(&plain).unwrap().time, None);
+        assert_eq!(from_reading(&json!({ "ok": true })), None);
+    }
+
+    #[test]
+    fn kept_notes_are_read_and_put_in_order() {
+        let note = |id: &str, time: Value, done: bool, created: &str| {
+            json!({ "id": id, "body": id, "type": "todo", "time": time, "rrule": null,
+                "done": done, "created": created, "snoozed_until": null, "completed": null })
+        };
+        let notes = from_notes(&json!({ "notes": [
+            note("old", Value::Null, false, "2026-12-01T00:00:00Z"),
+            note("new", Value::Null, false, "2026-12-02T00:00:00Z"),
+            note("later", json!("2026-12-31T00:00:00Z"), false, "2026-12-01T00:00:00Z"),
+            note("soon", json!("2026-12-30T00:00:00Z"), false, "2026-12-01T00:00:00Z"),
+            note("finished", json!("2026-12-01T00:00:00Z"), true, "2026-12-01T00:00:00Z"),
+            json!({ "id": "from a newer version" }),
+        ]}));
+        let ids = |which, query| -> Vec<&str> {
+            chosen(&notes, which, query)
+                .iter()
+                .map(|n| n.id.as_str())
+                .collect()
+        };
+        assert_eq!(ids("Open", ""), ["soon", "later", "new", "old"]);
+        assert_eq!(ids("Upcoming", ""), ["soon", "later"]);
+        assert_eq!(ids("Done", ""), ["finished"]);
+        assert_eq!(ids("Open", "LATE"), ["later"]);
+    }
+
+    #[test]
+    fn times_are_said_in_few_words() {
+        let now = Local.with_ymd_and_hms(2026, 12, 26, 15, 0, 0).unwrap();
+        let said = |d: i64| day(now + TimeDelta::days(d), now);
+        assert_eq!(said(0), "today at 15:00");
+        assert_eq!(said(1), "tomorrow at 15:00");
+        assert_eq!(said(-1), "yesterday at 15:00");
+        assert_eq!(said(3), "Tuesday at 15:00");
+        assert_eq!(said(-9), "17 December at 15:00");
+        assert_eq!(said(10), "5 January 2027 at 15:00");
     }
 
     #[test]
@@ -270,7 +546,7 @@ mod tests {
         let check = |text, body: &str, kind, time: Option<&str>| {
             assert_eq!(
                 at(text),
-                (body.into(), kind, time.map(Into::into)),
+                (body.into(), String::from(kind), time.map(Into::into)),
                 "{text}"
             );
         };

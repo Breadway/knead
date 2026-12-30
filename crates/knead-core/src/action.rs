@@ -123,6 +123,8 @@ pub enum Action {
     Lock,
     /// Show every workspace at once, or go back.
     Overview,
+    /// Show the keyboard on the screen, or put it away.
+    Keyboard,
     /// Put the focused window away in the bar, or bring the last one back.
     Tuck,
     /// Shrink the focused window to a corner, or bring it back.

@@ -1,6 +1,6 @@
 import {
-    Act, Button, Field, Glyph, Graph, Group, Heading, Item, Press, Row, Section, Slide, Sub, Switch,
-    Tile, Toggle, Widget, WidgetRows, Words
+    Act, Button, Field, Glyph, Graph, Group, Heading, Item, Keys, Press, Reach, Row, Section, Slide, Sub,
+    Switch, Tile, Toggle, Widget, WidgetRows, Words
 } from "parts.slint";
 import { Theme } from "theme.slint";
 
@@ -11,6 +11,7 @@ export struct Note {
     body: string,
     at: string,
     urgent: bool,
+    openable: bool,
     acts: [string],
 }
 
@@ -56,6 +57,12 @@ export component NoteCard inherits Rectangle {
     background: bare ? transparent : Theme.raise;
     border-width: note.urgent && !bare ? Theme.border-card : Theme.border-none;
     border-color: Theme.red;
+    if note.openable: TouchArea {
+        width: parent.width;
+        height: parent.height;
+        clicked => { Act.run("note-open:" + note.id); }
+        Keys { corner: Theme.radius-card; pressed => { Act.run("note-open:" + note.id); } }
+    }
     VerticalLayout {
         padding: bare ? Theme.space-tight : Theme.space-wider;
         padding-right: Theme.space-note-action;
@@ -84,6 +91,7 @@ export component NoteCard inherits Rectangle {
         accessible-label: "Dismiss " + note.title;
         accessible-action-default => { Act.run("drop:" + note.id); }
         Glyph { name: "x"; tint: close.has-hover ? Theme.fg : Theme.mute; size: 14px; }
+        Keys { inside: true; pressed => { Act.run("drop:" + note.id); } }
     }
 }
 
@@ -97,9 +105,10 @@ component Control inherits VerticalLayout {
     in property <[Widget]> widgets;
     spacing: Theme.space-base;
     Title { text: "Control panel"; Button { icon: "gear"; text: "Settings"; clicked => { Act.run("exec:bos-settings"); } } }
-    for pair in 2: HorizontalLayout {
+    for pair in ceil(root.quick.length / 2): HorizontalLayout {
         spacing: Theme.space-base;
-        for side in 2: Tile {
+        alignment: start;
+        for side in min(2, root.quick.length - pair * 2): Tile {
             width: (root.width - 8px) / 2;
             item: root.quick[pair * 2 + side];
             clicked => { Act.run(self.item.id); }
@@ -289,6 +298,7 @@ component Find inherits VerticalLayout {
         for item in group.items: Row {
             item: item;
             selected: item.on;
+            stop: false;
             clicked => { Act.run(item.id); }
         }
     }
@@ -317,22 +327,114 @@ component Clip inherits VerticalLayout {
         init => { self.take-focus(); }
     }
     VerticalLayout {
-        for item in root.items: Row { item: item; selected: item.on; clicked => { Act.run(item.id); } }
+        for item in root.items: Row { item: item; selected: item.on; stop: false; clicked => { Act.run(item.id); } }
         if root.items.length == 0: Sub { min-height: 40px; text: "Nothing here. Copy something and it will show up."; }
     }
     Sub { text: "Ctrl+P pins, Delete removes"; }
 }
 
+// A kept note, with a box to tick and a way to remove it.
+component KeptRow inherits Rectangle {
+    in property <Item> item;
+    property <bool> done: item.icon == "check";
+    height: Theme.size-row;
+    border-radius: Theme.radius-row;
+    background: item.on || area.has-hover || tick.has-hover || bin.has-hover ? Theme.raise2 : transparent;
+    accessible-role: button;
+    accessible-label: item.title + ", " + item.note;
+    accessible-action-default => { Act.run("notes-open:" + item.id); }
+    area := Press { clicked => { Act.run("notes-open:" + item.id); } }
+    tick := Press {
+        x: 0;
+        width: 44px;
+        clicked => { Act.run("notes-done:" + item.id); }
+        accessible-role: checkbox;
+        accessible-label: "Done";
+        accessible-checkable: true;
+        accessible-checked: root.done;
+        accessible-action-default => { Act.run("notes-done:" + item.id); }
+        Rectangle {
+            width: 20px;
+            height: 20px;
+            border-radius: Theme.radius-mark;
+            border-width: root.done ? Theme.border-none : Theme.border-card;
+            border-color: tick.has-hover ? Theme.accent : Theme.mute;
+            background: root.done ? Theme.accent : transparent;
+            if root.done: Glyph { name: "check"; size: 14px; tint: Theme.on; }
+        }
+    }
+    VerticalLayout {
+        x: 46px;
+        width: parent.width - 46px - 44px;
+        alignment: center;
+        Words { text: item.title; overflow: elide; color: root.done ? Theme.mute : Theme.fg; }
+        Sub { text: item.note; overflow: elide; }
+    }
+    bin := Press {
+        x: parent.width - self.width;
+        width: 44px;
+        clicked => { Act.run("notes-remove:" + item.id); }
+        accessible-role: button;
+        accessible-label: item.end != "" ? "Really remove" : "Remove";
+        accessible-action-default => { Act.run("notes-remove:" + item.id); }
+        if item.end == "" && (item.on || area.has-hover || bin.has-hover): Glyph { name: "x"; size: 14px; tint: bin.has-hover ? Theme.fg : Theme.mute; }
+        if item.end != "": Sub { text: item.end; color: Theme.red; }
+    }
+}
+
+component Kept inherits VerticalLayout {
+    in property <[Item]> items;
+    in property <[Item]> filters;
+    in property <string> hint;
+    in property <bool> pages;
+    spacing: Theme.space-base;
+    Title {
+        text: "Notes";
+        for f in root.filters: Button { text: f.title; primary: f.on; small: true; clicked => { Act.run(f.id); } }
+        Button { text: "New"; icon: "note"; small: true; clicked => { Act.run("open:pad"); } }
+    }
+    Field {
+        placeholder: "Search your notes";
+        edited(text) => { Act.edit("notes", text); }
+        accepted => { Act.run("go"); }
+        key(text, control) => {
+            if (text == Key.UpArrow) { Act.run("move:-1"); return true; }
+            if (text == Key.DownArrow) { Act.run("move:1"); return true; }
+            if (text == Key.Delete && self.text == "") { Act.run("notes-remove"); return true; }
+            if (control && text == "d") { Act.run("notes-done"); return true; }
+            return false;
+        }
+        init => { self.take-focus(); }
+    }
+    VerticalLayout {
+        for item in root.items: KeptRow { item: item; }
+        if root.items.length == 0: Sub { min-height: 40px; text: "Nothing here."; }
+    }
+    HorizontalLayout {
+        spacing: Theme.space-snug;
+        Sub { text: root.hint != "" ? root.hint : "Enter changes, Ctrl+D is done, Delete removes"; horizontal-stretch: 1; overflow: elide; }
+        if root.pages: Button { text: "Back"; small: true; clicked => { Act.run("notes-page:-1"); } }
+        if root.pages: Button { text: "More"; small: true; clicked => { Act.run("notes-page:1"); } }
+    }
+}
+
 component Pad inherits VerticalLayout {
     in property <[Item]> kinds;
     in property <string> hint;
+    in property <string> text;
+    // It changes a note that is there already.
+    in property <bool> changes;
+    in property <bool> timed;
     spacing: Theme.space-wider;
-    Title { text: "New note"; }
+    Title {
+        text: root.changes ? "Change note" : "New note";
+        if root.timed: Button { text: "No reminder"; small: true; clicked => { Act.run("pad-timeless"); } }
+    }
     Field {
         placeholder: "Pack calculator at 7pm";
         edited(text) => { Act.edit("pad", text); }
         accepted => { Act.run("save-note"); }
-        init => { self.take-focus(); }
+        init => { self.begin(root.text); }
     }
     HorizontalLayout {
         spacing: Theme.space-base;
@@ -374,6 +476,7 @@ component Scenes inherits VerticalLayout {
             accessible-label: "Open " + card.name;
             accessible-action-default => { Act.run("scene:" + card.name); }
             open := Press { clicked => { Act.run("scene:" + card.name); } }
+            Keys { corner: Theme.radius-card; pressed => { Act.run("scene:" + card.name); } }
             for tile in card.tiles: Rectangle {
                 x: 10px + 216px * tile.x + 2px;
                 y: 10px + 104px * tile.y + 2px;
@@ -394,6 +497,7 @@ component Scenes inherits VerticalLayout {
                 accessible-label: "Delete " + card.name;
                 accessible-action-default => { Act.run("scene-remove:" + card.name); }
                 Glyph { name: "x"; tint: bin.has-hover ? Theme.red : Theme.mute; size: 14px; }
+                Keys { inside: true; pressed => { Act.run("scene-remove:" + card.name); } }
             }
         }
     }
@@ -434,6 +538,7 @@ component HeldRow inherits Rectangle {
         }
         clicked => { if (!root.gone) { Act.run("hold-copy:" + item.id); } }
     }
+    Keys { inside: true; corner: root.border-radius; pressed => { Act.run("hold-copy:" + item.id); } }
     Glyph { x: 14px; name: item.icon; }
     Words { x: 46px; y: 6px; width: parent.width - 90px; text: item.title; overflow: elide; }
     Sub { x: 46px; y: 25px; width: parent.width - 90px; text: item.note; overflow: elide; }
@@ -446,6 +551,7 @@ component HeldRow inherits Rectangle {
         accessible-label: "Remove " + item.title;
         accessible-action-default => { Act.run("hold-drop:" + item.id); }
         Glyph { name: "x"; size: 14px; tint: bin.has-hover ? Theme.fg : Theme.mute; }
+        Keys { inside: true; pressed => { Act.run("hold-drop:" + item.id); } }
     }
 }
 
@@ -622,6 +728,17 @@ component Papers inherits VerticalLayout {
         height: min(rows.preferred-height, root.most - 72px);
         content-height: rows.preferred-height;
         interactive: rows.preferred-height > self.height;
+        property <int> turn: Reach.turn;
+        changed turn => {
+            // Only for what is in here.
+            if (Reach.y - self.absolute-position.y + Reach.height - self.content-y <= self.content-height) {
+                if (Reach.y < self.absolute-position.y + Theme.space-base) {
+                    self.content-y = min(0px, self.content-y + self.absolute-position.y + Theme.space-base - Reach.y);
+                } else if (Reach.y + Reach.height > self.absolute-position.y + self.height - Theme.space-base) {
+                    self.content-y = max(self.height - self.content-height, self.content-y - (Reach.y + Reach.height - self.absolute-position.y - self.height + Theme.space-base));
+                }
+            }
+        }
         rows := VerticalLayout {
             spacing: Theme.space-base;
             alignment: start;
@@ -650,6 +767,7 @@ component Papers inherits VerticalLayout {
                     }
                     Words { x: 11px; y: 129px; width: 200px; text: wall.name; font-size: Theme.text-label; overflow: elide; }
                     touch := Press { clicked => { Act.run("paper:" + wall.path); } }
+                    Keys { inside: true; corner: Theme.radius-card; pressed => { Act.run("paper:" + wall.path); } }
                 }
             }
         }
@@ -854,6 +972,13 @@ export component Panel inherits Window {
     in property <[Item]> clip-filters;
     in property <[Item]> kinds;
     in property <string> pad-hint;
+    in property <string> pad-text;
+    in property <bool> pad-changes;
+    in property <bool> pad-timed;
+    in property <[Item]> kept;
+    in property <[Item]> kept-filters;
+    in property <string> kept-hint;
+    in property <bool> kept-pages;
 
     in property <[SceneCard]> scenes;
     in property <bool> scene-can-save;
@@ -895,6 +1020,17 @@ export component Panel inherits Window {
         height: root.height;
         content-height: contents.preferred-height;
         interactive: contents.preferred-height > root.most;
+        property <int> turn: Reach.turn;
+        changed turn => {
+            // Only for what is in here.
+            if (Reach.y - self.absolute-position.y + Reach.height - self.content-y <= self.content-height) {
+                if (Reach.y < self.absolute-position.y + Theme.space-base) {
+                    self.content-y = min(0px, self.content-y + self.absolute-position.y + Theme.space-base - Reach.y);
+                } else if (Reach.y + Reach.height > self.absolute-position.y + self.height - Theme.space-base) {
+                    self.content-y = max(self.height - self.content-height, self.content-y - (Reach.y + Reach.height - self.absolute-position.y - self.height + Theme.space-base));
+                }
+            }
+        }
         contents := VerticalLayout {
             width: root.width;
             padding: Theme.space-base;
@@ -909,7 +1045,8 @@ export component Panel inherits Window {
             if root.view == "clock": Clock { notes: root.notes; month: root.month; days: root.days; quiet: root.quiet; }
             if root.view == "find": Find { groups: root.groups; query: root.query; }
             if root.view == "clip": Clip { items: root.clips; filters: root.clip-filters; }
-            if root.view == "pad": Pad { kinds: root.kinds; hint: root.pad-hint; }
+            if root.view == "pad": Pad { kinds: root.kinds; hint: root.pad-hint; text: root.pad-text; changes: root.pad-changes; timed: root.pad-timed; }
+            if root.view == "notes": Kept { items: root.kept; filters: root.kept-filters; hint: root.kept-hint; pages: root.kept-pages; }
             if root.view == "scenes": Scenes { scenes: root.scenes; can-save: root.scene-can-save; trouble: root.scene-trouble; }
             if root.view == "paper": Papers { walls: root.walls; tones: root.tones; trouble: root.wall-trouble; most: root.most; }
             if root.view == "share": Share { screens: root.share-screens; windows: root.share-windows; selected: root.share-selected; most: root.most; }

@@ -13,8 +13,11 @@ cargo build --release
 target/release/knead kitty
 ```
 
-It reads `binds.json` and `settings.json` from `~/.config/hypr`, or from
-`KNEAD_CONFIG_DIR`. While nested it uses Alt wherever they say Super, because
+Knead keeps its config in `~/.config/knead`. On its first boot it copies
+`binds.json`, `settings.json`, `monitors.json`, `autostart.json` and
+`bos-settings-v2.json` from `~/.config/hypr` when they are missing there,
+and from then on its own copies win, file by file. `KNEAD_CONFIG_DIR`
+points at another folder instead, as the tests use. While nested it uses Alt wherever they say Super, because
 the desktop outside keeps Super for itself. App shortcuts run real commands;
 the ones that would lock or suspend the real session are refused.
 
@@ -48,8 +51,9 @@ keyboard layout and scrolling come from `settings.json`, and then from
 `knead msg '{"request":"monitors"}'` lists the screens. `knead screen off` turns
 them off until something is touched, and hypridle can ask for that.
 
-To choose Knead on the login screen, with `knead` in `/usr/local/bin` or
-`~/.local/bin`:
+`bakery install knead` puts Knead, its bar and the login scripts in
+`~/.local/bin`, and `bakery update knead` keeps them current. To choose
+Knead on the login screen, the session file still goes in by hand:
 
 ```sh
 sudo install -m755 data/knead-session /usr/local/bin/
@@ -87,11 +91,12 @@ again if it crashes. `KNEAD_SHELL` names another program, or nothing for no bar.
 | Super+Space | Search: apps, open windows, files by meaning, sums, timers, and commands after `>` |
 | Super+V | Clipboard history, from breadclip |
 | Super+U | A new note for breadpad, which works out its type and time |
+| Super+M | Notes and tasks, from breadpad |
 | Super+Shift+N, or the clock | Notifications and a calendar |
 | The bar | Control panel, Wi-Fi, Bluetooth, sound, media, system |
 
-`breadbox`, `breadclip` and `breadpad` in `binds.json` open these instead of the
-separate apps. Lua and the socket can open any of them with
+`breadbox`, `breadclip`, `breadpad` and `breadman` in `binds.json` open these
+instead of the separate apps. Notes need `breadpadd`: without it `breadman` opens. Lua and the socket can open any of them with
 `{ action = "panel", open = "control" }`.
 
 Knead draws the shape and moves it. The shell draws only what is inside, on the
@@ -276,6 +281,36 @@ Super+Shift+R records the screen to `~/Videos/Recordings`, without sound, and
 stops again. This needs `ffmpeg`, and uses the graphics chip to encode if it
 can. "Hide the bar" in the control panel, or `bar_autohide` in the settings,
 keeps the bar away until the mouse reaches its edge of the screen.
+
+## Touch
+
+- One or two fingers go to the app. A tap also focuses its window.
+- Three fingers sideways change workspace. Three up, or a pinch, open the
+  overview, where windows and workspaces can be tapped and dragged.
+- Hold three fingers still on a window to pick it up. Drag the gap between
+  windows to resize them.
+- Swipe in from the left edge for search, and from the right for the control
+  panel.
+
+The screen turns with a device that has an accelerometer: while it is folded
+into a tablet, or always if it has no hinge. "Turn the screen" in the control
+panel, or `turn_screen` in the settings, keeps it as it is. This needs
+`iio-sensor-proxy`.
+
+A pen on the screen or on a drawing tablet gives apps its pressure, tilt and
+buttons. Apps that do not know about pens, the bar and Knead itself see a mouse,
+with the lower button for a right click. Fingers do nothing while a pen is near,
+so a hand can rest on the screen.
+
+While the device is folded, its own keyboard and touchpad do nothing.
+
+A keyboard comes up from the bottom when a text field is tapped, while the
+device is folded or if no other keyboard is there. It works on the login and lock
+screens too, and has the letters of the layout in use. Tap Shift twice to keep
+it. Swipe up from the bottom edge to bring the keyboard up for apps that do not
+say when they want one, or bind the `keyboard` action. `touch_keyboard` set to
+false in the settings stops it from coming by itself, and `keyboard_height`,
+`keyboard_gap`, `keyboard_radius` and `keyboard_text` change its looks.
 
 ## Widgets and builds
 

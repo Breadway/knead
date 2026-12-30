@@ -367,6 +367,7 @@ impl Knead {
                 Side::Left => 3,
             }] = 0.0;
         }
+        reserved[2] = reserved[2].max(self.keys_room());
         self.world.set_reserved(reserved);
         self.changed();
         self.refocus();

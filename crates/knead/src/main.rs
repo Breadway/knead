@@ -1,6 +1,7 @@
 //! Knead, the Bread OS compositor.
 
 mod aim;
+mod apart;
 mod asks;
 mod autostart;
 mod away;
@@ -12,11 +13,13 @@ mod handlers;
 mod input;
 mod ipc;
 mod keeper;
+mod keys;
 mod layers;
 mod lock;
 mod monitors;
 mod names;
 mod night;
+mod pen;
 mod rules;
 mod sandbox;
 mod scene;
@@ -25,8 +28,11 @@ mod scripts;
 mod session;
 mod share;
 mod sleep;
+mod slow;
 mod state;
+mod touch;
 mod tty;
+mod turn;
 mod typing;
 mod wallpaper;
 mod x11;

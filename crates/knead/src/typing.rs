@@ -5,7 +5,12 @@ use smithay::{
     backend::input::{Event, InputEvent, KeyboardKeyEvent},
     desktop::{PopupKind, PopupManager},
     input::keyboard::{FilterResult, KeymapFile},
-    reexports::wayland_server::{DisplayHandle, protocol::wl_surface::WlSurface},
+    reexports::{
+        wayland_protocols::wp::text_input::zv3::server::zwp_text_input_v3::{
+            ContentHint, ContentPurpose,
+        },
+        wayland_server::{DisplayHandle, protocol::wl_surface::WlSurface},
+    },
     utils::{Logical, Rectangle, SERIAL_COUNTER},
     wayland::{
         input_method::{
@@ -15,6 +20,9 @@ use smithay::{
         virtual_keyboard::{
             VirtualKeyboardBackend, VirtualKeyboardDevice, VirtualKeyboardHandler,
             VirtualKeyboardManagerState, VirtualKeyboardSpecialEvent,
+        },
+        virtual_pointer::{
+            VirtualPointerBackend, VirtualPointerHandler, VirtualPointerManagerState,
         },
     },
 };
@@ -26,6 +34,7 @@ pub struct Typing {
     _text: TextInputManagerState,
     _methods: InputMethodManagerState,
     _keyboards: VirtualKeyboardManagerState,
+    _pointers: VirtualPointerManagerState,
     /// The real keyboard's layout, while a program uses one of its own.
     own_keys: Option<KeymapFile>,
 }
@@ -36,6 +45,7 @@ impl Typing {
             _text: TextInputManagerState::new::<Knead>(display),
             _methods: InputMethodManagerState::new::<Knead, _>(display, trusted),
             _keyboards: VirtualKeyboardManagerState::new::<Knead, _>(display, trusted),
+            _pointers: VirtualPointerManagerState::new::<Knead, _>(display, trusted),
             own_keys: None,
         }
     }
@@ -122,7 +132,21 @@ fn beside(
     (left, top)
 }
 
-impl TextInputActivation for Knead {}
+impl VirtualPointerHandler for Knead {
+    fn process_virtual_pointer_event(&mut self, event: InputEvent<VirtualPointerBackend>) {
+        self.input(event);
+    }
+}
+
+impl TextInputActivation for Knead {
+    fn activated(&mut self, _: Option<(ContentHint, ContentPurpose)>) {
+        self.text_changed(self.by_hand());
+    }
+
+    fn deactivated(&mut self) {
+        self.text_changed(false);
+    }
+}
 
 impl InputMethodHandler for Knead {
     fn new_popup(&mut self, surface: PopupSurface) {
