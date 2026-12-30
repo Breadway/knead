@@ -16,6 +16,7 @@ mod shaders;
 mod text;
 mod timer;
 mod tint;
+mod vulkan;
 
 pub use blur::Blur;
 pub use colour::{ColourSpace, HdrDisplay, HdrOutputMetadata, parse_edid_hdr};

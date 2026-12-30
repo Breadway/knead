@@ -3,9 +3,15 @@
 use std::{fmt::Debug, rc::Rc};
 
 use smithay::{
-    backend::renderer::{
-        ImportAll, ImportMem, Renderer, RendererSuper,
-        gles::{GlesError, GlesFrame, GlesRenderer, GlesTexProgram, GlesTexture, Uniform, ffi},
+    backend::{
+        allocator::{Fourcc, dmabuf::Dmabuf},
+        renderer::{
+            Bind, ExportMem, ImportAll, ImportMem, Offscreen, Renderer, RendererSuper,
+            gles::{
+                GlesError, GlesFrame, GlesRenderer, GlesTarget, GlesTexProgram, GlesTexture,
+                Uniform, ffi,
+            },
+        },
     },
     utils::{Buffer, Physical, Rectangle, Size, Transform},
 };
@@ -58,6 +64,7 @@ pub(crate) trait Gfx:
     + RendererSuper<TextureId: Clone + Send + 'static, Error: Send + Sync + 'static>
     + ImportAll
     + ImportMem
+    + Bind<Dmabuf>
     + 'static
 {
     type Shaders: Clone + Debug;
@@ -103,6 +110,25 @@ pub(crate) trait Gfx:
         damage: &[Rectangle<i32, Physical>],
         keep: [f32; 3],
     ) -> Result<(), Self::Error>;
+
+    /// Something to draw on, to one side.
+    fn canvas(
+        &mut self,
+        code: Fourcc,
+        size: Size<i32, Buffer>,
+    ) -> Result<Self::TextureId, Self::Error>;
+
+    fn onto<'a>(
+        &mut self,
+        texture: &'a mut Self::TextureId,
+    ) -> Result<Self::Framebuffer<'a>, Self::Error>;
+
+    /// Read back what was drawn: rows from the first, blue first.
+    fn pixels(
+        &mut self,
+        target: &Self::Framebuffer<'_>,
+        region: Rectangle<i32, Buffer>,
+    ) -> Result<Vec<u8>, Self::Error>;
 
     /// Get textures ready for a blur. Must happen before the frame begins.
     fn backdrop(
@@ -259,6 +285,23 @@ impl Gfx for GlesRenderer {
         // SAFETY: as above.
         frame.with_context(|gl| unsafe { gl.BlendFunc(ffi::ONE, ffi::ONE_MINUS_SRC_ALPHA) })?;
         drawn
+    }
+
+    fn canvas(&mut self, code: Fourcc, size: Size<i32, Buffer>) -> Result<GlesTexture, GlesError> {
+        self.create_buffer(code, size)
+    }
+
+    fn onto<'a>(&mut self, texture: &'a mut GlesTexture) -> Result<GlesTarget<'a>, GlesError> {
+        self.bind(texture)
+    }
+
+    fn pixels(
+        &mut self,
+        target: &GlesTarget<'_>,
+        region: Rectangle<i32, Buffer>,
+    ) -> Result<Vec<u8>, GlesError> {
+        let copy = self.copy_framebuffer(target, region, Fourcc::Argb8888)?;
+        Ok(self.map_texture(&copy)?.to_vec())
     }
 
     fn backdrop(

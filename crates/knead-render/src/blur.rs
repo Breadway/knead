@@ -244,6 +244,11 @@ impl Pipeline {
                     .draw(gl, &self.levels[level + 1], used, to, size, reach);
             }
 
+            // Or its first row and column mix with the far, unused ones.
+            gl.BindTexture(ffi::TEXTURE_2D, result.tex_id());
+            for side in [ffi::TEXTURE_WRAP_S, ffi::TEXTURE_WRAP_T] {
+                gl.TexParameteri(ffi::TEXTURE_2D, side, ffi::CLAMP_TO_EDGE as i32);
+            }
             gl.BindTexture(ffi::TEXTURE_2D, 0);
             gl.BindFramebuffer(ffi::FRAMEBUFFER, screen as u32);
             gl.Viewport(viewport[0], viewport[1], viewport[2], viewport[3]);

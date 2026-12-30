@@ -1,42 +1,42 @@
-# Experimental nested Vulkan renderer
+# Experimental Vulkan renderer
 
-Use `KNEAD_RENDERER=vulkan` with `scripts/hidden.sh` or `scripts/panel.sh`.
-The default remains GLES. The nested renderer requires a Vulkan adapter with
-128 bytes of immediate data, a BGRA8 window surface and an EGL context for
-Smithay. The selected adapter appears in the log. Initialization errors are
-reported rather than benchmarking a fallback by mistake.
+`KNEAD_RENDERER=vulkan` draws a nested window with Vulkan. The default is
+OpenGL ES, and real screens, with night light, always use it.
 
-`scene/vk.rs` translates the existing scene from front-to-back Smithay elements
-to textured and solid rectangles. `vulkan.rs` draws them back to front, in
-screen pixels with a top-left origin. A backdrop ends the current pass so it
-can sample the scene accumulated so far. Unchanged backdrops are reused.
-Windows share the scratch images, which grow in 64 pixel steps. On SDR
-surfaces that allow transfers the finished frame goes to the swapchain
-without another shading pass.
-`vulkan.wgsl` implements the decoration, filtering and colour operations. The
-working image is BGRA8 for SDR and linear BT.2020 RGBA16F for forced HDR.
-Only the presentation pass encodes linear light to PQ. As with GLES, capture
-requests draw an SDR scene. Output damage suppresses idle frames; a changed
-frame currently redraws the full scene.
+It needs Vulkan 1.3, a Wayland desktop around it, and the extensions listed in
+`vulkan/gpu.rs`. If something is missing Knead says so and stops, so that a
+measurement is never of the wrong renderer.
 
-The window and Wayland import machinery still come from Smithay's GLES winit
-backend. The Vulkan swapchain presents directly. Common 32-bit shm buffers are
-uploaded from the client pool. With dma-buf and foreign queue support the
-window advertises linear 32-bit RGB formats. `vulkan/dma.rs` imports ready
-single-plane buffers, transfers ownership around a GPU copy and holds the
-Wayland buffer through completion. Other inputs need a readable GLES
-texture and are staged as RGBA8. This can lose precision and does not
-support external-only textures. This is still a second graphics stack and
-still costs more memory than GLES alone.
-Pixel copies use Vulkan offscreen rendering and padded buffer readback. Shared
-dma-buf destinations and real screens (including night light) use GLES.
+- `gfx.rs` is what the scene asks of either renderer. Elements, damage and
+  opaque regions are the same code for both.
+- `vulkan.rs` is a Smithay `Renderer`. Draws are kept until the picture has to
+  be read, for a blur, or is done. A frame is one submission.
+- `vulkan/gpu.rs` has the device, images and memory. Apps' buffers are used
+  where they are, with any layout the driver knows. Shared memory is copied
+  only where it changed.
+- `vulkan/window.rs` has the swapchain, with the age of each picture so that
+  only the damage is drawn, and tells the desktop outside what changed.
+- `vulkan/nested.rs` is the window. Smithay's winit backend starts EGL for
+  every window. The context is dropped at once, but its libraries stay loaded.
 
-The adapter test runs without a display:
+Fences of apps' buffers are taken from and given back to the kernel
+(`DMA_BUF_IOCTL_EXPORT_SYNC_FILE` and `IMPORT_SYNC_FILE`, Linux 6.0). Explicit
+sync is not offered by Knead with either renderer.
+
+The shaders do the same sums as `shaders.rs` and `blur.rs`. They are kept
+compiled, so that a build needs no shader compiler. After a change:
 
 ```sh
-cargo test -p knead-render mixed_hdr_and_sdr -- --ignored
+cd crates/knead-render/src/vulkan
+g="glslc --target-env=vulkan1.3 -O"
+$g quad.vert -o vertex.spv; $g quad.frag -o picture.spv; $g -DSHAPE quad.frag -o shape.spv
 ```
 
-The Vulkan implementation uses wgpu, ash, libc and pollster (MIT or
-Apache-2.0) and bytemuck (Zlib, Apache-2.0 or MIT). The shader math is ported from
-Knead's own `shaders.rs` and `blur.rs`.
+This test needs a graphics card, but no display:
+
+```sh
+cargo test -p knead-render vulkan -- --ignored
+```
+
+It uses ash (MIT or Apache-2.0) and libc (MIT or Apache-2.0). No code was taken
+from another renderer.

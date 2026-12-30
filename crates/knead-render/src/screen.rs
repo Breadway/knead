@@ -18,7 +18,7 @@ use smithay::{
         },
         egl::{EGLContext, EGLDevice, EGLDisplay},
         renderer::{
-            Bind, Color32F, ExportMem, ImportDma, ImportMem, ImportMemWl, Offscreen, Texture,
+            Bind, Color32F, ExportMem, ImportDma, ImportMemWl, Offscreen, Texture,
             damage::OutputDamageTracker,
             element::Id,
             gles::{GlesRenderer, GlesTexProgram, GlesTexture},
@@ -886,13 +886,6 @@ impl Screen {
 
     pub fn import_dmabuf(&mut self, buffer: &Dmabuf) -> bool {
         self.renderer.import_dmabuf(buffer, None).is_ok()
-    }
-
-    pub(crate) fn import(&mut self, pixels: &[u8], size: (i32, i32)) -> Result<GlesTexture> {
-        let size = size.into();
-        Ok(self
-            .renderer
-            .import_memory(pixels, Fourcc::Abgr8888, size, false)?)
     }
 
     pub fn draw(
