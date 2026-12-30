@@ -8,6 +8,9 @@ publish.workspace = true
 description = "The bar and everything that rises out of it"
 
 [dependencies]
+# Tells breadd about a panic, for breadbug.
+bread-shared = { git = "https://git.breadway.dev/Breadway/bread", tag = "v0.8.0" }
+bread-utils = { git = "https://git.breadway.dev/Breadway/bread-ecosystem", tag = "v0.8.2", features = ["bread-client"] }
 anyhow.workspace = true
 # Uses the GMP, MPFR and MPC of the system.
 breadcalc-engine = { git = "https://github.com/Breadway/breadcalc", rev = "811727d4d20bd2573655cfb436b04d17650cef55" }

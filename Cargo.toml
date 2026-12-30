@@ -31,4 +31,6 @@ features = ["backend_winit", "backend_egl", "backend_drm", "backend_gbm", "backe
 [profile.release]
 lto = "thin"
 codegen-units = 1
-strip = true
+# For the names and lines in crash reports. The workflows keep a copy for the
+# symbol store and strip what is shipped.
+debug = "line-tables-only"
