@@ -1,16 +1,16 @@
 //! Runs Knead in a window on another desktop.
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{anyhow, Context, Result};
 use smithay::{
     backend::{
-        allocator::{Fourcc, dmabuf::Dmabuf, format::FormatSet},
+        allocator::{dmabuf::Dmabuf, format::FormatSet, Fourcc},
         egl::{self, EGLDevice},
         renderer::{
-            Bind, Color32F, ExportMem, ImportDma, ImportMem, ImportMemWl, Offscreen,
             damage::OutputDamageTracker,
             element::Id,
             gles::{GlesRenderer, GlesTarget, GlesTexProgram, GlesTexture},
             utils::CommitCounter,
+            Bind, Color32F, ExportMem, ImportDma, ImportMem, ImportMemWl, Offscreen,
         },
         winit::{self, WinitEventLoop, WinitGraphicsBackend},
     },
@@ -154,7 +154,29 @@ impl Nested {
             .ok()
             .and_then(|device| device.try_get_render_node().ok().flatten())
             .map(|node| node.dev_id());
-        (renderer.dmabuf_formats(), node)
+        let formats = renderer.dmabuf_formats();
+        if self.vulkan.as_ref().is_some_and(|v| v.direct()) {
+            // The Vulkan importer handles one plane. Prefer linear RGB to
+            // compressed modifiers with a separate metadata plane.
+            let linear: FormatSet = formats
+                .iter()
+                .filter(|f| {
+                    f.modifier == smithay::backend::allocator::Modifier::Linear
+                        && matches!(
+                            f.code,
+                            Fourcc::Argb8888
+                                | Fourcc::Xrgb8888
+                                | Fourcc::Abgr8888
+                                | Fourcc::Xbgr8888
+                        )
+                })
+                .copied()
+                .collect();
+            if linear.iter().next().is_some() {
+                return (linear, node);
+            }
+        }
+        (formats, node)
     }
 
     pub fn import_dmabuf(&mut self, buffer: &Dmabuf) -> bool {
@@ -228,6 +250,7 @@ impl Nested {
             );
             if result.is_err() {
                 self.damage = OutputDamageTracker::from_output(&self.output);
+                vk.invalidate();
             }
             return result;
         }

@@ -2,6 +2,7 @@
 //! backend. Smithay still imports client buffers through EGL. Read common
 //! shm formats directly and stage other changed textures through GL readback.
 
+mod dma;
 use crate::{blur::Backdrop, colour::clear_to_hdr, scene::Drawable};
 use anyhow::{Context, Result, bail, ensure};
 use smithay::{
@@ -15,7 +16,7 @@ use smithay::{
         },
         winit::WinitGraphicsBackend,
     },
-    reexports::wayland_server::protocol::{wl_buffer::WlBuffer, wl_shm::Format},
+    reexports::wayland_server::protocol::wl_shm::Format,
     utils::{Physical, Rectangle, Size},
     wayland::shm::with_buffer_contents,
 };
@@ -62,7 +63,10 @@ impl Params {
 }
 
 pub(crate) enum Source<'a> {
-    Texture(&'a GlesTexture, Option<&'a WlBuffer>),
+    Texture(
+        &'a GlesTexture,
+        Option<&'a smithay::backend::renderer::utils::Buffer>,
+    ),
     Pixels(&'a [u8]),
     Solid,
     Blur(&'a Backdrop),
@@ -87,14 +91,17 @@ struct Gpu {
 impl Gpu {
     fn new(adapter: &Adapter) -> Result<Self> {
         let timestamps = Features::TIMESTAMP_QUERY | Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
-        let (device, queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor {
-            required_features: Features::IMMEDIATES | (adapter.features() & timestamps),
-            required_limits: Limits {
-                max_immediate_size: 128,
+        let (device, queue) = dma::open(
+            adapter,
+            DeviceDescriptor {
+                required_features: Features::IMMEDIATES | (adapter.features() & timestamps),
+                required_limits: Limits {
+                    max_immediate_size: 128,
+                    ..Default::default()
+                },
                 ..Default::default()
             },
-            ..Default::default()
-        }))?;
+        )?;
         let entry = |binding, ty| BindGroupLayoutEntry {
             binding,
             ty,
@@ -211,7 +218,11 @@ impl Gpu {
         self.write(w, h, TextureFormat::Rgba8Unorm, bytes)
     }
 
-    fn shm(&self, buffer: &WlBuffer, t: &GlesTexture) -> Option<Image> {
+    fn shm(
+        &self,
+        buffer: &smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer,
+        t: &GlesTexture,
+    ) -> Option<Image> {
         let (w, h) = (t.width(), t.height());
         if w == 0 || h == 0 || w.max(h) > self.device.limits().max_texture_dimension_2d {
             return None;
@@ -467,6 +478,18 @@ impl Vulkan {
         self.timer.as_mut().map(Timer::take)
     }
 
+    pub fn invalidate(&mut self) {
+        // An abandoned encoder may contain the only copy of a new texture.
+        self.cache = Cache::default();
+    }
+
+    pub fn direct(&self) -> bool {
+        self.gpu
+            .device
+            .features()
+            .contains(Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF)
+    }
+
     pub fn current(&self, size: Size<i32, Physical>, hdr: bool) -> bool {
         self.scene.as_ref().is_some_and(|s| {
             self.config.width == size.w as u32
@@ -502,7 +525,7 @@ impl Vulkan {
         if let Some(timer) = &self.timer {
             encoder.write_timestamp(&timer.queries, 0);
         }
-        self.cache.compose(
+        let imports = self.cache.compose(
             gpu,
             &self.dummy,
             window.renderer(),
@@ -547,7 +570,7 @@ impl Vulkan {
             .as_ref()
             .map(|_| readback(gpu, &mut encoder, &scene.texture));
         let timing = self.timer.as_ref().map(|t| t.resolve(gpu, &mut encoder));
-        gpu.queue.submit([encoder.finish()]);
+        imports.submit(&gpu.queue, encoder);
         window.window().pre_present_notify();
         gpu.queue.present(output);
         if let (Some(timer), Some(buf)) = (&mut self.timer, timing) {
@@ -579,7 +602,7 @@ impl Vulkan {
         );
         let target = gpu.image(screen.w as u32, screen.h as u32, SDR);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        Cache::default().compose(
+        let imports = Cache::default().compose(
             gpu,
             &self.dummy,
             renderer,
@@ -590,7 +613,7 @@ impl Vulkan {
             clear,
         )?;
         let read = readback(gpu, &mut encoder, &target.texture);
-        gpu.queue.submit([encoder.finish()]);
+        imports.submit(&gpu.queue, encoder);
         gpu.pixels(
             read,
             (region.loc.x, region.loc.y),
@@ -611,7 +634,8 @@ impl Cache {
         elements: &[Drawable],
         scale: f64,
         clear: [f32; 4],
-    ) -> Result<()> {
+    ) -> Result<dma::Imports> {
+        let mut imports = dma::Imports::default();
         let hdr = scene.texture.format() == HDR;
         let mut old = std::mem::take(&mut self.textures);
         let mut blurs = std::mem::take(&mut self.blurs);
@@ -661,7 +685,9 @@ impl Cache {
                         .filter(|c| c.commit == commit && c.texture.tex_id() == t.tex_id())
                     {
                         c.image
-                    } else if let Some(image) = buffer.and_then(|b| gpu.shm(b, t)) {
+                    } else if let Some(image) =
+                        buffer.and_then(|b| imports.copy(gpu, encoder, b).or_else(|| gpu.shm(b, t)))
+                    {
                         image
                     } else {
                         let copy = renderer.copy_texture(
@@ -690,7 +716,7 @@ impl Cache {
             self.levels.clear();
         }
         gpu.pass(encoder, &scene.view, load, &layers);
-        Ok(())
+        Ok(imports)
     }
 }
 
