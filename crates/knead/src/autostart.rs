@@ -26,6 +26,7 @@ const TAKE_OVER: &str = "systemctl --user unset-environment HYPRLAND_INSTANCE_SI
      dbus-update-activation-environment --systemd \
      WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE KNEAD_SOCKET DISPLAY; \
      systemctl --user restart breadd; systemctl --user restart breadclipd; \
+     systemctl --user restart breadpadd; \
      systemctl --user stop xdg-desktop-portal-hyprland xdg-desktop-portal-gtk xdg-desktop-portal";
 
 impl Knead {
