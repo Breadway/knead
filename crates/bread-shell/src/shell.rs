@@ -155,6 +155,8 @@ pub struct Shell {
     kept_trouble: String,
     /// The note that is removed if it is asked for once more.
     doomed: String,
+    /// Reminders that went off and were not answered. The first is on show.
+    due: Vec<keep::Due>,
     scenes: Vec<Scene>,
     scene_trouble: String,
     shots: shot::Shots,
@@ -429,6 +431,7 @@ impl Shell {
             kept_filter: "Open",
             kept_trouble: String::new(),
             doomed: String::new(),
+            due: Vec::new(),
             to,
         };
         shell.match_screens(host)?;
@@ -447,6 +450,7 @@ impl Shell {
         shell.to.job(|| Message::Apps(find::apps()));
         shell.auto.habits = crate::habits::Habits::load();
         crate::breadd::follow(shell.to.clone());
+        keep::follow(shell.to.clone());
         shell.start_papers();
         shell.minute(host);
         shell.vitals(host);
@@ -775,14 +779,8 @@ impl Shell {
         }
         if view == "notes" {
             match keep::notes() {
-                Some(Ok(notes)) => (self.kept, self.kept_trouble) = (notes, String::new()),
-                Some(Err(why)) => self.kept_trouble = format!("The notes cannot be read: {why:#}"),
-                // Not by its bare name, which would only open this again.
-                None => {
-                    self.close(host);
-                    knead::act(json!({ "action": "exec", "command": "exec breadman" }));
-                    return;
-                }
+                Ok(notes) => (self.kept, self.kept_trouble) = (notes, String::new()),
+                Err(why) => self.kept_trouble = format!("{why:#}"),
             }
         }
         self.view = view.to_owned();
@@ -1411,7 +1409,7 @@ impl Shell {
             Ok(()) => String::new(),
             Err(why) => format!("{why:#}"),
         };
-        if let Some(Ok(notes)) = keep::notes() {
+        if let Ok(notes) = keep::notes() {
             self.kept = notes;
         }
         self.refresh(host);
@@ -1779,8 +1777,23 @@ impl Shell {
 
     /// At the end of the bar, or beside the panel if that is there.
     fn place_toast(&mut self, host: &mut HostOf) {
-        if self.showing.is_none() {
+        // A notification passes, and then the reminder is there again.
+        let due = self.due.first().filter(|_| self.showing.is_none());
+        if self.showing.is_none() && due.is_none() {
             return host.close(TOAST);
+        }
+        self.toast.set_reminds(due.is_some());
+        if let Some(due) = due {
+            let more = match self.due.len() {
+                1 => String::new(),
+                n => format!(", {} more", n - 1),
+            };
+            let when = keep::day(due.at, Local::now());
+            self.toast
+                .set_due_when(format!("Reminder, {when}{more}").into());
+            self.toast.set_due_text(due.body.as_str().into());
+            let labels = due.snooze.iter().map(|(label, _)| label.into());
+            self.toast.set_due_snooze(list(labels.collect()));
         }
         widen(&self.toast_window, TOAST_WIDTH);
         let _ = self.toast.show();
@@ -1800,10 +1813,44 @@ impl Shell {
         }
     }
 
+    /// Also when notifications are off: the user asked for this one.
+    fn remind(&mut self, host: &mut HostOf, due: keep::Due) {
+        self.due.retain(|d| d.id != due.id);
+        self.due.insert(0, due);
+        self.sound_of("timer");
+        self.place_toast(host);
+    }
+
+    fn answer_due(&mut self, host: &mut HostOf, what: &str) {
+        if self.due.is_empty() {
+            return;
+        }
+        let due = self.due.remove(0);
+        let done = match what {
+            // One that repeats has its next time already, and would lose it.
+            "done" if !due.repeats => keep::finish(&due.id, true),
+            "done" | "drop" => Ok(()),
+            n => match n.parse().ok().and_then(|n: usize| due.snooze.get(n)) {
+                Some((_, until)) => keep::snooze(&due.id, until),
+                None => Ok(()),
+            },
+        };
+        self.place_toast(host);
+        if let Err(why) = done {
+            let notice = Notice {
+                app: "Breadpad".into(),
+                title: "The reminder was not changed".into(),
+                body: format!("{why:#}"),
+                ..Notice::default()
+            };
+            self.say(host, notice);
+        }
+    }
+
     fn end_toast(&mut self, host: &mut HostOf) {
         self.showing = None;
         host.cancel(self.toast_end.take());
-        host.close(TOAST);
+        self.place_toast(host);
     }
 
     fn forget(&mut self, host: &mut HostOf, id: u32, why: u32) {
@@ -2104,6 +2151,7 @@ impl Shell {
                 self.refresh(host);
             }
             "save-note" => self.save_note(host),
+            "due" => self.answer_due(host, rest),
             "pad-timeless" => {
                 self.timeless = !self.timeless;
                 self.refresh(host);
@@ -2785,6 +2833,7 @@ impl Shell {
                 self.refresh(host);
             }
             Message::Notice(notice) => self.notice(host, notice),
+            Message::Due(due) => self.remind(host, due),
             Message::CloseNotice(id) => self.forget(host, id, 3),
             Message::Tick(tick) => match tick {
                 Tick::Minute => self.minute(host),

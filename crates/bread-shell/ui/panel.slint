@@ -1060,8 +1060,62 @@ export component Panel inherits Window {
     }
 }
 
+// A reminder that went off. It stays until it is answered.
+component Due inherits Rectangle {
+    in property <string> when;
+    in property <string> text;
+    in property <[string]> snooze;
+    VerticalLayout {
+        padding: Theme.space-tight;
+        spacing: Theme.space-wider;
+        HorizontalLayout {
+            spacing: Theme.space-wider;
+            padding-right: Theme.space-note-action;
+            Rectangle {
+                width: 36px;
+                height: 36px;
+                border-radius: Theme.radius-control;
+                background: Theme.raise2;
+                Glyph { name: "bell"; tint: Theme.accent; size: 18px; }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: Theme.space-adjacent;
+                Sub { text: root.when; overflow: elide; }
+                Heading { text: root.text; wrap: word-wrap; }
+            }
+        }
+        Button { text: "Done"; icon: "check"; primary: true; clicked => { Act.run("due:done"); } }
+        if root.snooze.length > 0: VerticalLayout {
+            spacing: Theme.space-snug;
+            Sub { text: "Remind me again"; }
+            HorizontalLayout {
+                spacing: Theme.space-snug;
+                for label[i] in root.snooze: Button { small: true; text: label; horizontal-stretch: 1; clicked => { Act.run("due:" + i); } }
+            }
+        }
+    }
+    close := Press {
+        x: parent.width - 19px - self.width / 2;
+        y: 17px - self.height / 2;
+        width: max(30px, Theme.touch-target);
+        height: self.width;
+        clicked => { Act.run("due:drop"); }
+        accessible-role: button;
+        accessible-label: "Close the reminder";
+        accessible-action-default => { Act.run("due:drop"); }
+        Glyph { name: "x"; tint: close.has-hover ? Theme.fg : Theme.mute; size: 14px; }
+        Keys { inside: true; pressed => { Act.run("due:drop"); } }
+    }
+}
+
 export component Toast inherits Window {
     in property <Note> note;
+    in property <bool> reminds;
+    in property <string> due-when;
+    in property <string> due-text;
+    in property <[string]> due-snooze;
     out property <length> tall: card.preferred-height;
     title: "Notification";
     background: transparent;
@@ -1069,6 +1123,7 @@ export component Toast inherits Window {
     card := VerticalLayout {
         width: root.width;
         padding: Theme.space-wider;
-        NoteCard { note: root.note; bare: true; }
+        if !root.reminds: NoteCard { note: root.note; bare: true; }
+        if root.reminds: Due { when: root.due-when; text: root.due-text; snooze: root.due-snooze; }
     }
 }
