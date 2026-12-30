@@ -334,6 +334,12 @@ export component Field inherits Rectangle {
     // Returns true if the key was used.
     callback key(string, bool) -> bool;
     public function take-focus() { input.focus(); }
+    // Start with a text, and go on at its end.
+    public function begin(text: string) {
+        input.text = text;
+        input.set-selection-offsets(1000000, 1000000);
+        input.focus();
+    }
     height: Theme.size-field;
     border-radius: Theme.radius-card;
     background: Theme.raise;

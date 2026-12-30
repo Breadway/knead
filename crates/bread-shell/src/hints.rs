@@ -13,7 +13,7 @@ const KNOWN: [(&str, &str); 9] = [
     ("bos-settings", "Settings"),
 ];
 
-fn capital(text: &str) -> String {
+pub fn capital(text: &str) -> String {
     let mut chars = text.chars();
     let first = chars.next().map(|c| c.to_uppercase().to_string());
     first.unwrap_or_default() + chars.as_str()

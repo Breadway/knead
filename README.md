@@ -91,11 +91,12 @@ again if it crashes. `KNEAD_SHELL` names another program, or nothing for no bar.
 | Super+Space | Search: apps, open windows, files by meaning, sums, timers, and commands after `>` |
 | Super+V | Clipboard history, from breadclip |
 | Super+U | A new note for breadpad, which works out its type and time |
+| Super+M | Notes and tasks, from breadpad |
 | Super+Shift+N, or the clock | Notifications and a calendar |
 | The bar | Control panel, Wi-Fi, Bluetooth, sound, media, system |
 
-`breadbox`, `breadclip` and `breadpad` in `binds.json` open these instead of the
-separate apps. Lua and the socket can open any of them with
+`breadbox`, `breadclip`, `breadpad` and `breadman` in `binds.json` open these
+instead of the separate apps. Notes need `breadpadd`: without it `breadman` opens. Lua and the socket can open any of them with
 `{ action = "panel", open = "control" }`.
 
 Knead draws the shape and moves it. The shell draws only what is inside, on the

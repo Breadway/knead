@@ -146,6 +146,15 @@ pub struct Shell {
     clip_filter: &'static str,
     note: String,
     note_kind: String,
+    /// The note that the pad changes, if it is not a new one.
+    changing: Option<keep::Kept>,
+    /// Its reminder is to go.
+    timeless: bool,
+    kept: Vec<keep::Kept>,
+    kept_filter: &'static str,
+    kept_trouble: String,
+    /// The note that is removed if it is asked for once more.
+    doomed: String,
     scenes: Vec<Scene>,
     scene_trouble: String,
     shots: shot::Shots,
@@ -414,6 +423,12 @@ impl Shell {
             clip_filter: "All",
             note: String::new(),
             note_kind: String::new(),
+            changing: None,
+            timeless: false,
+            kept: Vec::new(),
+            kept_filter: "Open",
+            kept_trouble: String::new(),
+            doomed: String::new(),
             to,
         };
         shell.match_screens(host)?;
@@ -748,11 +763,27 @@ impl Shell {
         }
         let known = [
             "control", "wifi", "bt", "system", "media", "clock", "find", "clip", "pad", "live",
-            "scenes", "paper", "hold", "auto", "log", "build", "peek", "share",
+            "scenes", "paper", "hold", "auto", "log", "build", "peek", "share", "notes",
         ];
         if !known.contains(&view) {
             tracing::warn!("there is no panel called {view}");
             return;
+        }
+        // Or the next new note would take the place of the one it was about.
+        if view != "pad" {
+            self.changing = None;
+        }
+        if view == "notes" {
+            match keep::notes() {
+                Some(Ok(notes)) => (self.kept, self.kept_trouble) = (notes, String::new()),
+                Some(Err(why)) => self.kept_trouble = format!("The notes cannot be read: {why:#}"),
+                // Not by its bare name, which would only open this again.
+                None => {
+                    self.close(host);
+                    knead::act(json!({ "action": "exec", "command": "exec breadman" }));
+                    return;
+                }
+            }
         }
         self.view = view.to_owned();
         self.open_on = active_screen(&self.state);
@@ -762,7 +793,9 @@ impl Shell {
             "hold" => 180.0,
             "auto" | "log" | "build" => self.bar_length(host) as f32 - 420.0,
             // High enough to have room for what is in it.
-            "find" | "clip" | "pad" | "paper" if self.upright() => host.height as f32 / 5.0,
+            "find" | "clip" | "pad" | "notes" | "paper" if self.upright() => {
+                host.height as f32 / 5.0
+            }
             _ => self.bar_length(host) as f32 / 2.0,
         });
         self.armed.clear();
@@ -780,8 +813,15 @@ impl Shell {
                 self.clips = keep::clips();
             }
             "pad" => {
-                self.note.clear();
-                self.note_kind.clear();
+                let old = self.changing.clone().unwrap_or_default();
+                (self.note, self.note_kind) = (old.body, old.kind);
+                self.timeless = false;
+                self.panel.set_pad_text(self.note.as_str().into());
+            }
+            "notes" => {
+                self.query.clear();
+                self.kept_filter = "Open";
+                self.doomed.clear();
             }
             "wifi" => {
                 self.asking.clear();
@@ -838,6 +878,7 @@ impl Shell {
         match self.view.as_str() {
             "paper" => self.close_papers(),
             "share" => self.end_share(),
+            "pad" => self.changing = None,
             _ => {}
         }
         self.view.clear();
@@ -910,6 +951,7 @@ impl Shell {
             "find" => self.fill_find(),
             "clip" => self.fill_clips(),
             "pad" => self.fill_pad(),
+            "notes" => self.fill_notes(),
             "live" => self.fill_live(),
             "scenes" => self.fill_scenes(),
             "paper" => self.fill_papers(),
@@ -1249,11 +1291,18 @@ impl Shell {
 
     fn fill_pad(&mut self) {
         let empty = self.note.trim().is_empty();
-        let note = if empty {
+        let old = self.changing.as_ref();
+        let mut note = if empty || old.is_some_and(|o| o.body == self.note.trim()) {
             keep::Note::default()
         } else {
             keep::read_note(&self.note)
         };
+        if let Some(old) = old {
+            note.time = note.time.or(old.time).filter(|_| !self.timeless);
+        }
+        self.panel.set_pad_changes(old.is_some());
+        self.panel
+            .set_pad_timed(old.is_some() && note.time.is_some());
         let kind = if self.note_kind.is_empty() {
             &note.kind
         } else {
@@ -1278,6 +1327,94 @@ impl Shell {
             None => "Press Enter to save".into(),
         };
         self.panel.set_pad_hint(hint.into());
+    }
+
+    fn notes_shown(&self) -> Vec<&keep::Kept> {
+        keep::chosen(&self.kept, self.kept_filter, &self.query)
+    }
+
+    fn fill_notes(&mut self) {
+        const ROWS: usize = 9;
+        let shown = self.notes_shown();
+        let selected = self.selected.min(shown.len().saturating_sub(1));
+        let from = selected / ROWS * ROWS;
+        let now = Local::now();
+        let rows = shown
+            .iter()
+            .enumerate()
+            .skip(from)
+            .take(ROWS)
+            .map(|(i, n)| {
+                let kind = match n.kind.as_str() {
+                    "todo" => "To do",
+                    other => other,
+                };
+                let mut said = crate::hints::capital(kind);
+                if let Some(time) = n.time.filter(|_| !n.done) {
+                    let late = if time < now { ", was due" } else { "," };
+                    said += &format!("{late} {}", keep::day(time, now));
+                }
+                if n.repeats {
+                    said += ", repeats";
+                }
+                Item {
+                    on: i == selected,
+                    note: said.into(),
+                    end: if n.id == self.doomed { "Sure?" } else { "" }.into(),
+                    ..item(
+                        n.id.clone(),
+                        if n.done { "check" } else { "" },
+                        &short(&n.body, 90),
+                    )
+                }
+            });
+        let rows = rows.collect();
+        let count = shown.len();
+        let hint = if !self.kept_trouble.is_empty() {
+            self.kept_trouble.clone()
+        } else if count > ROWS {
+            format!("{} to {} of {count}", from + 1, (from + ROWS).min(count))
+        } else {
+            String::new()
+        };
+        self.selected = selected;
+        self.panel.set_kept(renew(self.panel.get_kept(), rows));
+        self.panel.set_kept_hint(hint.into());
+        self.panel.set_kept_pages(count > ROWS);
+        let filters = ["Open", "Upcoming", "Done"].map(|f| Item {
+            on: f == self.kept_filter,
+            ..item(format!("notes-filter:{f}"), "", f)
+        });
+        self.panel
+            .set_kept_filters(renew(self.panel.get_kept_filters(), filters.to_vec()));
+    }
+
+    /// Do something to a kept note, and show what came of it.
+    fn with_kept(&mut self, host: &mut HostOf, what: &str, id: &str) {
+        let Some(note) = self.kept.iter().find(|n| n.id == id).cloned() else {
+            return;
+        };
+        let doomed = std::mem::take(&mut self.doomed);
+        let done = match what {
+            "notes-open" => {
+                self.changing = Some(note);
+                return self.open(host, "pad", Some(self.anchor));
+            }
+            "notes-done" => keep::finish(id, !note.done),
+            _ if doomed == id => keep::remove(id),
+            _ => {
+                self.doomed = id.to_owned();
+                return self.refresh(host);
+            }
+        };
+        self.kept_trouble = match done {
+            Ok(()) => String::new(),
+            Err(why) => format!("{why:#}"),
+        };
+        if let Some(Ok(notes)) = keep::notes() {
+            self.kept = notes;
+        }
+        self.refresh(host);
     }
 
     fn fill_scenes(&mut self) {
@@ -1757,6 +1894,10 @@ impl Shell {
                     self.copy_clip(host, clip);
                 }
             }
+            "notes" => {
+                let id = self.notes_shown().get(self.selected).map(|n| n.id.clone());
+                self.with_kept(host, "notes-open", &id.unwrap_or_default());
+            }
             _ => {}
         }
     }
@@ -1919,8 +2060,10 @@ impl Shell {
             "move" => {
                 let count = match self.view.as_str() {
                     "clip" => self.clips_shown().len(),
+                    "notes" => self.notes_shown().len(),
                     _ => self.hits.len(),
                 };
+                self.doomed.clear();
                 if count > 0 {
                     let step = if rest == "-1" { count - 1 } else { 1 };
                     self.selected = (self.selected + step) % count;
@@ -1961,6 +2104,37 @@ impl Shell {
                 self.refresh(host);
             }
             "save-note" => self.save_note(host),
+            "pad-timeless" => {
+                self.timeless = !self.timeless;
+                self.refresh(host);
+            }
+            "notes-filter" => {
+                self.kept_filter = match rest {
+                    "Upcoming" => "Upcoming",
+                    "Done" => "Done",
+                    _ => "Open",
+                };
+                self.selected = 0;
+                self.doomed.clear();
+                self.refresh(host);
+            }
+            "notes-page" => {
+                let count = self.notes_shown().len();
+                self.selected = match rest {
+                    "-1" => self.selected.saturating_sub(9),
+                    _ if self.selected / 9 < count.saturating_sub(1) / 9 => self.selected + 9,
+                    _ => self.selected,
+                };
+                self.refresh(host);
+            }
+            "notes-open" | "notes-done" | "notes-remove" => {
+                // The keys mean the one that is chosen.
+                let id = match rest {
+                    "" => self.notes_shown().get(self.selected).map(|n| n.id.clone()),
+                    id => Some(id.to_owned()),
+                };
+                self.with_kept(host, verb, &id.unwrap_or_default());
+            }
             "mute" => {
                 if !self.sound.muted {
                     self.did_mute(host);
@@ -2066,6 +2240,15 @@ impl Shell {
         if self.note.trim().is_empty() {
             return;
         }
+        if let Some(old) = self.changing.take() {
+            let done = keep::change(&old, &self.note, &self.note_kind, self.timeless);
+            self.open(host, "notes", Some(self.anchor));
+            if let Err(why) = done {
+                self.kept_trouble = format!("{why:#}");
+                self.refresh(host);
+            }
+            return;
+        }
         let (title, body) = match keep::save(&self.note, &self.note_kind) {
             Ok(body) => ("Saved", body),
             Err(error) => {
@@ -2095,9 +2278,10 @@ impl Shell {
                     host.later(Duration::from_millis(160), Message::Tick(Tick::Files));
                 }
             }
-            "clip" => {
+            "clip" | "notes" => {
                 self.query = text;
                 self.selected = 0;
+                self.doomed.clear();
             }
             "pad" => self.note = text,
             "shot-key" => return self.shot_key(host, false, &text),

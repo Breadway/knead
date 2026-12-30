@@ -265,7 +265,7 @@ fn rank(text: &str, query: &str) -> Option<u32> {
     (query.len() > 1 && initials.starts_with(query)).then_some(4)
 }
 
-const COMMANDS: [(&str, &str, &str, &str); 23] = [
+const COMMANDS: [(&str, &str, &str, &str); 24] = [
     (
         "Lock screen",
         "breadlock",
@@ -317,6 +317,7 @@ const COMMANDS: [(&str, &str, &str, &str); 23] = [
         "autohide",
     ),
     ("New note", "breadpad", "note", "open:pad"),
+    ("Notes and tasks", "breadpad", "check", "open:notes"),
     ("Clipboard history", "breadclip", "note", "open:clip"),
     ("Mute or unmute sound", "Sound", "mute", "mute"),
     ("Do not disturb", "Notifications", "moon", "dnd"),

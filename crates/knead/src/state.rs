@@ -1293,6 +1293,7 @@ fn in_panel(command: &str) -> Option<&'static str> {
         "breadbox" => Some("find"),
         "breadclip" => Some("clip"),
         "breadpad" => Some("pad"),
+        "breadman" => Some("notes"),
         "breadpaper library" | "breadpaper browse" => Some("paper"),
         _ => None,
     }
