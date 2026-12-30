@@ -1,11 +1,19 @@
-//! breadclip's history and breadpad's notes, in the files those apps use.
+//! breadclip's history, which its daemon is asked for, and breadpad's notes, in
+//! the file that app uses.
 
-use std::{fs, io::Write, path::PathBuf, process::Command, time::Duration};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    os::unix::net::UnixStream,
+    path::PathBuf,
+    process::Command,
+    time::Duration,
+};
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Datelike, Days, Local, NaiveTime, TimeDelta, TimeZone, Utc};
 use rusqlite::{Connection, OpenFlags, params};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::find::home;
 
@@ -27,6 +35,40 @@ pub struct Clip {
     pub pinned: bool,
 }
 
+/// Asks breadclipd. Returns nothing if it is not there or too old to be asked,
+/// and then its file is used as before.
+fn ask(request: &Value) -> Option<Result<Value>> {
+    let folder = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+    let mut stream = UnixStream::connect(folder.join("breadclip.sock")).ok()?;
+    let mut talk = || -> Result<Value> {
+        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+        stream.write_all(format!("{request}\n").as_bytes())?;
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line)?;
+        let answer: Value = serde_json::from_str(&line)?;
+        let why = answer["error"].as_str().unwrap_or("breadclipd refused");
+        anyhow::ensure!(answer["ok"] == true, "{why}");
+        Ok(answer)
+    };
+    Some(talk())
+}
+
+fn from_answer(answer: &Value, now: i64) -> Vec<Clip> {
+    let entries = answer["entries"].as_array().into_iter().flatten();
+    let clip = |e: &Value| {
+        Some(Clip {
+            id: e["id"].as_i64()?,
+            age: now - e["time"].as_i64()?,
+            kind: e["mime"].as_str()?.to_owned(),
+            text: e["text"].as_str().unwrap_or_default().to_owned(),
+            image: e["image"].as_str().map(PathBuf::from),
+            pinned: e["pinned"] == true,
+        })
+    };
+    entries.filter_map(clip).collect()
+}
+
 /// Never creates the file: that is breadclip's job.
 fn history() -> Result<Connection> {
     let db = Connection::open_with_flags(
@@ -39,6 +81,9 @@ fn history() -> Result<Connection> {
 
 pub fn clips() -> Vec<Clip> {
     let read = || -> Result<Vec<Clip>> {
+        if let Some(answer) = ask(&json!({ "type": "list", "limit": 200 })) {
+            return Ok(from_answer(&answer?, Utc::now().timestamp()));
+        }
         let db = history()?;
         let mut rows = db.prepare(
             "SELECT id, timestamp, mime_type, content, image_path, pinned FROM history
@@ -64,6 +109,9 @@ pub fn clips() -> Vec<Clip> {
 }
 
 pub fn pin(id: i64, pinned: bool) -> Result<()> {
+    if let Some(answer) = ask(&json!({ "type": "pin", "id": id, "pinned": pinned })) {
+        return answer.map(drop);
+    }
     history()?.execute(
         "UPDATE history SET pinned = ?1 WHERE id = ?2",
         params![pinned, id],
@@ -72,6 +120,9 @@ pub fn pin(id: i64, pinned: bool) -> Result<()> {
 }
 
 pub fn forget(clip: &Clip) -> Result<()> {
+    if let Some(answer) = ask(&json!({ "type": "delete", "id": clip.id })) {
+        return answer.map(drop);
+    }
     history()?.execute("DELETE FROM history WHERE id = ?1", [clip.id])?;
     if let Some(image) = &clip.image {
         let _ = fs::remove_file(image);
@@ -263,6 +314,22 @@ mod tests {
         let n = read_note(text, now);
         let time = n.time.map(|t| t.format("%d %H:%M").to_string());
         (n.body, n.kind, time)
+    }
+
+    #[test]
+    fn the_answer_of_breadclipd_is_read() {
+        let answer = json!({ "ok": true, "entries": [
+            { "id": 2, "time": 90, "mime": "text/plain", "text": "bread", "image": null, "pinned": true, "new": 1 },
+            { "id": 1, "time": 40, "mime": "image/png", "text": null, "image": "/a.png", "pinned": false },
+            { "nothing": "known" },
+        ]});
+        let clips = from_answer(&answer, 100);
+        assert_eq!(clips.len(), 2);
+        assert_eq!(
+            (clips[0].age, clips[0].text.as_str(), clips[0].pinned),
+            (10, "bread", true)
+        );
+        assert_eq!(clips[1].image, Some("/a.png".into()));
     }
 
     #[test]
