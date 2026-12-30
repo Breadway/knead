@@ -1,16 +1,16 @@
 //! Runs Knead in a window on another desktop.
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use smithay::{
     backend::{
-        allocator::{dmabuf::Dmabuf, format::FormatSet, Fourcc},
+        allocator::{Fourcc, dmabuf::Dmabuf, format::FormatSet},
         egl::{self, EGLDevice},
         renderer::{
+            Bind, Color32F, ExportMem, ImportDma, ImportMem, ImportMemWl, Offscreen,
             damage::OutputDamageTracker,
             element::Id,
             gles::{GlesRenderer, GlesTarget, GlesTexProgram, GlesTexture},
             utils::CommitCounter,
-            Bind, Color32F, ExportMem, ImportDma, ImportMem, ImportMemWl, Offscreen,
         },
         winit::{self, WinitEventLoop, WinitGraphicsBackend},
     },
@@ -101,6 +101,10 @@ impl Nested {
 
     pub(crate) fn workshop(&mut self) -> (&mut GlesRenderer, &mut SceneBuilder) {
         (self.backend.renderer(), &mut self.scene)
+    }
+
+    pub(crate) fn vulkan(&self) -> Option<&crate::vulkan::Vulkan> {
+        self.vulkan.as_ref()
     }
 
     pub(crate) fn vk_copy(
@@ -228,13 +232,14 @@ impl Nested {
                 return Ok(false);
             }
             let hdr = self.hdr && picture.is_none();
-            let elements = self.scene.build(
+            let elements = self.scene.build_for(
                 self.backend.renderer(),
                 items,
                 scale,
                 screen,
                 Rows { sign: 1, offset: 0 },
                 hdr,
+                true,
             );
             let age = usize::from(picture.is_none() && vk.current(screen, hdr));
             if self.damage.damage_output(age, &elements)?.0.is_none() {

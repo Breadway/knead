@@ -386,7 +386,6 @@ impl Gpu {
             used = p.dst;
             from = to;
         }
-        b.pipeline.borrow_mut().made += 1;
         from
     }
 }
@@ -409,6 +408,7 @@ struct BlurCache {
 
 #[derive(Default)]
 struct Cache {
+    made: u64,
     textures: HashMap<Id, Upload>,
     blurs: HashMap<Id, BlurCache>,
     levels: Vec<Image>,
@@ -480,7 +480,14 @@ impl Vulkan {
 
     pub fn invalidate(&mut self) {
         // An abandoned encoder may contain the only copy of a new texture.
-        self.cache = Cache::default();
+        self.cache = Cache {
+            made: self.cache.made,
+            ..Default::default()
+        };
+    }
+
+    pub fn blurs(&self) -> u64 {
+        self.cache.made
     }
 
     pub fn direct(&self) -> bool {
@@ -660,6 +667,7 @@ impl Cache {
                             c.image
                         }
                         other => {
+                            self.made += 1;
                             gpu.pass(encoder, &scene.view, load.take(), &layers);
                             layers.clear();
                             gpu.blur(encoder, scene, b, &mut self.levels, other.map(|c| c.image))

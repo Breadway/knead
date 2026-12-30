@@ -545,6 +545,20 @@ impl SceneBuilder {
         rows: Rows,
         hdr: bool,
     ) -> Vec<Drawable> {
+        self.build_for(renderer, items, scale, screen, rows, hdr, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_for(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        items: &[Item],
+        scale: f64,
+        screen: Size<i32, Physical>,
+        rows: Rows,
+        hdr: bool,
+        vulkan: bool,
+    ) -> Vec<Drawable> {
         let shaders = if hdr {
             self.hdr_shaders.clone()
         } else {
@@ -756,25 +770,29 @@ impl SceneBuilder {
                 (Some(blur), Some(visible))
                     if item.blur && see_through && behind && !self.blur_failed =>
                 {
-                    match backdrop(renderer, &mut self.pipeline, state, visible, blur, hdr) {
-                        Ok((pipeline, texture)) => {
-                            out.push(Drawable::Backdrop(Backdrop {
-                                id: state.blur.clone(),
-                                pipeline,
-                                texture,
-                                program: shaders.rounded.clone(),
-                                space: hdr.then_some(2.0),
-                                area: visible,
-                                shape,
-                                blur,
-                                alpha: item.alpha,
-                            }));
+                    let gles = if vulkan {
+                        None
+                    } else {
+                        match backdrop(renderer, &mut self.pipeline, state, visible, blur, hdr) {
+                            Ok((pipeline, texture)) => {
+                                Some((pipeline, texture, shaders.rounded.clone()))
+                            }
+                            Err(error) => {
+                                warn!("blur is off: {error:#}");
+                                self.blur_failed = true;
+                                continue;
+                            }
                         }
-                        Err(error) => {
-                            warn!("blur is off: {error:#}");
-                            self.blur_failed = true;
-                        }
-                    }
+                    };
+                    out.push(Drawable::Backdrop(Backdrop {
+                        id: state.blur.clone(),
+                        gles,
+                        space: hdr.then_some(2.0),
+                        area: visible,
+                        shape,
+                        blur,
+                        alpha: item.alpha,
+                    }));
                 }
                 _ => state.blurred = None,
             }

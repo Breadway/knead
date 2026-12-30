@@ -141,6 +141,11 @@ impl Display {
 
     /// How many times a blur has been made, rather than reused.
     pub fn blurs(&mut self) -> u64 {
+        if let Self::Window(window) = self
+            && let Some(vk) = window.vulkan()
+        {
+            return vk.blurs();
+        }
         both!(self, d => d.scenes().map(|(_, scene)| scene.blurs()).sum())
     }
 
@@ -178,17 +183,20 @@ impl Display {
         mut target: Target,
     ) -> Result<()> {
         let screen = self.mode(main).size;
+        let vulkan = matches!(self,Self::Window(w) if w.vulkan().is_some())
+            && matches!(target, Target::Pixels(_));
         let (renderer, scene) = self.workshop(main).context("that screen is gone")?;
         let wanted = |i: &&Item| pointer || !matches!(i, Item::Pointer(_));
         let items: Vec<Item> = items.iter().filter(wanted).cloned().collect();
         let clear = scene.effects.clear;
-        let elements = scene.build(
+        let elements = scene.build_for(
             renderer,
             &items,
             scale,
             screen,
             Rows { sign: 1, offset: 0 },
             false,
+            vulkan,
         );
         let region = Rectangle::new(corner.into(), size.into());
         if let Self::Window(window) = self

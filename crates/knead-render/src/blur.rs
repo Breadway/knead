@@ -331,9 +331,7 @@ impl Pass {
 #[derive(Debug)]
 pub(crate) struct Backdrop {
     pub id: Id,
-    pub pipeline: SharedPipeline,
-    pub texture: GlesTexture,
-    pub program: GlesTexProgram,
+    pub gles: Option<(SharedPipeline, GlesTexture, GlesTexProgram)>,
     /// The part of the window that is on screen.
     pub area: Rectangle<i32, Physical>,
     pub shape: Shape,
@@ -382,9 +380,10 @@ impl RenderElement<GlesRenderer> for Backdrop {
             // SAFETY: we are inside a frame of the renderer that made all of
             // this, so its context and framebuffer are the current ones.
             unsafe {
-                self.pipeline
+                let (pipeline, texture, _) = self.gles.as_ref().expect("GLES backdrop");
+                pipeline
                     .borrow_mut()
-                    .run(&self.texture, dst, self.shape.rows, self.blur);
+                    .run(texture, dst, self.shape.rows, self.blur);
             }
         })
     }
@@ -403,15 +402,16 @@ impl RenderElement<GlesRenderer> for Backdrop {
         if let Some(space) = self.space {
             uniforms.push(Uniform::new("space", space));
         }
+        let (_, texture, program) = self.gles.as_ref().expect("GLES backdrop");
         frame.render_texture_from_to(
-            &self.texture,
+            texture,
             src,
             dst,
             damage,
             &[],
             Transform::Normal,
             self.alpha,
-            Some(&self.program),
+            Some(program),
             &uniforms,
         )
     }
