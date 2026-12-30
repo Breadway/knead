@@ -1248,10 +1248,14 @@ impl Shell {
     }
 
     fn fill_pad(&mut self) {
-        let note = keep::read_note(&self.note, Local::now());
         let empty = self.note.trim().is_empty();
+        let note = if empty {
+            keep::Note::default()
+        } else {
+            keep::read_note(&self.note)
+        };
         let kind = if self.note_kind.is_empty() {
-            note.kind
+            &note.kind
         } else {
             &self.note_kind
         };
@@ -2062,14 +2066,8 @@ impl Shell {
         if self.note.trim().is_empty() {
             return;
         }
-        let mut note = keep::read_note(&self.note, Local::now());
-        for kind in ["todo", "reminder", "idea", "note", "question"] {
-            if self.note_kind == kind {
-                note.kind = kind;
-            }
-        }
-        let (title, body) = match keep::save(&note) {
-            Ok(()) => ("Saved", note.body),
+        let (title, body) = match keep::save(&self.note, &self.note_kind) {
+            Ok(body) => ("Saved", body),
             Err(error) => {
                 tracing::warn!("note: {error:#}");
                 ("The note was not saved properly", format!("{error}"))
