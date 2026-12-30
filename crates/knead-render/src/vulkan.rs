@@ -1,6 +1,7 @@
 //! Experimental nested compositor. Wgpu is restricted to its native Vulkan
 //! backend. Smithay still imports client buffers through EGL. Read common
-//! shm formats directly and stage other changed textures through GL readback.
+//! shm formats directly, copy ready linear dma-bufs on the GPU and stage
+//! other changed textures through GL readback.
 
 mod dma;
 use crate::{blur::Backdrop, colour::clear_to_hdr, scene::Drawable};
