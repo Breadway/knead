@@ -174,6 +174,119 @@ fn clock(word: &str) -> Option<NaiveTime> {
     NaiveTime::from_hms_opt(hour, minute, 0)
 }
 
+/// A note that breadpad has kept.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Kept {
+    pub id: String,
+    pub body: String,
+    pub kind: String,
+    /// When it reminds, with any snooze.
+    pub time: Option<DateTime<Local>>,
+    pub repeats: bool,
+    pub done: bool,
+    /// When it was finished, or else written.
+    pub since: i64,
+}
+
+fn from_notes(answer: &Value) -> Vec<Kept> {
+    let when = |v: &Value| DateTime::parse_from_rfc3339(v.as_str()?).ok();
+    let notes = answer["notes"].as_array().into_iter().flatten();
+    let kept = |n: &Value| {
+        Some(Kept {
+            id: n["id"].as_str()?.to_owned(),
+            body: n["body"].as_str()?.to_owned(),
+            kind: n["type"].as_str()?.to_owned(),
+            time: when(&n["snoozed_until"])
+                .or_else(|| when(&n["time"]))
+                .map(|t| t.with_timezone(&Local)),
+            repeats: n["rrule"].is_string(),
+            done: n["done"] == true,
+            since: when(&n["completed"])
+                .or_else(|| when(&n["created"]))
+                .map_or(0, |t| t.timestamp_millis()),
+        })
+    };
+    notes.filter_map(kept).collect()
+}
+
+/// Returns nothing if breadpadd is not there or too old.
+pub fn notes() -> Option<Result<Vec<Kept>>> {
+    let answer = ask("breadpad", &json!({ "type": "list" }))?;
+    Some(answer.map(|a| from_notes(&a)))
+}
+
+/// What is wanted, in the order to show it: what is due first, then the newest.
+pub fn chosen<'a>(notes: &'a [Kept], which: &str, query: &str) -> Vec<&'a Kept> {
+    let query = query.to_lowercase();
+    let wanted = |n: &&Kept| {
+        let right = match which {
+            "Done" => n.done,
+            "Upcoming" => !n.done && n.time.is_some(),
+            _ => !n.done,
+        };
+        right && (n.body.to_lowercase().contains(&query) || n.kind.contains(&query))
+    };
+    let mut all: Vec<&Kept> = notes.iter().filter(wanted).collect();
+    all.sort_by_key(|n| {
+        let time = n
+            .time
+            .filter(|_| !n.done)
+            .map_or(i64::MAX, |t| t.timestamp());
+        (time, -n.since)
+    });
+    all
+}
+
+/// A time in few words, to go on a sentence with.
+pub fn day(time: DateTime<Local>, now: DateTime<Local>) -> String {
+    let clock = time.format("%H:%M");
+    match (time.date_naive() - now.date_naive()).num_days() {
+        -1 => format!("yesterday at {clock}"),
+        0 => format!("today at {clock}"),
+        1 => format!("tomorrow at {clock}"),
+        2..=6 => format!("{} at {clock}", time.format("%A")),
+        _ if time.year() == now.year() => format!("{} at {clock}", time.format("%-d %B")),
+        _ => format!("{} at {clock}", time.format("%-d %B %Y")),
+    }
+}
+
+fn tell(request: &Value) -> Result<()> {
+    let answer = ask("breadpad", request).context("breadpadd is not running")??;
+    if let Some(why) = answer["warning"].as_str() {
+        anyhow::bail!("{why}");
+    }
+    Ok(())
+}
+
+pub fn finish(id: &str, done: bool) -> Result<()> {
+    tell(&json!({ "type": "done", "id": id, "done": done }))
+}
+
+pub fn remove(id: &str) -> Result<()> {
+    tell(&json!({ "type": "delete", "id": id }))
+}
+
+/// Keep a note under another text. Its time stays unless the new text has one,
+/// or `timeless` takes it away.
+pub fn change(old: &Kept, text: &str, kind: &str, timeless: bool) -> Result<()> {
+    let mut request = json!({ "type": "change", "id": old.id, "body": text.trim(), "kind": kind });
+    // The old text was read already when it was written.
+    if text.trim() != old.body {
+        let read = ask("breadpad", &json!({ "type": "read", "text": text }));
+        let read = read.context("breadpadd is not running")??;
+        if read["time"].is_string() || read["rrule"].is_string() {
+            for name in ["body", "time", "rrule"] {
+                request[name] = read[name].clone();
+            }
+        }
+    }
+    if timeless {
+        request["time"] = Value::Null;
+        request["rrule"] = Value::Null;
+    }
+    tell(&request)
+}
+
 fn from_reading(answer: &Value) -> Option<Note> {
     let time = answer["time"].as_str().map(DateTime::parse_from_rfc3339);
     Some(Note {
@@ -388,6 +501,44 @@ mod tests {
         let plain = json!({ "body": "tea", "kind": "note", "time": null });
         assert_eq!(from_reading(&plain).unwrap().time, None);
         assert_eq!(from_reading(&json!({ "ok": true })), None);
+    }
+
+    #[test]
+    fn kept_notes_are_read_and_put_in_order() {
+        let note = |id: &str, time: Value, done: bool, created: &str| {
+            json!({ "id": id, "body": id, "type": "todo", "time": time, "rrule": null,
+                "done": done, "created": created, "snoozed_until": null, "completed": null })
+        };
+        let notes = from_notes(&json!({ "notes": [
+            note("old", Value::Null, false, "2026-12-01T00:00:00Z"),
+            note("new", Value::Null, false, "2026-12-02T00:00:00Z"),
+            note("later", json!("2026-12-31T00:00:00Z"), false, "2026-12-01T00:00:00Z"),
+            note("soon", json!("2026-12-30T00:00:00Z"), false, "2026-12-01T00:00:00Z"),
+            note("finished", json!("2026-12-01T00:00:00Z"), true, "2026-12-01T00:00:00Z"),
+            json!({ "id": "from a newer version" }),
+        ]}));
+        let ids = |which, query| -> Vec<&str> {
+            chosen(&notes, which, query)
+                .iter()
+                .map(|n| n.id.as_str())
+                .collect()
+        };
+        assert_eq!(ids("Open", ""), ["soon", "later", "new", "old"]);
+        assert_eq!(ids("Upcoming", ""), ["soon", "later"]);
+        assert_eq!(ids("Done", ""), ["finished"]);
+        assert_eq!(ids("Open", "LATE"), ["later"]);
+    }
+
+    #[test]
+    fn times_are_said_in_few_words() {
+        let now = Local.with_ymd_and_hms(2026, 12, 26, 15, 0, 0).unwrap();
+        let said = |d: i64| day(now + TimeDelta::days(d), now);
+        assert_eq!(said(0), "today at 15:00");
+        assert_eq!(said(1), "tomorrow at 15:00");
+        assert_eq!(said(-1), "yesterday at 15:00");
+        assert_eq!(said(3), "Tuesday at 15:00");
+        assert_eq!(said(-9), "17 December at 15:00");
+        assert_eq!(said(10), "5 January 2027 at 15:00");
     }
 
     #[test]

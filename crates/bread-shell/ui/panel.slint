@@ -333,16 +333,108 @@ component Clip inherits VerticalLayout {
     Sub { text: "Ctrl+P pins, Delete removes"; }
 }
 
+// A kept note, with a box to tick and a way to remove it.
+component KeptRow inherits Rectangle {
+    in property <Item> item;
+    property <bool> done: item.icon == "check";
+    height: Theme.size-row;
+    border-radius: Theme.radius-row;
+    background: item.on || area.has-hover || tick.has-hover || bin.has-hover ? Theme.raise2 : transparent;
+    accessible-role: button;
+    accessible-label: item.title + ", " + item.note;
+    accessible-action-default => { Act.run("notes-open:" + item.id); }
+    area := Press { clicked => { Act.run("notes-open:" + item.id); } }
+    tick := Press {
+        x: 0;
+        width: 44px;
+        clicked => { Act.run("notes-done:" + item.id); }
+        accessible-role: checkbox;
+        accessible-label: "Done";
+        accessible-checkable: true;
+        accessible-checked: root.done;
+        accessible-action-default => { Act.run("notes-done:" + item.id); }
+        Rectangle {
+            width: 20px;
+            height: 20px;
+            border-radius: Theme.radius-mark;
+            border-width: root.done ? Theme.border-none : Theme.border-card;
+            border-color: tick.has-hover ? Theme.accent : Theme.mute;
+            background: root.done ? Theme.accent : transparent;
+            if root.done: Glyph { name: "check"; size: 14px; tint: Theme.on; }
+        }
+    }
+    VerticalLayout {
+        x: 46px;
+        width: parent.width - 46px - 44px;
+        alignment: center;
+        Words { text: item.title; overflow: elide; color: root.done ? Theme.mute : Theme.fg; }
+        Sub { text: item.note; overflow: elide; }
+    }
+    bin := Press {
+        x: parent.width - self.width;
+        width: 44px;
+        clicked => { Act.run("notes-remove:" + item.id); }
+        accessible-role: button;
+        accessible-label: item.end != "" ? "Really remove" : "Remove";
+        accessible-action-default => { Act.run("notes-remove:" + item.id); }
+        if item.end == "" && (item.on || area.has-hover || bin.has-hover): Glyph { name: "x"; size: 14px; tint: bin.has-hover ? Theme.fg : Theme.mute; }
+        if item.end != "": Sub { text: item.end; color: Theme.red; }
+    }
+}
+
+component Kept inherits VerticalLayout {
+    in property <[Item]> items;
+    in property <[Item]> filters;
+    in property <string> hint;
+    in property <bool> pages;
+    spacing: Theme.space-base;
+    Title {
+        text: "Notes";
+        for f in root.filters: Button { text: f.title; primary: f.on; small: true; clicked => { Act.run(f.id); } }
+        Button { text: "New"; icon: "note"; small: true; clicked => { Act.run("open:pad"); } }
+    }
+    Field {
+        placeholder: "Search your notes";
+        edited(text) => { Act.edit("notes", text); }
+        accepted => { Act.run("go"); }
+        key(text, control) => {
+            if (text == Key.UpArrow) { Act.run("move:-1"); return true; }
+            if (text == Key.DownArrow) { Act.run("move:1"); return true; }
+            if (text == Key.Delete && self.text == "") { Act.run("notes-remove"); return true; }
+            if (control && text == "d") { Act.run("notes-done"); return true; }
+            return false;
+        }
+        init => { self.take-focus(); }
+    }
+    VerticalLayout {
+        for item in root.items: KeptRow { item: item; }
+        if root.items.length == 0: Sub { min-height: 40px; text: "Nothing here."; }
+    }
+    HorizontalLayout {
+        spacing: Theme.space-snug;
+        Sub { text: root.hint != "" ? root.hint : "Enter changes, Ctrl+D is done, Delete removes"; horizontal-stretch: 1; overflow: elide; }
+        if root.pages: Button { text: "Back"; small: true; clicked => { Act.run("notes-page:-1"); } }
+        if root.pages: Button { text: "More"; small: true; clicked => { Act.run("notes-page:1"); } }
+    }
+}
+
 component Pad inherits VerticalLayout {
     in property <[Item]> kinds;
     in property <string> hint;
+    in property <string> text;
+    // It changes a note that is there already.
+    in property <bool> changes;
+    in property <bool> timed;
     spacing: Theme.space-wider;
-    Title { text: "New note"; }
+    Title {
+        text: root.changes ? "Change note" : "New note";
+        if root.timed: Button { text: "No reminder"; small: true; clicked => { Act.run("pad-timeless"); } }
+    }
     Field {
         placeholder: "Pack calculator at 7pm";
         edited(text) => { Act.edit("pad", text); }
         accepted => { Act.run("save-note"); }
-        init => { self.take-focus(); }
+        init => { self.begin(root.text); }
     }
     HorizontalLayout {
         spacing: Theme.space-base;
@@ -880,6 +972,13 @@ export component Panel inherits Window {
     in property <[Item]> clip-filters;
     in property <[Item]> kinds;
     in property <string> pad-hint;
+    in property <string> pad-text;
+    in property <bool> pad-changes;
+    in property <bool> pad-timed;
+    in property <[Item]> kept;
+    in property <[Item]> kept-filters;
+    in property <string> kept-hint;
+    in property <bool> kept-pages;
 
     in property <[SceneCard]> scenes;
     in property <bool> scene-can-save;
@@ -946,7 +1045,8 @@ export component Panel inherits Window {
             if root.view == "clock": Clock { notes: root.notes; month: root.month; days: root.days; quiet: root.quiet; }
             if root.view == "find": Find { groups: root.groups; query: root.query; }
             if root.view == "clip": Clip { items: root.clips; filters: root.clip-filters; }
-            if root.view == "pad": Pad { kinds: root.kinds; hint: root.pad-hint; }
+            if root.view == "pad": Pad { kinds: root.kinds; hint: root.pad-hint; text: root.pad-text; changes: root.pad-changes; timed: root.pad-timed; }
+            if root.view == "notes": Kept { items: root.kept; filters: root.kept-filters; hint: root.kept-hint; pages: root.kept-pages; }
             if root.view == "scenes": Scenes { scenes: root.scenes; can-save: root.scene-can-save; trouble: root.scene-trouble; }
             if root.view == "paper": Papers { walls: root.walls; tones: root.tones; trouble: root.wall-trouble; most: root.most; }
             if root.view == "share": Share { screens: root.share-screens; windows: root.share-windows; selected: root.share-selected; most: root.most; }
