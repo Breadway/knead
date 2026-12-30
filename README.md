@@ -96,7 +96,8 @@ again if it crashes. `KNEAD_SHELL` names another program, or nothing for no bar.
 | The bar | Control panel, Wi-Fi, Bluetooth, sound, media, system |
 
 `breadbox`, `breadclip`, `breadpad` and `breadman` in `binds.json` open these
-instead of the separate apps. Notes need `breadpadd`: without it `breadman` opens. Lua and the socket can open any of them with
+instead of the separate apps. Notes need
+`breadpadd`, and reminders that it tells of are shown under the bar. Lua and the socket can open any of them with
 `{ action = "panel", open = "control" }`.
 
 Knead draws the shape and moves it. The shell draws only what is inside, on the

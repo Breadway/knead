@@ -7,7 +7,7 @@ use std::{
     os::unix::net::UnixStream,
     path::PathBuf,
     process::Command,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result};
@@ -209,10 +209,95 @@ fn from_notes(answer: &Value) -> Vec<Kept> {
     notes.filter_map(kept).collect()
 }
 
-/// Returns nothing if breadpadd is not there or too old.
-pub fn notes() -> Option<Result<Vec<Kept>>> {
-    let answer = ask("breadpad", &json!({ "type": "list" }))?;
-    Some(answer.map(|a| from_notes(&a)))
+pub fn notes() -> Result<Vec<Kept>> {
+    let list = json!({ "type": "list" });
+    let mut answer = ask("breadpad", &list);
+    if answer.is_none() {
+        let start = ["--user", "start", "breadpadd"];
+        let _ = Command::new("systemctl").args(start).status();
+        for _ in 0..10 {
+            std::thread::sleep(Duration::from_millis(80));
+            answer = ask("breadpad", &list);
+            if answer.is_some() {
+                break;
+            }
+        }
+    }
+    let answer = answer.context("breadpadd does not run. Is breadpad up to date?")??;
+    Ok(from_notes(&answer))
+}
+
+/// A reminder that went off.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Due {
+    pub id: String,
+    pub body: String,
+    pub at: DateTime<Local>,
+    pub repeats: bool,
+    /// What a snooze is called, and until when it is.
+    pub snooze: Vec<(String, String)>,
+}
+
+fn from_due(event: &Value) -> Option<Due> {
+    let note = &event["note"];
+    let snooze = event["snooze"].as_array().into_iter().flatten();
+    let choice = |s: &Value| {
+        Some((
+            s["label"].as_str()?.to_owned(),
+            s["until"].as_str()?.to_owned(),
+        ))
+    };
+    Some(Due {
+        id: note["id"].as_str()?.to_owned(),
+        body: note["body"].as_str()?.to_owned(),
+        at: DateTime::parse_from_rfc3339(event["at"].as_str()?)
+            .ok()?
+            .with_timezone(&Local),
+        repeats: note["rrule"].is_string(),
+        snooze: snooze.filter_map(choice).collect(),
+    })
+}
+
+/// Sends on each reminder that goes off. breadpad shows no window of its own
+/// for as long as this listens.
+pub fn follow(to: crate::Sender) {
+    std::thread::spawn(move || {
+        let mut wait = 1;
+        loop {
+            let begun = Instant::now();
+            if listen(&to).is_none() {
+                return;
+            }
+            // Often only at first: both start at login.
+            if begun.elapsed() > Duration::from_secs(60) {
+                wait = 1;
+            }
+            std::thread::sleep(Duration::from_secs(wait));
+            wait = (wait * 2).min(60);
+        }
+    });
+}
+
+/// Returns nothing once the shell is gone.
+fn listen(to: &crate::Sender) -> Option<()> {
+    let folder = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)?;
+    let Ok(mut stream) = UnixStream::connect(folder.join("breadpad.sock")) else {
+        return Some(());
+    };
+    if stream.write_all(b"{\"type\":\"follow\"}\n").is_err() {
+        return Some(());
+    }
+    for line in BufReader::new(stream).lines().map_while(Result::ok) {
+        let event = serde_json::from_str(&line).unwrap_or_default();
+        if let Some(due) = from_due(&event) {
+            to.send(crate::Message::Due(due)).ok()?;
+        }
+    }
+    Some(())
+}
+
+pub fn snooze(id: &str, until: &str) -> Result<()> {
+    tell(&json!({ "type": "snooze", "id": id, "until": until }))
 }
 
 /// What is wanted, in the order to show it: what is due first, then the newest.
@@ -527,6 +612,26 @@ mod tests {
         assert_eq!(ids("Upcoming", ""), ["soon", "later"]);
         assert_eq!(ids("Done", ""), ["finished"]);
         assert_eq!(ids("Open", "LATE"), ["later"]);
+    }
+
+    #[test]
+    fn a_reminder_that_goes_off_is_read() {
+        let mut event = json!({ "event": "due", "at": "2026-12-30T09:00:00Z",
+            "note": { "id": "a1", "body": "tea", "rrule": null },
+            "snooze": [{ "label": "1 hour", "until": "2026-12-30T10:00:00Z" }] });
+        let due = from_due(&event).unwrap();
+        assert_eq!(
+            (due.id.as_str(), due.body.as_str(), due.repeats),
+            ("a1", "tea", false)
+        );
+        assert_eq!(due.at.timestamp(), 1_798_621_200);
+        assert_eq!(
+            due.snooze,
+            [("1 hour".into(), "2026-12-30T10:00:00Z".into())]
+        );
+        event["note"]["rrule"] = "RRULE:FREQ=DAILY".into();
+        assert!(from_due(&event).unwrap().repeats);
+        assert_eq!(from_due(&json!({ "ok": true })), None);
     }
 
     #[test]

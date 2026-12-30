@@ -45,6 +45,8 @@ pub enum Message {
     Breadd(Option<Vec<serde_json::Value>>),
     /// breadd saw something happen: its name, and what is known about it.
     Happened(String, serde_json::Value),
+    /// A reminder went off.
+    Due(keep::Due),
     /// A rule ran: what it did, why, and the command that takes it back.
     Ran(String, String, Option<String>),
     /// Where a recording was saved, or nothing if it failed.
