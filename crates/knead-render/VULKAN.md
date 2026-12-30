@@ -30,6 +30,7 @@ compiled, so that a build needs no shader compiler. After a change:
 cd crates/knead-render/src/vulkan
 g="glslc --target-env=vulkan1.3 -O"
 $g quad.vert -o vertex.spv; $g quad.frag -o picture.spv; $g -DSHAPE quad.frag -o shape.spv
+$g -DMERGED quad.frag -o merged.spv
 ```
 
 This test needs a graphics card, but no display:

@@ -33,7 +33,7 @@ use smithay::{
         },
     },
     reexports::wayland_server::protocol::wl_buffer::WlBuffer,
-    utils::{Buffer, Physical, Rectangle, Size, Transform},
+    utils::{Buffer, Physical, Point, Rectangle, Size, Transform},
     wayland::{
         compositor::SurfaceData,
         shm::{shm_format_to_fourcc, with_buffer_contents},
@@ -63,6 +63,7 @@ enum Op {
     Down,
     Up,
     Final,
+    Merged,
 }
 
 /// How a colour goes onto what is there.
@@ -117,6 +118,8 @@ struct Draw {
     mix: Mix,
     push: Push,
     texture: Option<VkTexture>,
+    /// The blur to draw under it.
+    behind: Option<VkTexture>,
     /// Which of the kept rectangles to draw.
     parts: std::ops::Range<usize>,
 }
@@ -159,6 +162,7 @@ pub(crate) struct Vulkan {
     picture: vk::ShaderModule,
     /// Without a texture.
     shape: vk::ShaderModule,
+    merged: vk::ShaderModule,
     imported: HashMap<WeakDmabuf, VkTexture>,
     targets: HashMap<WeakDmabuf, VkTexture>,
     formats: FormatSet,
@@ -209,6 +213,7 @@ impl Vulkan {
         let vertex = code(include_bytes!("vulkan/vertex.spv"))?;
         let picture = code(include_bytes!("vulkan/picture.spv"))?;
         let shape = code(include_bytes!("vulkan/shape.spv"))?;
+        let merged = code(include_bytes!("vulkan/merged.spv"))?;
         let edge = vk::SamplerAddressMode::CLAMP_TO_EDGE;
         let info = vk::SamplerCreateInfo::default()
             .min_filter(vk::Filter::LINEAR)
@@ -220,11 +225,14 @@ impl Vulkan {
         let (sampler, set, layout) = unsafe {
             let sampler = gpu.device.create_sampler(&info, None)?;
             let samplers = [sampler];
-            let bindings = [vk::DescriptorSetLayoutBinding::default()
-                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-                .descriptor_count(1)
-                .stage_flags(vk::ShaderStageFlags::FRAGMENT)
-                .immutable_samplers(&samplers)];
+            let bindings = [0, 1].map(|binding| {
+                vk::DescriptorSetLayoutBinding::default()
+                    .binding(binding)
+                    .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                    .descriptor_count(1)
+                    .stage_flags(vk::ShaderStageFlags::FRAGMENT)
+                    .immutable_samplers(&samplers)
+            });
             let info = vk::DescriptorSetLayoutCreateInfo::default()
                 .flags(vk::DescriptorSetLayoutCreateFlags::PUSH_DESCRIPTOR_KHR)
                 .bindings(&bindings);
@@ -256,6 +264,7 @@ impl Vulkan {
             vertex,
             picture,
             shape,
+            merged,
             imported: HashMap::new(),
             targets: HashMap::new(),
             formats,
@@ -375,6 +384,7 @@ impl Vulkan {
         }
         let fragment = match key.op {
             Op::Solid | Op::Fill | Op::Border | Op::Shadow | Op::Joined => self.shape,
+            Op::Merged => self.merged,
             _ => self.picture,
         };
         let data = [key.op as i32, i32::from(key.hdr)];
@@ -461,7 +471,7 @@ impl Vulkan {
         let commands = self.slot()?.commands;
         let mut draws = std::mem::take(&mut self.draws);
         for draw in &draws {
-            if let Some(texture) = &draw.texture {
+            for texture in draw.texture.iter().chain(&draw.behind) {
                 texture.0.turn(READABLE, &mut self.barriers);
                 self.keep(texture);
             }
@@ -489,8 +499,10 @@ impl Vulkan {
                 }
                 bound = Some(key);
             }
-            if let Some(texture) = &draw.texture {
-                self.read_from(commands, texture);
+            for (binding, texture) in (0..).zip([&draw.texture, &draw.behind]) {
+                if let Some(texture) = texture {
+                    self.read_from(commands, binding, texture);
+                }
             }
             for (i, part) in self.parts[draw.parts.clone()].iter().enumerate() {
                 draw.push.quad = floats(*part);
@@ -519,11 +531,12 @@ impl Vulkan {
         unsafe { self.gpu.device.cmd_bind_pipeline(commands, point, pipeline) };
     }
 
-    fn read_from(&self, commands: vk::CommandBuffer, texture: &VkTexture) {
+    fn read_from(&self, commands: vk::CommandBuffer, binding: u32, texture: &VkTexture) {
         let image = [vk::DescriptorImageInfo::default()
             .image_view(texture.0.view)
             .image_layout(READABLE)];
         let write = [vk::WriteDescriptorSet::default()
+            .dst_binding(binding)
             .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
             .image_info(&image)];
         let point = vk::PipelineBindPoint::GRAPHICS;
@@ -580,7 +593,7 @@ impl Vulkan {
         self.settle(commands);
         begin_pass(&self.gpu, commands, &to.0, vk::AttachmentLoadOp::DONT_CARE);
         self.use_pipeline(commands, pipeline);
-        self.read_from(commands, from);
+        self.read_from(commands, 0, from);
         // SAFETY: in a pass, with everything the pipeline reads set.
         unsafe {
             let device = &self.gpu.device;
@@ -987,6 +1000,7 @@ impl Drop for Vulkan {
             device.destroy_shader_module(self.vertex, None);
             device.destroy_shader_module(self.picture, None);
             device.destroy_shader_module(self.shape, None);
+            device.destroy_shader_module(self.merged, None);
         }
     }
 }
@@ -1022,6 +1036,8 @@ pub(crate) struct VkFrame<'frame, 'buffer> {
     size: Size<i32, Physical>,
     /// How to draw every picture, and whether the scene is HDR.
     fx: Option<(bool, Fx)>,
+    /// Nothing shows through the picture, so neither does it through a blur.
+    solid: bool,
     buffer: PhantomData<&'buffer ()>,
 }
 
@@ -1054,6 +1070,7 @@ impl VkFrame<'_, '_> {
             mix,
             push,
             texture: texture.cloned(),
+            behind: None,
             parts,
         });
     }
@@ -1078,6 +1095,77 @@ impl VkFrame<'_, '_> {
         self.add((op, hdr, mix), push, place.dst, place.damage, Some(texture));
     }
 
+    /// Draw a window together with the blur behind it, away from its corners,
+    /// so that those pixels are filled once. Returns what is left to draw.
+    fn merge(&mut self, texture: &VkTexture, place: &Place, shape: &Shape) -> Option<Vec<Area>> {
+        if !self.solid || place.src.size.is_empty() || place.dst.is_empty() {
+            return None;
+        }
+        let r = &mut *self.renderer;
+        let rect = floats(shape.rect);
+        // Its own border and shadow come in between, and leave the inside alone.
+        let around = |d: &Draw| match d.op {
+            Op::Border => d.push.rect == rect,
+            Op::Shadow => {
+                let [x, y, w, h] = d.push.rect;
+                let [a, b, c, e] = rect;
+                x <= a && y <= b && x + w >= a + c && y + h >= b + e
+            }
+            _ => false,
+        };
+        let at = r.draws.iter().rposition(|d| !around(d))?;
+        let blur = &r.draws[at];
+        let (push, fits) = (blur.push, blur.op == Op::Rounded && !blur.hdr);
+        let same = push.rect == rect && push.look[0] == shape.radius;
+        // Only a blur is dithered.
+        if !fits || !same || push.look[1] != 1.0 || push.look[2] == 0.0 {
+            return None;
+        }
+        let from = (push.place[0] as i32, push.place[1] as i32).into();
+        let moved = |mut a: Area, by: Point<i32, Physical>| {
+            a.loc += by;
+            a
+        };
+        let under = r.parts[blur.parts.clone()].iter();
+        let under: Vec<Area> = under.map(|p| moved(*p, from)).collect();
+        let to = place.dst.loc;
+        let own = place.damage.iter().map(|d| moved(*d, to));
+        let own: Vec<Area> = own.filter_map(|d| d.intersection(place.dst)).collect();
+        let inside = middle(shape, &own);
+        let both = under
+            .iter()
+            .flat_map(|u| inside.iter().filter_map(|i| i.intersection(*u)));
+        let both: Vec<Area> = both.filter(|b| !b.is_empty()).collect();
+        if both.is_empty() {
+            return None;
+        }
+        let start = r.parts.len();
+        let left = Rectangle::subtract_rects_many(under, both.iter().copied());
+        let back = Point::default() - from;
+        r.parts.extend(left.into_iter().map(|p| moved(p, back)));
+        let behind = r.draws[at].texture.clone();
+        r.draws[at].parts = start..r.parts.len();
+
+        let mut new = turned(place, texture);
+        new.look = [0.0, place.alpha, push.look[2], 0.0];
+        let (kx, ky) = (push.turn[0], push.turn[3]);
+        new.colour = [
+            kx,
+            ky,
+            push.shift[0] - push.place[0] * kx,
+            push.shift[1] - push.place[1] * ky,
+        ];
+        let back = Point::default() - to;
+        let parts: Vec<Area> = both.iter().map(|p| moved(*p, back)).collect();
+        let how = (Op::Merged, false, Mix::Replace);
+        self.add(how, new, place.dst, &parts, Some(texture));
+        if let Some(draw) = self.renderer.draws.last_mut() {
+            draw.behind = behind;
+        }
+        let rest = Rectangle::subtract_rects_many(own, both);
+        Some(rest.into_iter().map(|p| moved(p, back)).collect())
+    }
+
     fn solid(&mut self, dst: Area, damage: &[Area], colour: [f32; 4], mix: Mix) {
         let push = Push {
             colour,
@@ -1085,6 +1173,20 @@ impl VkFrame<'_, '_> {
         };
         self.add((Op::Solid, false, mix), push, dst, damage, None);
     }
+}
+
+/// The part of some areas that rounded corners do not touch.
+fn middle(shape: &Shape, areas: &[Area]) -> Vec<Area> {
+    let (r, c) = (shape.rect, shape.radius.ceil() as i32);
+    let (right, bottom) = (r.loc.x + r.size.w - c, r.loc.y + r.size.h - c);
+    let corners = [
+        (r.loc.x, r.loc.y),
+        (right, r.loc.y),
+        (r.loc.x, bottom),
+        (right, bottom),
+    ]
+    .map(|at| Rectangle::new(at.into(), (c, c).into()));
+    Rectangle::subtract_rects_many(areas.iter().filter_map(|a| a.intersection(r)), corners)
 }
 
 /// Where in the texture each pixel comes from, as Smithay works it out.
@@ -1136,6 +1238,7 @@ impl Frame for VkFrame<'_, '_> {
 
     fn clear(&mut self, colour: Color32F, at: &[Area]) -> Result<()> {
         let whole = Rectangle::from_size(self.size);
+        self.solid = colour.is_opaque();
         self.solid(whole, at, colour.components(), Mix::Replace);
         Ok(())
     }
@@ -1169,6 +1272,14 @@ impl Frame for VkFrame<'_, '_> {
         };
         if let Some((hdr, fx)) = self.fx {
             let how = (Op::Rounded, hdr, Mix::Over);
+            let rest = if hdr {
+                None
+            } else {
+                self.merge(texture, &place, &fx.shape)
+            };
+            if let Some(rest) = &rest {
+                place.damage = rest;
+            }
             self.texture(how, texture, &place, Some(&fx));
             return Ok(());
         }
@@ -1290,6 +1401,7 @@ impl Renderer for Vulkan {
             renderer: self,
             size,
             fx: None,
+            solid: false,
             buffer: PhantomData,
         })
     }

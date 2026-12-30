@@ -16,6 +16,9 @@ layout(push_constant) uniform Push {
 #ifndef SHAPE
 layout(set = 0, binding = 0) uniform sampler2D tex;
 #endif
+#ifdef MERGED
+layout(set = 0, binding = 1) uniform sampler2D behind;
+#endif
 layout(location = 0) in vec2 uv;
 layout(location = 0) out vec4 result;
 
@@ -115,7 +118,14 @@ vec4 at(float x, float y) {
 void main() {
     float radius = p.look.x;
     float alpha = p.look.y;
-#ifdef SHAPE
+#ifdef MERGED
+    // A window and the blur behind it at once, where neither is cut off.
+    // colour says where in the blur a pixel is.
+    vec4 under = textureLod(behind, gl_FragCoord.xy * p.colour.xy + p.colour.zw, 0.0);
+    under.rgb += p.look.z * noise() / 255.0;
+    vec4 over = textureLod(tex, uv, 0.0) * alpha;
+    result = over + under * (1.0 - over.a);
+#elif defined(SHAPE)
     if (OP == SOLID) {
         result = p.colour;
     } else if (OP == FILL) {
