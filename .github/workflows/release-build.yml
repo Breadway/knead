@@ -33,8 +33,12 @@ jobs:
       - name: Collect the files
         run: |
           mkdir dist
+          cp target/release/knead dist/knead.unstripped
           cp target/release/knead dist/knead-x86_64
+          strip dist/knead-x86_64
+          cp target/release/bread-shell dist/bread-shell.unstripped
           cp target/release/bread-shell dist/bread-shell-x86_64
+          strip dist/bread-shell-x86_64
           cp data/knead-session dist/knead-session-x86_64
           cp data/knead-greeter dist/knead-greeter-x86_64
           chmod +x dist/knead-session-x86_64 dist/knead-greeter-x86_64

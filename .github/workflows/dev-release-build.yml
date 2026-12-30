@@ -32,15 +32,22 @@ jobs:
           runuser -u builder -- env HOME=/home/builder cargo build --release --locked
       - name: Collect the files
         run: |
-          mkdir dist
+          mkdir dist symbols
+          cp target/release/knead target/release/bread-shell symbols/
           cp target/release/knead dist/knead-x86_64
+          strip dist/knead-x86_64
           cp target/release/bread-shell dist/bread-shell-x86_64
+          strip dist/bread-shell-x86_64
           cp data/knead-session dist/knead-session-x86_64
           cp data/knead-greeter dist/knead-greeter-x86_64
           chmod +x dist/knead-session-x86_64 dist/knead-greeter-x86_64
           tar -czf dist/knead-data.tar.gz -C data knead.desktop knead-portals.conf
           for f in dist/*-x86_64; do sha256sum "$f" | cut -d' ' -f1 > "$f.sha256"; done
           cp LICENSE bakery.toml dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: knead-dev-symbols
+          path: symbols/
       - uses: actions/upload-artifact@v4
         with:
           name: knead-dev-binaries
