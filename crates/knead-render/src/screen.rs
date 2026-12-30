@@ -139,7 +139,7 @@ struct Placed {
 /// A picture, and what is kept from one frame of it to the next.
 struct Shown {
     plan: Plan,
-    scene: SceneBuilder,
+    scene: SceneBuilder<GlesRenderer>,
 }
 
 pub struct Screen {
@@ -853,7 +853,9 @@ impl Screen {
         }
     }
 
-    pub(crate) fn scenes(&mut self) -> impl Iterator<Item = (&str, &mut SceneBuilder)> {
+    pub(crate) fn scenes(
+        &mut self,
+    ) -> impl Iterator<Item = (&str, &mut SceneBuilder<GlesRenderer>)> {
         let shown = self.shown.iter_mut();
         shown.map(|s| (s.plan.main.as_str(), &mut s.scene))
     }
@@ -861,7 +863,7 @@ impl Screen {
     pub(crate) fn workshop(
         &mut self,
         main: &str,
-    ) -> Option<(&mut GlesRenderer, &mut SceneBuilder)> {
+    ) -> Option<(&mut GlesRenderer, &mut SceneBuilder<GlesRenderer>)> {
         let shown = self.shown.iter_mut().find(|s| s.plan.main == main)?;
         Some((&mut self.renderer, &mut shown.scene))
     }
@@ -920,7 +922,7 @@ impl Screen {
             .build(&mut self.renderer, items, scale, size, ROWS, hdr);
         if let Some(tint) = self.drawn_tints.get(main) {
             // Under the pointer, which the graphics chip adds by itself.
-            let pointer = |e: &Drawable| matches!(e, Drawable::Pointer(_));
+            let pointer = |e: &Drawable<GlesRenderer>| matches!(e, Drawable::Pointer(_));
             let at = elements.iter().take_while(|e| pointer(e)).count();
             elements.insert(at, Drawable::Tint(tint.over(size)));
         }
@@ -1023,7 +1025,7 @@ impl Head {
     fn draw(
         &mut self,
         renderer: &mut GlesRenderer,
-        elements: &[Drawable],
+        elements: &[Drawable<GlesRenderer>],
         mut timer: Option<&mut GpuTimer>,
         clear: [f32; 4],
         scale: f64,
@@ -1034,7 +1036,7 @@ impl Head {
         let hdr = self.hdr && self.placed.is_none();
         let hdr_out;
         let middle;
-        let (drawn, left_out): (&[Drawable], Color32F) = if hdr {
+        let (drawn, left_out): (&[Drawable<GlesRenderer>], Color32F) = if hdr {
             let program = final_program.context("no HDR shader")?;
             if self.hdr_target.is_none() {
                 self.hdr_target = Some(HdrTarget {
@@ -1140,10 +1142,10 @@ impl Placed {
     fn draw(
         &mut self,
         renderer: &mut GlesRenderer,
-        elements: &[Drawable],
+        elements: &[Drawable<GlesRenderer>],
         (w, h): (i32, i32),
         clear: [f32; 4],
-    ) -> Result<Drawable> {
+    ) -> Result<Drawable<GlesRenderer>> {
         let changed = {
             let mut target = renderer.bind(&mut self.texture)?;
             let age = usize::from(self.commit != CommitCounter::default());
@@ -1168,8 +1170,7 @@ impl Placed {
             // the other way.
             transform: self.turn.invert(),
             alpha: 1.0,
-            rounded: None,
-            space: None,
+            fx: None,
         }))
     }
 }

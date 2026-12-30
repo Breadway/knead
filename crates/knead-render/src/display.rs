@@ -97,7 +97,7 @@ impl Display {
         }
     }
 
-    fn scene(&mut self, main: &str) -> Option<&mut SceneBuilder> {
+    fn scene(&mut self, main: &str) -> Option<&mut SceneBuilder<GlesRenderer>> {
         match self {
             Self::Window(window) => window.scenes().next().map(|(_, scene)| scene),
             Self::Screen(screen) => {
@@ -141,11 +141,6 @@ impl Display {
 
     /// How many times a blur has been made, rather than reused.
     pub fn blurs(&mut self) -> u64 {
-        if let Self::Window(window) = self
-            && let Some(vk) = window.vulkan()
-        {
-            return vk.blurs();
-        }
         both!(self, d => d.scenes().map(|(_, scene)| scene.blurs()).sum())
     }
 
@@ -163,7 +158,10 @@ impl Display {
         both!(self, d => d.dmabuf_formats())
     }
 
-    fn workshop(&mut self, main: &str) -> Option<(&mut GlesRenderer, &mut SceneBuilder)> {
+    fn workshop(
+        &mut self,
+        main: &str,
+    ) -> Option<(&mut GlesRenderer, &mut SceneBuilder<GlesRenderer>)> {
         match self {
             Self::Window(window) => Some(window.workshop()),
             Self::Screen(screen) => screen.workshop(main),
@@ -180,33 +178,21 @@ impl Display {
         pointer: bool,
         corner: (i32, i32),
         size: (i32, i32),
-        mut target: Target,
+        target: Target,
     ) -> Result<()> {
         let screen = self.mode(main).size;
-        let vulkan = matches!(self,Self::Window(w) if w.vulkan().is_some())
-            && matches!(target, Target::Pixels(_));
         let (renderer, scene) = self.workshop(main).context("that screen is gone")?;
         let wanted = |i: &&Item| pointer || !matches!(i, Item::Pointer(_));
         let items: Vec<Item> = items.iter().filter(wanted).cloned().collect();
         let clear = scene.effects.clear;
-        let elements = scene.build_for(
+        let elements = scene.build(
             renderer,
             &items,
             scale,
             screen,
             Rows { sign: 1, offset: 0 },
             false,
-            vulkan,
         );
-        let region = Rectangle::new(corner.into(), size.into());
-        if let Self::Window(window) = self
-            && let Target::Pixels(out) = &mut target
-            && let Some(result) = window.vk_copy(&elements, scale, region, screen)
-        {
-            **out = result?;
-            return Ok(());
-        }
-        let (renderer, _) = self.workshop(main).context("that screen is gone")?;
         copy(renderer, elements, scale, corner, size, target, clear)
     }
 
@@ -220,20 +206,11 @@ impl Display {
         pointer: Option<&Pointer>,
         scale: f64,
         size: (i32, i32),
-        mut target: Target,
+        target: Target,
     ) -> Result<()> {
         let (renderer, scene) = self.workshop(main).context("no screen is on")?;
         let clear = scene.effects.clear;
         let elements = scene.alone(renderer, surface, geometry, pointer, scale);
-        let region = Rectangle::from_size(size.into());
-        if let Self::Window(window) = self
-            && let Target::Pixels(out) = &mut target
-            && let Some(result) = window.vk_copy(&elements, scale, region, region.size)
-        {
-            **out = result?;
-            return Ok(());
-        }
-        let (renderer, _) = self.workshop(main).context("no screen is on")?;
         copy(renderer, elements, scale, (0, 0), size, target, clear)
     }
 

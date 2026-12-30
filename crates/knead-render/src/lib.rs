@@ -7,6 +7,7 @@ mod blur;
 mod colour;
 mod copy;
 mod display;
+mod gfx;
 mod nested;
 mod pointers;
 mod scene;
@@ -15,7 +16,6 @@ mod shaders;
 mod text;
 mod timer;
 mod tint;
-mod vulkan;
 
 pub use blur::Blur;
 pub use colour::{ColourSpace, HdrDisplay, HdrOutputMetadata, parse_edid_hdr};

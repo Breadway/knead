@@ -13,8 +13,3 @@ anyhow.workspace = true
 smithay.workspace = true
 tracing.workspace = true
 xcursor = "0.3"
-wgpu = { version = "30", default-features = false, features = ["std", "vulkan", "wgsl"] }
-pollster = "0.4"
-bytemuck = { version = "1", features = ["derive"] }
-ash = { version = "0.38", default-features = false, features = ["std"] }
-libc = "0.2"

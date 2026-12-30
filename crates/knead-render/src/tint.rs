@@ -5,12 +5,13 @@ use anyhow::{Context, Result};
 use smithay::{
     backend::renderer::{
         element::{Element, Id, RenderElement},
-        gles::{GlesError, GlesFrame, GlesRenderer, ffi},
         utils::CommitCounter,
     },
     reexports::drm::control::{Device, crtc},
     utils::{Buffer, Physical, Rectangle, Scale, Size, user_data::UserDataMap},
 };
+
+use crate::gfx::Gfx;
 
 /// How much of each colour goes into each, row by row.
 pub type Matrix = [f64; 9];
@@ -96,23 +97,17 @@ impl Element for Tint {
     }
 }
 
-impl RenderElement<GlesRenderer> for Tint {
+impl<R: Gfx> RenderElement<R> for Tint {
     fn draw(
         &self,
-        frame: &mut GlesFrame<'_, '_>,
+        frame: &mut R::Frame<'_, '_>,
         _: Rectangle<f64, Buffer>,
         dst: Rectangle<i32, Physical>,
         damage: &[Rectangle<i32, Physical>],
         _: &[Rectangle<i32, Physical>],
         _: Option<&UserDataMap>,
-    ) -> Result<(), GlesError> {
-        // SAFETY: only the way colours are mixed changes, and it is put back.
-        frame.with_context(|gl| unsafe { gl.BlendFunc(ffi::DST_COLOR, ffi::ZERO) })?;
-        let [r, g, b] = self.keep;
-        let drawn = frame.draw_solid(dst, damage, [r, g, b, 1.0].into());
-        // SAFETY: as above.
-        frame.with_context(|gl| unsafe { gl.BlendFunc(ffi::ONE, ffi::ONE_MINUS_SRC_ALPHA) })?;
-        drawn
+    ) -> Result<(), R::Error> {
+        R::tint(frame, dst, damage, self.keep)
     }
 }
 

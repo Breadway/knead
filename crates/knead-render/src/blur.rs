@@ -13,17 +13,17 @@ use smithay::{
         renderer::{
             Offscreen, Texture,
             element::{Element, Id, RenderElement},
-            gles::{
-                Capability, GlesError, GlesFrame, GlesRenderer, GlesTexProgram, GlesTexture,
-                Uniform, ffi,
-            },
+            gles::{Capability, GlesError, GlesRenderer, GlesTexture, ffi},
             utils::CommitCounter,
         },
     },
     utils::{Buffer, Physical, Rectangle, Scale, Size, Transform, user_data::UserDataMap},
 };
 
-use crate::shaders::{Rows, Shape};
+use crate::{
+    gfx::{Fx, Gfx, Place},
+    shaders::Rows,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Blur {
@@ -33,7 +33,7 @@ pub struct Blur {
     pub passes: usize,
 }
 
-const MAX_PASSES: usize = 5;
+pub(crate) const MAX_PASSES: usize = 5;
 /// Textures grow in steps of this, so resizing a window does not make a new
 /// one every frame.
 const STEP: i32 = 128;
@@ -98,7 +98,7 @@ pub(crate) type SharedPipeline = Rc<RefCell<Pipeline>>;
 
 type Pixels = Size<i32, Physical>;
 
-fn shrink(size: Pixels, times: usize) -> Pixels {
+pub(crate) fn shrink(size: Pixels, times: usize) -> Pixels {
     let by = 1 << times;
     ((size.w + by - 1) / by, (size.h + by - 1) / by).into()
 }
@@ -182,7 +182,7 @@ impl Pipeline {
     /// # Safety
     /// The context these textures belong to must be current, with the frame's
     /// framebuffer bound.
-    unsafe fn run(
+    pub unsafe fn run(
         &mut self,
         result: &GlesTexture,
         area: Rectangle<i32, Physical>,
@@ -328,20 +328,19 @@ impl Pass {
 }
 
 /// The blurred picture behind one window.
-#[derive(Debug)]
-pub(crate) struct Backdrop {
+pub(crate) struct Backdrop<R: Gfx> {
     pub id: Id,
-    pub gles: Option<(SharedPipeline, GlesTexture, GlesTexProgram)>,
+    pub blurs: R::Blurs,
+    pub texture: R::TextureId,
+    pub shaders: R::Shaders,
     /// The part of the window that is on screen.
     pub area: Rectangle<i32, Physical>,
-    pub shape: Shape,
-    /// Present when drawn in an HDR scene: how its pixels count colour.
-    pub space: Option<f32>,
+    pub fx: Fx,
     pub blur: Blur,
     pub alpha: f32,
 }
 
-impl Element for Backdrop {
+impl<R: Gfx> Element for Backdrop<R> {
     fn id(&self) -> &Id {
         &self.id
     }
@@ -368,51 +367,34 @@ impl Element for Backdrop {
     }
 }
 
-impl RenderElement<GlesRenderer> for Backdrop {
+impl<R: Gfx> RenderElement<R> for Backdrop<R> {
     fn capture_framebuffer(
         &self,
-        frame: &mut GlesFrame<'_, '_>,
+        frame: &mut R::Frame<'_, '_>,
         _: Rectangle<f64, Buffer>,
         dst: Rectangle<i32, Physical>,
         _: &UserDataMap,
-    ) -> Result<(), GlesError> {
-        frame.with_context(|_| {
-            // SAFETY: we are inside a frame of the renderer that made all of
-            // this, so its context and framebuffer are the current ones.
-            unsafe {
-                let (pipeline, texture, _) = self.gles.as_ref().expect("GLES backdrop");
-                pipeline
-                    .borrow_mut()
-                    .run(texture, dst, self.shape.rows, self.blur);
-            }
-        })
+    ) -> Result<(), R::Error> {
+        let rows = self.fx.shape.rows;
+        R::capture(frame, &self.blurs, &self.texture, dst, rows, self.blur)
     }
 
     fn draw(
         &self,
-        frame: &mut GlesFrame<'_, '_>,
+        frame: &mut R::Frame<'_, '_>,
         src: Rectangle<f64, Buffer>,
         dst: Rectangle<i32, Physical>,
         damage: &[Rectangle<i32, Physical>],
         _: &[Rectangle<i32, Physical>],
         _: Option<&UserDataMap>,
-    ) -> Result<(), GlesError> {
-        let mut uniforms = self.shape.uniforms();
-        uniforms.push(Uniform::new("dither", 1.0f32));
-        if let Some(space) = self.space {
-            uniforms.push(Uniform::new("space", space));
-        }
-        let (_, texture, program) = self.gles.as_ref().expect("GLES backdrop");
-        frame.render_texture_from_to(
-            texture,
+    ) -> Result<(), R::Error> {
+        let place = Place {
             src,
             dst,
             damage,
-            &[],
-            Transform::Normal,
-            self.alpha,
-            Some(program),
-            &uniforms,
-        )
+            transform: Transform::Normal,
+            alpha: self.alpha,
+        };
+        R::picture(frame, &self.texture, place, Some((&self.shaders, &self.fx)))
     }
 }

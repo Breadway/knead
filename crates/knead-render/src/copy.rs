@@ -27,7 +27,7 @@ pub enum Target<'a> {
 /// Draw the part of a picture that starts at `corner`.
 pub(crate) fn copy(
     renderer: &mut GlesRenderer,
-    elements: Vec<Drawable>,
+    elements: Vec<Drawable<GlesRenderer>>,
     scale: f64,
     corner: (i32, i32),
     size: (i32, i32),
