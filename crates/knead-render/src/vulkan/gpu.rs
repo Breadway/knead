@@ -205,7 +205,7 @@ impl Gpu {
                     has.iter()
                         .any(|e| e.extension_name_as_c_str().is_ok_and(|e| e == *n))
                 };
-                new && NEEDED.iter().all(|n| known(n))
+                new && NEEDED.iter().all(known)
             };
             let mut found = instance.enumerate_physical_devices()?;
             found.retain(fits);

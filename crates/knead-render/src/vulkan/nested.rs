@@ -36,7 +36,7 @@ impl From<GlesRenderer> for Vulkan {
 
 /// Only here because Smithay asks for it. `Chain` has the window's pictures.
 impl Bind<EGLSurface> for Vulkan {
-    fn bind<'a>(&mut self, _: &'a mut EGLSurface) -> gpu::Result<super::VkTexture> {
+    fn bind(&mut self, _: &mut EGLSurface) -> gpu::Result<super::VkTexture> {
         Err(gpu::Error::Cannot("draw with EGL"))
     }
 }

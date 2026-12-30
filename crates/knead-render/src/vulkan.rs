@@ -1300,7 +1300,7 @@ impl Renderer for Vulkan {
 }
 
 impl Bind<Dmabuf> for Vulkan {
-    fn bind<'a>(&mut self, target: &'a mut Dmabuf) -> Result<VkTexture> {
+    fn bind(&mut self, target: &mut Dmabuf) -> Result<VkTexture> {
         self.target(target)
     }
 
@@ -1560,7 +1560,7 @@ impl Gfx for Vulkan {
         VkTexture::new(&self.gpu, code, size, CANVAS)
     }
 
-    fn onto<'a>(&mut self, texture: &'a mut VkTexture) -> Result<VkTexture> {
+    fn onto(&mut self, texture: &mut VkTexture) -> Result<VkTexture> {
         Ok(texture.clone())
     }
 
