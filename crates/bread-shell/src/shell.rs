@@ -157,6 +157,8 @@ pub struct Shell {
     doomed: String,
     /// Reminders that went off and were not answered. The first is on show.
     due: Vec<keep::Due>,
+    /// The apps that the user was asked to report, when, and with which notice.
+    asked: Vec<(String, Instant, u32)>,
     scenes: Vec<Scene>,
     scene_trouble: String,
     shots: shot::Shots,
@@ -432,6 +434,7 @@ impl Shell {
             kept_trouble: String::new(),
             doomed: String::new(),
             due: Vec::new(),
+            asked: Vec::new(),
             to,
         };
         shell.match_screens(host)?;
@@ -1847,6 +1850,45 @@ impl Shell {
         }
     }
 
+    /// Ask whether to report a bread app that crashed or hangs. Nothing is sent
+    /// before the user has seen the report and agreed.
+    fn offer_report(&mut self, host: &mut HostOf, event: &str, app: &str) {
+        let Some(name) = crate::hints::bread_app(app) else {
+            return;
+        };
+        // One that crashes over and over asks once in a while.
+        let again = Duration::from_secs(10 * 60);
+        let asked = |(of, at, _): &(String, Instant, u32)| of == app && at.elapsed() < again;
+        if self.asked.iter().any(asked) {
+            return;
+        }
+        let title = match event {
+            "bread.bug.freeze" => format!("{name} does not respond"),
+            _ => format!("{name} crashed"),
+        };
+        let notice = Notice {
+            app: "Problem".into(),
+            title,
+            body: "A report helps to fix it. You see all of it before it is sent.".into(),
+            actions: vec![
+                (format!("report:{app}"), "Report".into()),
+                ("later".into(), "Not now".into()),
+            ],
+            ..Notice::default()
+        };
+        self.say(host, notice);
+        self.asked.retain(|(of, ..)| of != app);
+        self.asked.push((app.to_owned(), Instant::now(), self.next));
+    }
+
+    /// An app that hung goes on, so there is no need to ask.
+    fn withdraw_report(&mut self, host: &mut HostOf, app: &str) {
+        let asked = self.asked.iter().find(|(of, ..)| of == app);
+        if let Some(id) = asked.map(|(.., id)| *id) {
+            self.forget(host, id, 3);
+        }
+    }
+
     fn end_toast(&mut self, host: &mut HostOf) {
         self.showing = None;
         host.cancel(self.toast_end.take());
@@ -1886,6 +1928,7 @@ impl Shell {
                     Some(("undo", command)) => {
                         knead::act(json!({ "action": "exec", "command": command }));
                     }
+                    Some(("report", app)) => launch(&["breadbug-launch", "--app", app]),
                     Some((what, path)) => {
                         self.forget(host, id, 2);
                         return self.with_shot(host, what, Path::new(path));
@@ -2735,6 +2778,12 @@ impl Shell {
                     "bread.terminal.command.finished" => {
                         let code = data["exit_code"].as_i64().unwrap_or(0);
                         self.command_finished(host, command, code);
+                    }
+                    "bread.bug.panic" | "bread.bug.crash" | "bread.bug.freeze" => {
+                        self.offer_report(host, &event, data["app"].as_str().unwrap_or(""));
+                    }
+                    "bread.bug.recovered" => {
+                        self.withdraw_report(host, data["app"].as_str().unwrap_or(""));
                     }
                     _ => self.happened(&event),
                 }

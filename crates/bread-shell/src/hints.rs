@@ -13,6 +13,25 @@ const KNOWN: [(&str, &str); 9] = [
     ("bos-settings", "Settings"),
 ];
 
+/// What breadd's name for a bread app is to people. Nothing for a name that
+/// cannot be one, since it becomes a part of a command.
+pub fn bread_app(id: &str) -> Option<String> {
+    let known = match id {
+        "" => return None,
+        "knead" => "The desktop",
+        "shell" => "The bar",
+        "calc" => "Calculator",
+        "edit" => "Text Editor",
+        "bin" => "Files",
+        "settings" => "Settings",
+        "help" => "Help",
+        "bakery" | "breadd" => id,
+        _ if id.bytes().all(|b| b.is_ascii_lowercase()) => return Some(format!("bread{id}")),
+        _ => return None,
+    };
+    Some(known.to_owned())
+}
+
 pub fn capital(text: &str) -> String {
     let mut chars = text.chars();
     let first = chars.next().map(|c| c.to_uppercase().to_string());
@@ -72,6 +91,15 @@ pub fn say(label: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bread_apps_have_names() {
+        assert_eq!(bread_app("clip").as_deref(), Some("breadclip"));
+        assert_eq!(bread_app("edit").as_deref(), Some("Text Editor"));
+        assert_eq!(bread_app("a; rm"), None);
+        assert_eq!(bread_app("--help"), None);
+        assert_eq!(bread_app(""), None);
+    }
 
     #[test]
     fn every_shortcut_says_what_it_does() {
