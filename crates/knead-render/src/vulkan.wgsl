@@ -70,7 +70,7 @@ fn sample_at(xy: vec2f) -> vec4f {
 }
 
 fn tap(xy: vec2f, x: f32, y: f32) -> vec4f {
-    return sample_at(xy + vec2f(x,y)*p.extra.x);
+    return sample_at(clamp(xy + vec2f(x,y)*p.extra.x,vec2f(0.5),p.src.zw-0.5));
 }
 
 @fragment fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
@@ -95,6 +95,7 @@ fn tap(xy: vec2f, x: f32, y: f32) -> vec4f {
     var c = p.colour;
     switch u32(p.style.x) {
         case 0u: {
+            if p.extra.z > 0. { xy = clamp(xy,vec2f(0.5),p.src.zw-0.5); }
             c = sample_at(xy);
             if p.extra.w > 0. { c.a = 1.; }
             if p.style.w < 0. { c += vec4f(vec3f(noise*p.extra.z/255.),0.); }

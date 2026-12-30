@@ -316,7 +316,14 @@ impl Gpu {
         }
     }
 
-    fn blur(&self, encoder: &mut CommandEncoder, scene: &Image, b: &Backdrop) -> Image {
+    fn blur(
+        &self,
+        encoder: &mut CommandEncoder,
+        scene: &Image,
+        b: &Backdrop,
+        levels: &mut Vec<Image>,
+        previous: Option<Image>,
+    ) -> Image {
         let n = b.blur.passes.clamp(1, 5);
         let size = |level: usize| {
             let by = 2u32 << level;
@@ -325,28 +332,47 @@ impl Gpu {
                 (b.area.size.h as u32).div_ceil(by),
             )
         };
+        // Reuse the downsample chain on the way up. Only the last pass
+        // goes to a window's own image. Its neighbours share the scratch.
+        let format = scene.texture.format();
+        let fits = |image: &Image, w: u32, h: u32| {
+            let t = &image.texture;
+            t.format() == format
+                && t.width() >= w
+                && t.height() >= h
+                && t.width() <= w * 2 + 64
+                && t.height() <= h * 2 + 64
+        };
+        let reserve =
+            |w: u32, h: u32| self.image(w.next_multiple_of(64), h.next_multiple_of(64), format);
+        let (w, h) = size(0);
+        let result = previous
+            .filter(|t| fits(t, w, h))
+            .unwrap_or_else(|| reserve(w, h));
         let mut from = scene.clone();
-        for level in (0..=n).chain((0..n).rev()) {
+        let mut used = [0.; 4];
+        for (step, level) in (0..=n).chain((0..n).rev()).enumerate() {
             let (w, h) = size(level);
-            let to = self.image(w, h, scene.texture.format());
+            let to = if step == 2 * n {
+                result.clone()
+            } else {
+                if levels.len() == level {
+                    levels.push(reserve(w, h));
+                } else if !fits(&levels[level], w, h) {
+                    levels[level] = reserve(w, h);
+                }
+                levels[level].clone()
+            };
             let mut p = Params::new(Rect::from_size((w as i32, h as i32).into()), 1., false);
             if from.texture == scene.texture {
                 p.src = Params::new(b.area, 1., false).dst;
             } else {
-                p.src = [
-                    0.,
-                    0.,
-                    from.texture.width() as f32,
-                    from.texture.height() as f32,
-                ];
-                p.style[0] = if w < from.texture.width() || h < from.texture.height() {
-                    5.
-                } else {
-                    6.
-                };
+                p.src = used;
+                p.style[0] = if step <= n { 5. } else { 6. };
                 p.extra[0] = (b.blur.size * 0.5).clamp(0.5, 8.) as f32;
             }
             self.pass(encoder, &to.view, Some([0.; 4]), &[(p, from)]);
+            used = p.dst;
             from = to;
         }
         b.pipeline.borrow_mut().made += 1;
@@ -374,6 +400,7 @@ struct BlurCache {
 struct Cache {
     textures: HashMap<Id, Upload>,
     blurs: HashMap<Id, BlurCache>,
+    levels: Vec<Image>,
 }
 
 pub(crate) struct Vulkan {
@@ -414,6 +441,13 @@ impl Vulkan {
             "need a BGRA8 Vulkan surface"
         );
         config.format = SDR;
+        if surface
+            .get_capabilities(&adapter)
+            .usages
+            .contains(TextureUsages::COPY_DST)
+        {
+            config.usage |= TextureUsages::COPY_DST;
+        }
         config.present_mode = PresentMode::AutoNoVsync;
         let gpu = Gpu::new(&adapter)?;
         let dummy = gpu.upload(1, 1, &[255; 4])?;
@@ -489,16 +523,26 @@ impl Vulkan {
             }
             error => bail!("Vulkan acquisition failed: {error:?}"),
         };
-        let mut p = Params::new(Rect::from_size(size), 1., false);
-        if hdr {
-            p.style[0] = 7.;
+        // The SDR scene already has the swapchain format. Only HDR needs
+        // another shading pass, unless the window refuses transfer writes.
+        if !hdr && self.config.usage.contains(TextureUsages::COPY_DST) {
+            encoder.copy_texture_to_texture(
+                scene.texture.as_image_copy(),
+                output.texture.as_image_copy(),
+                scene.texture.size(),
+            );
+        } else {
+            let mut p = Params::new(Rect::from_size(size), 1., false);
+            if hdr {
+                p.style[0] = 7.;
+            }
+            gpu.pass(
+                &mut encoder,
+                &output.texture.create_view(&Default::default()),
+                Some([0.; 4]),
+                &[(p, scene.clone())],
+            );
         }
-        gpu.pass(
-            &mut encoder,
-            &output.texture.create_view(&Default::default()),
-            Some([0.; 4]),
-            &[(p, scene.clone())],
-        );
         let read = picture
             .as_ref()
             .map(|_| readback(gpu, &mut encoder, &scene.texture));
@@ -581,17 +625,21 @@ impl Cache {
             let image = match source {
                 Source::Solid => dummy.clone(),
                 Source::Blur(b) => {
-                    let image = if let Some(c) = blurs.remove(id).filter(|c| {
-                        c.clear == clear
-                            && c.area == b.area
-                            && c.blur == b.blur
-                            && c.behind == stamps
-                    }) {
-                        c.image
-                    } else {
-                        gpu.pass(encoder, &scene.view, load.take(), &layers);
-                        layers.clear();
-                        gpu.blur(encoder, scene, b)
+                    let previous = blurs.remove(id);
+                    let image = match previous {
+                        Some(c)
+                            if c.clear == clear
+                                && c.area == b.area
+                                && c.blur == b.blur
+                                && c.behind == stamps =>
+                        {
+                            c.image
+                        }
+                        other => {
+                            gpu.pass(encoder, &scene.view, load.take(), &layers);
+                            layers.clear();
+                            gpu.blur(encoder, scene, b, &mut self.levels, other.map(|c| c.image))
+                        }
                     };
                     self.blurs.insert(
                         id.clone(),
@@ -637,6 +685,9 @@ impl Cache {
             };
             stamps.push(Stamp(id.clone(), commit, p));
             layers.push((p, image));
+        }
+        if self.blurs.is_empty() {
+            self.levels.clear();
         }
         gpu.pass(encoder, &scene.view, load, &layers);
         Ok(())
