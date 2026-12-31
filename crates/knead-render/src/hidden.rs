@@ -106,7 +106,8 @@ impl Hidden {
         self.renderer.import_dmabuf(buffer, None).is_ok()
     }
 
-    /// Fill `picture` if there is one, with rows from the top, blue first.
+    /// Fill `picture` if there is one, without the pointer, with rows from the
+    /// top, blue first.
     /// Always returns false, since no display shows it.
     pub fn draw(
         &mut self,
@@ -118,10 +119,12 @@ impl Hidden {
             return Ok(false);
         };
         let rows = Rows { sign: 1, offset: 0 };
+        let pointer = |i: &&Item| matches!(i, Item::Pointer(_));
+        let items: Vec<Item> = items.iter().filter(|i| !pointer(i)).cloned().collect();
         let renderer = &mut self.renderer;
         let elements = self
             .scene
-            .build(renderer, items, scale, self.size, rows, false);
+            .build(renderer, &items, scale, self.size, rows, false);
         let mut pixels = Vec::new();
         copy(
             renderer,

@@ -1,5 +1,6 @@
 //! Knead, the Bread OS compositor.
 
+mod agents;
 mod aim;
 mod apart;
 mod asks;
@@ -8,8 +9,10 @@ mod away;
 mod capture;
 mod colour;
 mod desk;
+mod desk_command;
 mod focus;
 mod handlers;
+mod hands;
 mod input;
 mod ipc;
 mod keeper;
@@ -50,7 +53,7 @@ use smithay::reexports::{
     wayland_server::Display,
 };
 
-use state::Knead;
+use state::{Home, Knead};
 
 const USAGE: &str = "Usage:
   knead [--quit-after SECONDS] [COMMAND...]
@@ -62,6 +65,7 @@ const USAGE: &str = "Usage:
                        when it does. For greetd: see data/knead-greeter
   knead msg JSON       Send one request to a running Knead
   knead screen on|off  Turn every screen on or off
+  knead desk ...       Desktops for agents and scripts: see knead desk help
   knead -V|--version   Print the version";
 
 /// By default the allocator holds on to big blocks once it has seen a few, so
@@ -100,6 +104,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Some("msg") => message(&args[1..]),
+        Some("desk") => desk_command::desk(&args[1..], &connect),
         // Short enough for hypridle's config, which has trouble with braces.
         Some("screen") => match args.get(1).map(String::as_str) {
             Some("on") => message(&[r#"{"request":"screens","on":true}"#.into()]),
@@ -185,7 +190,8 @@ fn run(command: &[String], limit: Option<Duration>) -> Result<ExitCode> {
     if let Some(wait) = limit {
         quit_after(wait, events.get_signal());
     }
-    let mut state = Knead::new(&events, Display::new()?, on_console, false)?;
+    let home = Home::of(on_console);
+    let mut state = Knead::new(&events, Display::new()?, home, false)?;
     state.listen_for_x11();
     if on_console {
         sleep::listen(&events.handle());
@@ -203,6 +209,7 @@ fn run(command: &[String], limit: Option<Duration>) -> Result<ExitCode> {
         state.spawn(command);
     }
     let ended = events.run(None, &mut state, Knead::after_events);
+    state.close_desks();
     state.end_x11();
     state.hand_back();
     ended?;
@@ -214,7 +221,7 @@ fn run(command: &[String], limit: Option<Duration>) -> Result<ExitCode> {
 fn login(command: &[String]) -> Result<ExitCode> {
     logging();
     let mut events: EventLoop<Knead> = EventLoop::try_new()?;
-    let mut state = Knead::new(&events, Display::new()?, on_console(), true)?;
+    let mut state = Knead::new(&events, Display::new()?, Home::of(on_console()), true)?;
     let mut child = state.start_login(command)?;
     let signal = events.get_signal();
     let (tell, told) = std::sync::mpsc::channel();

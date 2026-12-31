@@ -134,7 +134,9 @@ fn beside(
 
 impl VirtualPointerHandler for Knead {
     fn process_virtual_pointer_event(&mut self, event: InputEvent<VirtualPointerBackend>) {
-        self.input(event);
+        if !self.paused() {
+            self.input(event);
+        }
     }
 }
 
@@ -179,6 +181,9 @@ impl VirtualKeyboardHandler for Knead {
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
+        if self.paused() {
+            return;
+        }
         self.someone_is_here(&event);
         match event {
             InputEvent::Keyboard { event } => {

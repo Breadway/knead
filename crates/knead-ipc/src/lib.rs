@@ -83,6 +83,59 @@ pub enum Request {
     Reload,
     /// Carry out an action, written as it would be in `binds.json`.
     Do(Action),
+    /// Make a desktop that no screen shows, for an agent or a script. The reply
+    /// comes when it is ready, and says what programs need in their environment
+    /// to open there. It has a control socket of its own.
+    OpenDesk {
+        name: String,
+        #[serde(default)]
+        size: Option<(u32, u32)>,
+        #[serde(default)]
+        scale: Option<f64>,
+    },
+    /// Close one of them, and everything in it.
+    CloseDesk { name: String },
+    /// The desktops there are, as [`Request::OpenDesk`] describes them.
+    Desks,
+    /// Move the pointer. This and the rest are only for a desktop's own socket,
+    /// and places are pixels in the picture that [`Request::Shot`] makes.
+    Point { x: f64, y: f64 },
+    /// `button` is `left`, `right` or `middle`.
+    Click {
+        x: f64,
+        y: f64,
+        #[serde(default)]
+        button: Option<String>,
+        #[serde(default)]
+        times: Option<u32>,
+    },
+    /// Hold the left button on the way from one place to another.
+    Drag { from: (f64, f64), to: (f64, f64) },
+    /// In steps of a mouse wheel.
+    Scroll {
+        x: f64,
+        y: f64,
+        #[serde(default)]
+        down: i32,
+        #[serde(default)]
+        right: i32,
+    },
+    /// Type into the window that has the keyboard.
+    Type { text: String },
+    /// Press keys together, such as `ctrl+s`.
+    Press { keys: String },
+    /// Write a PNG of the desktop, or of one window. Says its size.
+    Shot {
+        file: std::path::PathBuf,
+        #[serde(default)]
+        window: Option<u64>,
+        #[serde(default = "yes")]
+        pointer: bool,
+    },
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

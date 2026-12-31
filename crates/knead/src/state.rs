@@ -16,7 +16,7 @@ use knead_core::{
     world::Opening,
 };
 use knead_ipc::Stats;
-use knead_render::{Blur, Display as Canvas, Effects, Nested, Shadow};
+use knead_render::{Blur, Display as Canvas, Effects, Hidden as Unseen, Nested, Shadow};
 use smithay::{
     backend::winit::WinitEvent,
     desktop::{
@@ -69,6 +69,7 @@ use tracing::{info, warn};
 
 use crate::slow::{Laps, Why};
 use crate::{
+    agents::{Desk, Hidden, Plan, control_socket, socket_name},
     aim::Aim,
     asks::Asks,
     away::Away,
@@ -109,6 +110,26 @@ pub enum Hit {
     Workspace(usize),
 }
 
+/// Where a Knead runs.
+pub enum Home {
+    /// In a window on another desktop.
+    Window,
+    /// On a console, with the screens to itself.
+    Console,
+    /// Inside the user's Knead, where no screen shows it.
+    Hidden(Plan),
+}
+
+impl Home {
+    pub fn of(on_console: bool) -> Self {
+        if on_console {
+            Self::Console
+        } else {
+            Self::Window
+        }
+    }
+}
+
 pub struct Knead {
     pub display: DisplayHandle,
     pub handle: LoopHandle<'static, Knead>,
@@ -116,6 +137,11 @@ pub struct Knead {
     started: Instant,
     pub socket: OsString,
     ipc: IpcServer,
+
+    /// Set for a desktop made for an agent or a script.
+    pub hidden: Option<Hidden>,
+    /// The ones made here.
+    pub desks: Vec<Desk>,
 
     pub world: World,
     pub windows: HashMap<WindowId, Window>,
@@ -254,16 +280,36 @@ impl Knead {
         Ok((Canvas::Window(Box::new(window)), output))
     }
 
+    fn open_unseen(plan: &Plan) -> Result<(Canvas, Output)> {
+        let output = Output::new(
+            format!("DESK-{}", plan.name),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: "Bread OS".into(),
+                model: "Hidden".into(),
+                serial_number: "0".into(),
+            },
+        );
+        output.change_current_state(None, Some(Transform::Normal), None, Some((0, 0).into()));
+        let unseen = Unseen::open(plan.node, plan.size, plan.scale)?;
+        Ok((Canvas::Hidden(Box::new(unseen)), output))
+    }
+
     pub fn new(
         events: &EventLoop<'static, Self>,
         display: Display<Self>,
-        on_console: bool,
+        home: Home,
         login: bool,
     ) -> Result<Self> {
         let dh = display.handle();
         let handle = events.handle();
 
-        let (tty, mut gfx, output) = if on_console {
+        let on_console = matches!(home, Home::Console);
+        let (tty, mut gfx, output) = if let Home::Hidden(plan) = &home {
+            let (gfx, output) = Self::open_unseen(plan)?;
+            (None, gfx, output)
+        } else if on_console {
             let settings = monitors::settings().unwrap_or_default();
             let (tty, gfx, output) = Tty::open(&handle, |found| {
                 let placed = monitors::plans(&settings, found, false);
@@ -303,9 +349,22 @@ impl Knead {
             .map_err(|e| anyhow!("no keyboard layout: {e}"))?;
         seat.add_pointer();
 
-        let listener = ListeningSocketSource::new_auto().context("no free Wayland socket")?;
+        let named = match &home {
+            Home::Hidden(plan) => Some(plan.name.as_str()),
+            _ => None,
+        };
+        let listener = match named {
+            Some(name) => ListeningSocketSource::with_name(socket_name(name)),
+            None => ListeningSocketSource::new_auto(),
+        };
+        let listener = listener.context("no free Wayland socket")?;
         let socket = listener.socket_name().to_os_string();
-        let ipc = IpcServer::start(&handle, &socket)?;
+        let path = match named {
+            Some(name) => control_socket(name)?,
+            None => IpcServer::path_for(&socket)?,
+        };
+        let ipc = IpcServer::start(&handle, path)?;
+        let hidden = named.map(Hidden::new).transpose()?;
         handle
             .insert_source(listener, |stream, _, state| {
                 if let Err(error) = state
@@ -331,6 +390,8 @@ impl Knead {
         let mut state = Self {
             started: Instant::now(),
             signal: events.get_signal(),
+            hidden,
+            desks: Vec::new(),
             world: World::new(Rect::new(0.0, 0.0, 1.0, 1.0), Look::default()),
             windows: HashMap::new(),
             rules: knead_core::rules::Rules::usual(),
@@ -728,9 +789,14 @@ impl Knead {
             return self.go_to_named(&name, matches!(action, Action::Move { .. }));
         }
         match action {
+            Action::Lock if self.hidden.is_some() => {
+                return Err("only the user's own desktop can be locked".into());
+            }
             Action::Keyboard => self.toggle_keys(),
             // What BOS's binds and apps use to lock.
-            Action::Exec { command } if command.trim() == "loginctl lock-session" => {
+            Action::Exec { command }
+                if command.trim() == "loginctl lock-session" && self.hidden.is_none() =>
+            {
                 self.start_locker();
             }
             Action::Exec { command } => {
@@ -877,7 +943,7 @@ impl Knead {
     }
 
     /// Where X11 apps should connect, or nowhere.
-    fn x11_display(&self) -> String {
+    pub fn x11_display(&self) -> String {
         let display = self.x11.display;
         display.map_or(String::new(), |n| format!(":{n}"))
     }
@@ -918,11 +984,7 @@ impl Knead {
             .args(["-c", "\"$@\" &", "sh"])
             .args(command)
             .envs(self.pointer_for_apps())
-            .env("WAYLAND_DISPLAY", &self.socket)
-            .env("KNEAD_SOCKET", self.ipc.path())
-            .env("XDG_CURRENT_DESKTOP", "Knead")
-            .env("XDG_SESSION_TYPE", "wayland")
-            .env("DISPLAY", self.x11_display())
+            .envs(self.env_for_apps())
             .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
             .stdin(Stdio::null())
             .status();
@@ -1041,6 +1103,9 @@ impl Knead {
         let was_moving = self.world.animating() || self.layers.animating();
         let fading = self.wall.animating();
         let spring = self.world.look.spring;
+        if self.hidden.is_some() {
+            self.settle();
+        }
         let moving = self.world.step(dt.as_secs_f64()) | self.layers.step(spring, dt.as_secs_f64());
         if self.wall.step(spring, dt.as_secs_f64()) {
             self.gfx.drop_old_wallpaper(&main);
@@ -1107,7 +1172,8 @@ impl Knead {
             self.deliver_captures(picture.as_deref());
         }
         if draw_worked {
-            self.share_screen(&items, drawn);
+            // Nobody keeps track of what changed where nothing is shown.
+            self.share_screen(&items, drawn || self.hidden.is_some());
         }
         laps.lap("share");
         // Not while a screen may still be showing the desktop.
@@ -1135,6 +1201,20 @@ impl Knead {
         laps.lap("answer");
         let took = self.watch.finish(laps, self.uptime());
         self.time_frame(took);
+    }
+
+    /// Nobody watches a hidden desktop, so nothing there moves slowly.
+    pub fn settle(&mut self) {
+        let spring = self.world.look.spring;
+        for _ in 0..200 {
+            if !(self.world.step(0.05) | self.layers.step(spring, 0.05)) {
+                break;
+            }
+        }
+    }
+
+    pub fn control_path(&self) -> &std::path::Path {
+        self.ipc.path()
     }
 
     pub fn uptime(&self) -> Duration {

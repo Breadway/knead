@@ -35,11 +35,15 @@ impl Drop for IpcServer {
 }
 
 impl IpcServer {
-    /// `name` is our Wayland socket. Its lock means no other Knead is using
-    /// this name, so a file left behind by a crash is safe to replace.
-    pub fn start(handle: &LoopHandle<'static, Knead>, name: &OsStr) -> Result<Self> {
+    /// Where it is for a Knead with this Wayland socket.
+    pub fn path_for(name: &OsStr) -> Result<PathBuf> {
         let dir = std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is not set")?;
-        let path = Path::new(&dir).join(format!("knead-{}.sock", name.display()));
+        Ok(Path::new(&dir).join(format!("knead-{}.sock", name.display())))
+    }
+
+    /// `path` is named after our Wayland socket. The lock of that means no other
+    /// Knead is using it, so a file left behind by a crash is safe to replace.
+    pub fn start(handle: &LoopHandle<'static, Knead>, path: PathBuf) -> Result<Self> {
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path)
             .with_context(|| format!("could not create {}", path.display()))?;
@@ -126,6 +130,14 @@ fn serve(stream: &mut &UnixStream, pending: &mut Vec<u8>, state: &mut Knead) -> 
                 }
                 continue;
             }
+            // Answered once it is made.
+            Ok(Request::OpenDesk { name, size, scale }) if state.may_open_desks() => {
+                let Ok(copy) = stream.try_clone() else {
+                    return PostAction::Remove;
+                };
+                state.open_desk(&name, size, scale, copy);
+                continue;
+            }
             Ok(request) => state.answer(request),
             Err(error) => Reply::failed(format!("not understood: {error}")),
         };
@@ -141,16 +153,23 @@ fn serve(stream: &mut &UnixStream, pending: &mut Vec<u8>, state: &mut Knead) -> 
 }
 
 /// A client too slow to read its replies is dropped, never waited for.
-fn send(stream: &mut &UnixStream, reply: &impl serde::Serialize) -> std::io::Result<()> {
+pub fn send(stream: &mut &UnixStream, reply: &impl serde::Serialize) -> std::io::Result<()> {
     let mut line = serde_json::to_vec(reply)?;
     line.push(b'\n');
     stream.write_all(&line)
 }
 
 impl Knead {
+    fn may_open_desks(&self) -> bool {
+        !self.locked() && !self.login
+    }
+
     fn answer(&mut self, request: Request) -> Reply {
         if self.locked() && !matches!(request, Request::Stats | Request::Screens { .. }) {
             return Reply::failed("the screen is locked");
+        }
+        if self.paused() && !matches!(request, Request::Stats) {
+            return Reply::failed("paused while the user's screen is locked");
         }
         // The user it runs as may do all of this, but nobody has logged in yet.
         if self.login && !matches!(request, Request::State | Request::Stats | Request::Monitors) {
@@ -176,7 +195,19 @@ impl Knead {
                 Ok(()) => Reply::done(None),
                 Err(why) => Reply::failed(why),
             },
-            Request::Subscribe => Reply::done(None),
+            Request::Subscribe | Request::OpenDesk { .. } => Reply::done(None),
+            Request::CloseDesk { name } => match self.close_desk(&name) {
+                Ok(()) => Reply::done(None),
+                Err(why) => Reply::failed(why),
+            },
+            Request::Desks => Reply::done(Some(self.describe_desks())),
+            Request::Point { .. }
+            | Request::Click { .. }
+            | Request::Drag { .. }
+            | Request::Scroll { .. }
+            | Request::Type { .. }
+            | Request::Press { .. }
+            | Request::Shot { .. } => self.use_hands(request),
             Request::Token => Reply::done(Some(self.new_token().into())),
             Request::Settings => Reply::done(Some(self.world.look.told())),
             Request::Themes => Reply::done(Some(self.describe_themes())),
@@ -335,7 +366,7 @@ impl Knead {
         screens.sort_by_key(|s| s["name"].as_str().unwrap_or_default().to_owned());
         json!({ "screens": screens, "workspaces": self.world.state(), "windows": titles, "config_error": self.scripts.error,
             "sharing": self.sharing.active(), "turns": self.can_turn(), "keyboard": self.keys_shown(), "layers": self.layer_names(),
-            "shelf": self.world.shelf(), "overview": self.world.overview(),
+            "desks": self.desk_names(), "shelf": self.world.shelf(), "overview": self.world.overview(),
             "pips": self.world.pips().iter().map(|(id, _)| id).collect::<Vec<_>>() })
     }
 }

@@ -65,7 +65,7 @@ impl Display {
 
     /// A window's pointer is drawn by the desktop outside.
     pub fn draws_pointer(&self) -> bool {
-        matches!(self, Self::Screen(_))
+        matches!(self, Self::Screen(_) | Self::Hidden(_))
     }
 
     /// Whether HDR10 is on for a screen, or for any screen.

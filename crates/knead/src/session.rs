@@ -82,15 +82,15 @@ impl Knead {
     /// Saved at once, since nothing may be shown after a crash if it was
     /// locked.
     pub fn remember_lock(&mut self) {
-        if keeper::pid().is_some() {
+        if keeper::pid().is_some() && self.hidden.is_none() {
             self.memory.last.locked = self.locked();
             self.write_session();
         }
     }
 
     pub fn remember_soon(&mut self) {
-        if !std::mem::take(&mut self.memory.dirty) || self.memory.waiting || keeper::pid().is_none()
-        {
+        let ours = keeper::pid().is_some() && self.hidden.is_none();
+        if !std::mem::take(&mut self.memory.dirty) || self.memory.waiting || !ours {
             return;
         }
         self.memory.waiting = true;

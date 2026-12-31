@@ -79,7 +79,7 @@ impl ImageCopyCaptureHandler for Knead {
     }
 
     fn capture_constraints(&mut self, source: &ImageCaptureSource) -> Option<BufferConstraints> {
-        if self.locked() {
+        if self.locked() || self.paused() {
             return None;
         }
         let size = output_of(source)?.current_mode()?.size;
@@ -95,7 +95,7 @@ impl ImageCopyCaptureHandler for Knead {
     }
 
     fn frame(&mut self, session: &SessionRef, frame: Frame) {
-        let output = output_of(&session.source()).filter(|_| !self.locked());
+        let output = output_of(&session.source()).filter(|_| !self.locked() && !self.paused());
         let Some(name) = output.map(|o| o.name()) else {
             return frame.fail(CaptureFailureReason::Stopped);
         };
@@ -113,7 +113,7 @@ impl Knead {
     /// top, with blue first in each pixel.
     pub fn deliver_captures(&mut self, picture: Option<&[u8]>) {
         let size = self.output.current_mode().map_or((0, 0).into(), |m| m.size);
-        let locked = self.locked();
+        let locked = self.locked() || self.paused();
         let here = self.output.name();
         let ours = self.capture.frames.extract_if(.., |(on, _)| *on == here);
         for (_, frame) in ours.collect::<Vec<_>>() {
