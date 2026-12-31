@@ -1061,6 +1061,8 @@ impl VkFrame<'_, '_> {
         }
         push.place[0] = dst.loc.x as f32;
         push.place[1] = dst.loc.y as f32;
+        push.place[2] = dst.size.w as f32;
+        push.place[3] = dst.size.h as f32;
         push.shift[2] = 2.0 / whole.width as f32;
         push.shift[3] = 2.0 / whole.height as f32;
         let parts = start..r.parts.len();
@@ -1128,13 +1130,18 @@ impl VkFrame<'_, '_> {
         };
         let under = r.parts[blur.parts.clone()].iter();
         let under: Vec<Area> = under.map(|p| moved(*p, from)).collect();
+        // Its last row and column mix with what is past its end, and can be
+        // see-through.
+        let sure = (push.place[2] as i32 - 1, push.place[3] as i32 - 1);
+        let sure = Rectangle::new(from, sure.into());
         let to = place.dst.loc;
         let own = place.damage.iter().map(|d| moved(*d, to));
         let own: Vec<Area> = own.filter_map(|d| d.intersection(place.dst)).collect();
         let inside = middle(shape, &own);
         let both = under
             .iter()
-            .flat_map(|u| inside.iter().filter_map(|i| i.intersection(*u)));
+            .filter_map(|u| u.intersection(sure))
+            .flat_map(|u| inside.iter().filter_map(move |i| i.intersection(u)));
         let both: Vec<Area> = both.filter(|b| !b.is_empty()).collect();
         if both.is_empty() {
             return None;

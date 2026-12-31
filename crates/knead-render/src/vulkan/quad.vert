@@ -4,7 +4,7 @@ layout(push_constant) uniform Push {
     vec4 quad;   // the part to draw, from the corner of the whole
     vec4 turn;   // the texture matrix, column by column
     vec4 shift;  // the rest of it, and two over the size of the target
-    vec4 place;  // the corner of the whole
+    vec4 place;  // the corner of the whole, and its size
     vec4 rect;
     vec4 colour;
     vec4 look;
