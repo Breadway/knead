@@ -244,6 +244,11 @@ impl Pipeline {
                     .draw(gl, &self.levels[level + 1], used, to, size, reach);
             }
 
+            // Or its first row and column mix with the far, unused ones.
+            gl.BindTexture(ffi::TEXTURE_2D, result.tex_id());
+            for side in [ffi::TEXTURE_WRAP_S, ffi::TEXTURE_WRAP_T] {
+                gl.TexParameteri(ffi::TEXTURE_2D, side, ffi::CLAMP_TO_EDGE as i32);
+            }
             gl.BindTexture(ffi::TEXTURE_2D, 0);
             gl.BindFramebuffer(ffi::FRAMEBUFFER, screen as u32);
             gl.Viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
@@ -414,5 +419,63 @@ impl RenderElement<GlesRenderer> for Backdrop {
             Some(&self.program),
             &uniforms,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use smithay::backend::{
+        egl::{EGLContext, EGLDevice, EGLDisplay},
+        renderer::{Bind, Color32F, ExportMem, Frame, Renderer},
+    };
+
+    use super::*;
+
+    /// The first row and column must not mix with the far side of the texture.
+    #[test]
+    #[ignore = "needs a graphics card"]
+    fn one_colour_stays_one_colour_at_the_first_edges() -> Result<()> {
+        let mut devices = EGLDevice::enumerate()?;
+        let device = devices.find(|d| !d.is_software());
+        let device = device.ok_or_else(|| anyhow::anyhow!("no graphics card"))?;
+        // SAFETY: nothing else in this test uses EGL.
+        let mut renderer = unsafe {
+            let display = EGLDisplay::new(device)?;
+            GlesRenderer::new(EGLContext::new(&display)?)?
+        };
+        let size = Pixels::from((100, 100));
+        let whole = Rectangle::from_size(size);
+        let grey = Color32F::from([0.5, 0.5, 0.5, 1.0]);
+        let blur = Blur {
+            size: 4.0,
+            passes: 2,
+        };
+        let shared = Pipeline::new(&mut renderer, false)?;
+        let mut result = None;
+        let texture = shared
+            .borrow_mut()
+            .prepare(&mut renderer, &mut result, size, blur)?;
+        let mut screen: GlesTexture =
+            renderer.create_buffer(Fourcc::Abgr8888, (size.w, size.h).into())?;
+        let mut target = renderer.bind(&mut screen)?;
+        let mut frame = renderer.render(&mut target, size, Transform::Normal)?;
+        frame.clear(grey, &[whole])?;
+        let rows = Rows { sign: 1, offset: 0 };
+        // SAFETY: inside a frame of the renderer all of this belongs to.
+        frame.with_context(|_| unsafe { shared.borrow_mut().run(&texture, whole, rows, blur) })?;
+        // Not grey, or what is see-through by mistake would not show.
+        frame.clear(Color32F::BLACK, &[whole])?;
+        let used = Rectangle::from_size((50.0, 50.0).into());
+        let turn = Transform::Normal;
+        frame.render_texture_from_to(&texture, used, whole, &[whole], &[], turn, 1.0, None, &[])?;
+        let _ = frame.finish()?;
+        let region = Rectangle::from_size((size.w, size.h).into());
+        let copy = renderer.copy_framebuffer(&target, region, Fourcc::Abgr8888)?;
+        let pixels = renderer.map_texture(&copy)?;
+        let wrong = |at: usize| pixels[at * 4..][..3].iter().any(|c| c.abs_diff(128) > 1);
+        let (row, column) = (0..99, (0..99).map(|y| y * 100));
+        let wrong = row.chain(column).filter(|at| wrong(*at)).count();
+        anyhow::ensure!(wrong == 0, "{wrong} pixels are not grey");
+        Ok(())
     }
 }
