@@ -1605,10 +1605,11 @@ impl RenderElement<GlesRenderer> for Content {
     }
 
     fn underlying_storage(&self, renderer: &mut GlesRenderer) -> Option<UnderlyingStorage<'_>> {
-        match self.fx {
-            Some(_) => None,
-            None => self.inner.underlying_storage(renderer),
+        // Shown by itself, it would leave a hole where its blur goes.
+        if self.fx.is_some() || self.behind.is_some() {
+            return None;
         }
+        self.inner.underlying_storage(renderer)
     }
 }
 
