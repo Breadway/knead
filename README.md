@@ -312,6 +312,15 @@ Super+Escape or three fingers take you back out. It waits for you meanwhile. `kn
 well only if you say yes. Input and pictures also pause while your screen is
 locked, but programs carry on.
 
+Programs started in a desktop get their own `XDG_CONFIG_HOME`, `XDG_DATA_HOME`,
+`XDG_CACHE_HOME`, `XDG_STATE_HOME` and `BREADWEB_PROFILE` under
+`$XDG_RUNTIME_DIR/desk-NAME.*`, removed when the desktop closes. Chromium,
+Electron and breadweb therefore use fresh profiles there instead of the user's
+own profiles and saved logins. `HOME` stays the user's so files and tools still
+work. This covers apps that honor the XDG directories; apps that ignore them or
+keep profiles elsewhere, such as Firefox in `~/.mozilla`, still use the user's
+files, and a program that guesses the user's paths can reach them.
+
 This prevents accidents. It is not a sandbox: a program there can still do
 whatever you can.
 

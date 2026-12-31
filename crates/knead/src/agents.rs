@@ -9,11 +9,12 @@ use std::{
     io::{BufRead, BufReader},
     os::{
         fd::AsRawFd,
-        unix::{net::UnixStream, process::CommandExt},
+        unix::{fs::DirBuilderExt, net::UnixStream, process::CommandExt},
     },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread::JoinHandle,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, anyhow, ensure};
@@ -60,6 +61,10 @@ pub struct Hidden {
     pub buttons: Vec<u32>,
     news: channel::Sender<News>,
     bus: Bus,
+    /// The desktop's own XDG and browser profile directories. Keeping these
+    /// away from the user's home stops browsers and Electron apps from sharing
+    /// the user's profiles, which have no keyring here to unlock them.
+    profiles: Profiles,
 }
 
 pub enum Order {
@@ -211,8 +216,83 @@ impl Drop for Bus {
     }
 }
 
+struct Profiles {
+    socket: PathBuf,
+    config: PathBuf,
+    data: PathBuf,
+    cache: PathBuf,
+    state: PathBuf,
+    breadweb: PathBuf,
+}
+
+impl Profiles {
+    fn start(name: &str) -> Result<Self> {
+        let at =
+            |end: &str| Ok::<_, anyhow::Error>(runtime_dir()?.join(format!("desk-{name}.{end}")));
+        let profiles = Self {
+            socket: control_socket(name)?,
+            config: at("config")?,
+            data: at("data")?,
+            cache: at("cache")?,
+            state: at("state")?,
+            breadweb: at("breadweb")?,
+        };
+        profiles.clear();
+        for path in profiles.paths() {
+            let mut builder = std::fs::DirBuilder::new();
+            builder.mode(0o700);
+            builder
+                .create(path)
+                .with_context(|| format!("could not make {}", path.display()))?;
+        }
+        Ok(profiles)
+    }
+
+    fn paths(&self) -> [&Path; 5] {
+        [
+            &self.config,
+            &self.data,
+            &self.cache,
+            &self.state,
+            &self.breadweb,
+        ]
+    }
+
+    fn clear(&self) {
+        // Nothing that still carries this desktop's socket may keep writing
+        // into the directories while they are removed.
+        end_programs(&self.socket);
+        for path in self.paths() {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
+
+    fn env(&self) -> Vec<(&'static str, String)> {
+        vec![
+            (
+                "XDG_CONFIG_HOME",
+                self.config.to_string_lossy().into_owned(),
+            ),
+            ("XDG_DATA_HOME", self.data.to_string_lossy().into_owned()),
+            ("XDG_CACHE_HOME", self.cache.to_string_lossy().into_owned()),
+            ("XDG_STATE_HOME", self.state.to_string_lossy().into_owned()),
+            (
+                "BREADWEB_PROFILE",
+                self.breadweb.to_string_lossy().into_owned(),
+            ),
+        ]
+    }
+}
+
+impl Drop for Profiles {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
 impl Hidden {
     pub fn new(name: &str, news: channel::Sender<News>) -> Result<Self> {
+        let profiles = Profiles::start(name)?;
         Ok(Self {
             name: name.to_owned(),
             locked: false,
@@ -222,6 +302,7 @@ impl Hidden {
             buttons: Vec::new(),
             news,
             bus: Bus::start(name)?,
+            profiles,
         })
     }
 }
@@ -269,9 +350,48 @@ fn live(plan: Plan, orders: channel::Channel<Order>, news: &channel::Sender<News
 }
 
 /// End what was started there, also what has no window. They all carry the
-/// name of its control socket.
+/// name of its control socket. Wait a bounded time after SIGTERM, then kill
+/// what remains and wait a bounded time again before the caller removes their
+/// profile directories.
 fn end_programs(socket: &Path) {
+    let pids = marked_programs(socket);
+    if pids.is_empty() {
+        return;
+    }
+    for pid in pids {
+        // SAFETY: this only sends a signal.
+        unsafe { libc::kill(pid, libc::SIGTERM) };
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if marked_programs(socket).is_empty() {
+            return;
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let pids = marked_programs(socket);
+        if pids.is_empty() {
+            return;
+        }
+        for pid in pids {
+            // SAFETY: this only sends a signal.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        if Instant::now() >= deadline {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn marked_programs(socket: &Path) -> Vec<i32> {
     let mark = format!("KNEAD_SOCKET={}", socket.display()).into_bytes();
+    let mut pids = Vec::new();
     for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
         let pid = entry.file_name().to_str().and_then(|n| n.parse().ok());
         let Some(pid) = pid.filter(|p: &i32| *p as u32 != std::process::id()) else {
@@ -279,10 +399,10 @@ fn end_programs(socket: &Path) {
         };
         let env = std::fs::read(entry.path().join("environ")).unwrap_or_default();
         if env.split(|b| *b == 0).any(|e| e == mark) {
-            // SAFETY: this only sends a signal.
-            unsafe { libc::kill(pid, libc::SIGTERM) };
+            pids.push(pid);
         }
     }
+    pids
 }
 
 impl Knead {
@@ -301,6 +421,7 @@ impl Knead {
         if let Some(hidden) = &self.hidden {
             env.push(("KNEAD_DESK", hidden.name.clone()));
             env.push(("DBUS_SESSION_BUS_ADDRESS", hidden.bus.address()));
+            env.extend(hidden.profiles.env());
         }
         env
     }
