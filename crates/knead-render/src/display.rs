@@ -15,7 +15,7 @@ use smithay::{
 
 use crate::{
     copy::{Target, copy},
-    hidden::Hidden,
+    hidden::{Hidden, Shared},
     nested::Nested,
     scene::{Effects, Item, Pointer, SceneBuilder},
     screen::Screen,
@@ -220,6 +220,20 @@ impl Display {
         let clear = scene.effects.clear;
         let elements = scene.alone(renderer, surface, geometry, pointer, scale);
         copy(renderer, elements, scale, (0, 0), size, target, clear)
+    }
+
+    /// A frame of a desktop that no screen shows, for another thread.
+    pub fn frame(&mut self, items: &[Item], scale: f64) -> Result<Option<Shared>> {
+        match self {
+            Self::Hidden(hidden) => hidden.frame(items, scale),
+            _ => Ok(None),
+        }
+    }
+
+    pub fn drop_frames(&mut self) {
+        if let Self::Hidden(hidden) = self {
+            hidden.drop_frames();
+        }
     }
 
     pub fn import_dmabuf(&mut self, buffer: &Dmabuf) -> bool {

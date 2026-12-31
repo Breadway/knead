@@ -32,6 +32,9 @@ const USAGE: &str = "Usage:
                                the answer is no
   knead desk pause NAME        Stop whoever uses it. The user still can
   knead desk resume NAME
+  knead desk enter NAME        Go into it on the whole screen, with your own
+                               mouse and keyboard. Super+Escape leaves
+  knead desk leave
   knead desk msg NAME JSON     Send it any other request
   knead desk close NAME        Close it, and everything in it
 Places are pixels in the picture that shot makes.";
@@ -118,6 +121,8 @@ pub fn desk(args: &[String], connect: &dyn Fn() -> Result<UnixStream>) -> Result
             connect()?,
             json!({ "request": "hold_desk", "name": name, "hold": null }),
         ),
+        ["enter", name] => (connect()?, json!({ "request": "visit_desk", "name": name })),
+        ["leave"] => (connect()?, json!({ "request": "leave_desk" })),
         ["ask", name, text] => (
             there(name)?,
             json!({ "request": "need_user", "text": text }),

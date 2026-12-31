@@ -37,6 +37,7 @@ mod touch;
 mod tty;
 mod turn;
 mod typing;
+mod visit;
 mod wallpaper;
 mod x11;
 

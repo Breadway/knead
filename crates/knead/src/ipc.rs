@@ -224,6 +224,14 @@ impl Knead {
                 Ok(()) => Reply::done(None),
                 Err(why) => Reply::failed(why),
             },
+            Request::VisitDesk { name } => match self.visit_desk(&name) {
+                Ok(()) => Reply::done(None),
+                Err(why) => Reply::failed(why),
+            },
+            Request::LeaveDesk => {
+                self.leave_desk();
+                Reply::done(None)
+            }
             Request::AnswerDesk { name, yes } => match self.answer_desk(&name, yes) {
                 Ok(()) => Reply::done(None),
                 Err(why) => Reply::failed(why),

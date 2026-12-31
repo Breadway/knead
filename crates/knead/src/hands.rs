@@ -118,7 +118,7 @@ impl Knead {
         Ok((x / self.scale(), y / self.scale()).into())
     }
 
-    fn point(&mut self, x: f64, y: f64) -> Result<(), String> {
+    pub fn point(&mut self, x: f64, y: f64) -> Result<(), String> {
         let at = self.place_of((x, y))?;
         self.pointer(at, InputTime::now());
         Ok(())
@@ -205,7 +205,7 @@ impl Knead {
         })
     }
 
-    fn send_code(&mut self, code: Keycode, state: KeyState) {
+    pub fn send_code(&mut self, code: Keycode, state: KeyState) {
         if let Some(keyboard) = self.seat.get_keyboard() {
             let serial = SERIAL_COUNTER.next_serial();
             keyboard.input::<(), _>(self, code, state, serial, InputTime::now(), |_, _, _| {

@@ -18,6 +18,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, ensure};
 use knead_ipc::{Hold, Reply, Request};
+use knead_render::Shared;
 use serde_json::{Value, json};
 use smithay::reexports::{
     calloop::{EventLoop, Interest, Mode, PostAction, channel, generic::Generic},
@@ -28,6 +29,7 @@ use tracing::{info, warn};
 use crate::{
     ipc::send,
     state::{Home, Knead},
+    visit::Deed,
 };
 
 /// More than this is a script gone wrong.
@@ -52,15 +54,22 @@ pub struct Hidden {
     hold: Option<Hold>,
     /// Goes up with everything that is drawn.
     pub turn: u64,
+    /// The user is here, and sees every frame.
+    pub shown: bool,
+    /// The mouse buttons the user holds.
+    pub buttons: Vec<u32>,
     news: channel::Sender<News>,
     bus: Bus,
 }
 
-enum Order {
+pub enum Order {
     Lock(bool),
     Hold(Option<Hold>),
     /// From the user, with where the reply goes.
     Ask(Request, Option<UnixStream>),
+    /// The user comes, with this keyboard layout, or leaves.
+    Show(bool, Option<String>),
+    Do(Deed),
     Close,
 }
 
@@ -69,6 +78,8 @@ pub enum News {
     Ready(Result<Env, String>),
     /// Something the user is asked for, and who waits for the answer.
     Needs(String, UnixStream),
+    /// How it looks now, for a user who is there.
+    Frame(Shared),
 }
 
 /// What programs need to be told to open there.
@@ -207,6 +218,8 @@ impl Hidden {
             locked: false,
             hold: None,
             turn: 0,
+            shown: false,
+            buttons: Vec::new(),
             news,
             bus: Bus::start(name)?,
         })
@@ -233,6 +246,8 @@ fn live(plan: Plan, orders: channel::Channel<Order>, news: &channel::Sender<News
                     let reply = state.carry_out(request);
                     answer(asker.as_ref(), &reply);
                 }
+                channel::Event::Msg(Order::Show(on, keys)) => state.show_frames(on, keys),
+                channel::Event::Msg(Order::Do(deed)) => state.do_here(deed),
                 channel::Event::Msg(Order::Close) | channel::Event::Closed => state.signal.stop(),
             })
             .map_err(|e| anyhow!("{e}"))?;
@@ -312,6 +327,12 @@ impl Knead {
         }
     }
 
+    pub fn send_frame(&self, frame: Shared) {
+        if let Some(hidden) = &self.hidden {
+            let _ = hidden.news.send(News::Frame(frame));
+        }
+    }
+
     fn change_hold(&mut self, change: impl FnOnce(&mut Hidden)) {
         if let Some(hidden) = &mut self.hidden {
             change(hidden);
@@ -381,6 +402,7 @@ impl Knead {
                 channel::Event::Msg(News::Needs(text, asker)) => {
                     state.desk_needs(&of, text, asker);
                 }
+                channel::Event::Msg(News::Frame(frame)) => state.visit_drew(&of, frame),
                 // The thread has ended, whatever the reason.
                 channel::Event::Closed => state.desk_gone(&of),
             })
@@ -428,6 +450,9 @@ impl Knead {
         info!("the desktop called {name} is gone");
         self.desks.retain(|d| d.name != name);
         self.scripts.dirty = true;
+        if self.visit.as_ref().is_some_and(|v| v.name == name) {
+            self.leave_desk();
+        }
         self.tell_of_desk("bread.knead.desk.closed", &json!({ "name": name }));
     }
 
@@ -490,7 +515,25 @@ impl Knead {
         desk.orders.send(Order::Close).map_err(|e| e.to_string())
     }
 
+    pub fn desk_size(&mut self, name: &str) -> Result<(i32, i32), String> {
+        let desk = self.desk_called(name)?;
+        if desk.env.is_none() {
+            return Err("it is not ready yet".into());
+        }
+        Ok(desk.size)
+    }
+
+    pub fn order_desk(&self, name: &str, order: Order) {
+        if let Some(desk) = self.desks.iter().find(|d| d.name == name) {
+            let _ = desk.orders.send(order);
+        }
+    }
+
     pub fn hold_desk(&mut self, name: &str, hold: Option<Hold>) -> Result<(), String> {
+        // Two cannot use it at once.
+        if hold != Some(Hold::Taken) && self.visit.as_ref().is_some_and(|v| v.name == name) {
+            self.leave_desk();
+        }
         let desk = self.desk_called(name)?;
         desk.hold = hold;
         let told = desk.orders.send(Order::Hold(hold));

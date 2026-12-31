@@ -101,6 +101,11 @@ pub enum Request {
     HoldDesk { name: String, hold: Option<Hold> },
     /// Do something in a desktop as the user, also while it is held.
     InDesk { name: String, ask: Box<Request> },
+    /// Take the user into a desktop on the whole screen, with their own mouse and
+    /// keyboard. Whoever uses it waits.
+    VisitDesk { name: String },
+    /// Back to the user's own desktop. Super and Escape do that too.
+    LeaveDesk,
     /// The user's answer to [`Request::NeedUser`].
     AnswerDesk { name: String, yes: bool },
     /// Ask the user for something. The reply comes with the answer. Only for a

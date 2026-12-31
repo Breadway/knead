@@ -98,6 +98,7 @@ impl SessionLockHandler for Knead {
             return;
         }
         info!("locked");
+        self.leave_desk();
         // Never for a locker that was started again: that would uncover the
         // desktop.
         if !self.lock.locked {

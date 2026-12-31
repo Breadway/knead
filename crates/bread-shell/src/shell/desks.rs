@@ -349,6 +349,7 @@ impl Shell {
             });
             buttons.push(item("desk-take", "", "Take over"));
         }
+        buttons.push(item("desk-full", "", "Full screen"));
         let sure = self.armed == "desk-stop";
         buttons.push(item(
             "desk-stop",
@@ -390,6 +391,12 @@ impl Shell {
             "desk-take" => {
                 self.tell_desk(&hold("taken".into()));
                 self.watched.hands = Some(hands(name));
+            }
+            "desk-full" => {
+                // Knead has it held from here on.
+                self.watched.hands = None;
+                self.close(host);
+                return self.tell_desk(&json!({ "request": "visit_desk", "name": name }));
             }
             "desk-go" => {
                 self.watched.hands = None;

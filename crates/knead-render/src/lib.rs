@@ -21,9 +21,9 @@ pub use blur::Blur;
 pub use colour::{ColourSpace, HdrDisplay, HdrOutputMetadata, parse_edid_hdr};
 pub use copy::Target;
 pub use display::Display;
-pub use hidden::Hidden;
+pub use hidden::{Hidden, Shared};
 pub use nested::Nested;
 pub use scene::{
-    Align, Border, Effects, Item, Join, Label, Panel, Pointer, Shadow, Wallpaper, Window,
+    Align, Border, Effects, Item, Join, Label, Mirror, Panel, Pointer, Shadow, Wallpaper, Window,
 };
 pub use screen::{Found, PixelSize, Plan, Screen, Vary, Wanted};

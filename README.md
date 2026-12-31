@@ -307,7 +307,8 @@ From Lua, `bread.knead.desk` has `new(name, { size = { 1280, 800 } })`,
 
 The bar has a sign for as long as there is such a desktop. It opens a live view,
 where you can pause whoever uses it, take over with your own mouse and keyboard,
-or stop it. `knead desk ask NAME "May I?"` asks you something there, and ends
+or stop it. Full screen there, or `knead desk enter NAME`, takes you into it, and
+Super+Escape or three fingers take you back out. It waits for you meanwhile. `knead desk ask NAME "May I?"` asks you something there, and ends
 well only if you say yes. Input and pictures also pause while your screen is
 locked, but programs carry on.
 

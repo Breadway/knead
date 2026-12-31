@@ -142,6 +142,8 @@ pub struct Knead {
     pub hidden: Option<Hidden>,
     /// The ones made here.
     pub desks: Vec<Desk>,
+    /// The one of them that the user is in.
+    pub visit: Option<crate::visit::Visit>,
 
     pub world: World,
     pub windows: HashMap<WindowId, Window>,
@@ -395,6 +397,7 @@ impl Knead {
             signal: events.get_signal(),
             hidden,
             desks: Vec::new(),
+            visit: None,
             world: World::new(Rect::new(0.0, 0.0, 1.0, 1.0), Look::default()),
             windows: HashMap::new(),
             rules: knead_core::rules::Rules::usual(),
@@ -752,6 +755,8 @@ impl Knead {
         let x11 = window.and_then(|w| w.x11_surface().cloned());
         let surface = if self.locked() {
             self.lock_surface().map(Focus::from)
+        } else if self.visit.is_some() {
+            None
         } else if let Some(layer) = self.layer_focus() {
             Some(layer.into())
         } else if let Some(x11) = &x11 {
@@ -1006,6 +1011,9 @@ impl Knead {
             let found = under_from_surface_tree(&surface, at, (0, 0), WindowSurfaceType::ALL);
             return found.map(|(s, p)| Hit::Layer(s, p.to_f64()));
         }
+        if self.is_away() {
+            return None;
+        }
         if let Some(hit) = self.layer_under(at, &[Layer::Overlay, Layer::Top]) {
             return Some(hit);
         }
@@ -1137,12 +1145,17 @@ impl Knead {
             self.half_locked_scene()
         } else if self.locked() {
             self.lock_scene()
+        } else if let Some(there) = self.visit_scene() {
+            there
         } else {
             self.scene()
         };
         let mut items = items;
-        items.splice(0..0, self.draw_keys());
-        if self.is_active() {
+        let away = self.is_away() && !covering;
+        if !away {
+            items.splice(0..0, self.draw_keys());
+        }
+        if self.is_active() && !away {
             items.splice(0..0, self.pointer_item());
         }
         let full = self.world.visible().iter().any(|p| p.fullscreen);
@@ -1178,6 +1191,7 @@ impl Knead {
         if draw_worked {
             // Nobody keeps track of what changed where nothing is shown.
             self.share_screen(&items, drawn || self.hidden.is_some());
+            self.show_frame(&items);
         }
         laps.lap("share");
         // Not while a screen may still be showing the desktop.

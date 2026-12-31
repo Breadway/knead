@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use smithay::{
     backend::renderer::{
-        Texture,
+        ImportDma, Texture,
         element::{
             Element, Id, Kind, RenderElement, UnderlyingStorage,
             memory::MemoryRenderBufferRenderElement,
@@ -32,6 +32,7 @@ use tracing::warn;
 use crate::{
     blur::{Backdrop, Blur, Pipeline, SharedPipeline},
     colour::ColourSpace,
+    hidden::Shared,
     pointers::Pointers,
     shaders::{Rows, Shaders, Shape},
     text::TextCache,
@@ -44,11 +45,21 @@ pub enum Item {
     Window(Window),
     Panel(Panel),
     Label(Label),
+    /// A desktop that is drawn on another thread.
+    Mirror(Mirror),
     /// Behind everything, wherever it comes in the order.
     Wallpaper(Wallpaper),
     /// Where the pointer is pointing. Drawn by itself, so that moving it costs
     /// next to nothing.
     Pointer(Pointer),
+}
+
+#[derive(Debug, Clone)]
+pub struct Mirror {
+    pub frame: Shared,
+    /// Another one for every frame.
+    pub turn: u64,
+    pub area: Rectangle<f64, Logical>,
 }
 
 #[derive(Debug, Clone)]
@@ -472,6 +483,7 @@ pub(crate) struct SceneBuilder {
     /// Newest first.
     pub wallpapers: Vec<(Id, GlesTexture)>,
     pointers: Option<Pointers>,
+    mirror: (Id, CommitCounter, u64),
 }
 
 impl SceneBuilder {
@@ -493,6 +505,7 @@ impl SceneBuilder {
             blur_failed: false,
             wallpapers: Vec::new(),
             pointers: None,
+            mirror: (Id::new(), CommitCounter::default(), 0),
         })
     }
 
@@ -561,6 +574,7 @@ impl SceneBuilder {
                     }
                 }
                 Item::Panel(p) => physical(p.rect, scale),
+                Item::Mirror(m) => physical(m.area, scale),
                 Item::Label(_) => Rectangle::default(),
                 Item::Wallpaper(w) => physical(w.area, scale),
                 Item::Pointer(_) => Rectangle::default(),
@@ -583,6 +597,36 @@ impl SceneBuilder {
                 }
                 Item::Pointer(pointer) => {
                     self.pointer(renderer, pointer, scale, &shaders, hdr, &mut out);
+                    continue;
+                }
+                Item::Mirror(mirror) => {
+                    let texture = match renderer.import_dmabuf(&mirror.frame, None) {
+                        Ok(texture) => texture,
+                        Err(error) => {
+                            warn!("a desktop cannot be shown: {error}");
+                            continue;
+                        }
+                    };
+                    if self.mirror.2 != mirror.turn {
+                        self.mirror.2 = mirror.turn;
+                        self.mirror.1.increment();
+                    }
+                    let shape = Shape {
+                        rect: area,
+                        radius: 0.0,
+                        rows,
+                    };
+                    out.push(Drawable::Picture(Picture {
+                        id: self.mirror.0.clone(),
+                        commit: self.mirror.1,
+                        src: Rectangle::from_size(texture.size().to_f64()),
+                        texture,
+                        area,
+                        transform: Transform::Normal,
+                        alpha: 1.0,
+                        rounded: hdr.then(|| (shaders.rounded.clone(), shape)),
+                        space: hdr.then_some(0.0),
+                    }));
                     continue;
                 }
                 Item::Wallpaper(wall) => {

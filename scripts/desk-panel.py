@@ -13,7 +13,7 @@ import time
 sys.path.insert(0, os.path.dirname(__file__))
 import smoke
 from desks import desk, kitty, read, there
-from smoke import ask, check, do, shot, until
+from smoke import ALT, ask, check, do, shot, until
 
 HOME = os.environ["HOME"]
 KNEAD = os.environ["KNEAD_BIN"]
@@ -108,6 +108,51 @@ def main():
     check("Escape goes there too", about("helper")["hold"] == "taken")
     do("panel", open="desk")
     until("closing the panel gives it back", lambda: about("helper")["hold"] is None, 3)
+
+    do("panel", open="desk")
+    until("the view opens for full screen", lambda: find((255, 0, 0)) is not None, 5)
+    time.sleep(0.8)
+    left, top, right, bottom = find((255, 0, 0))
+    before = ask({"request": "state"})["data"]
+    # Pause, Take over, Full screen, Stop.
+    keys.click(left + 250, bottom + 30)
+    until("Full screen takes it", lambda: about("helper")["hold"] == "taken", 3)
+    time.sleep(1)
+    shot("desk-full")
+    left, top, right, bottom = find((255, 0, 0))
+    check("it fills the screen", left < 40 and top < 40 and bottom > 1160, (left, top, right, bottom))
+    check("the agent waits for that too", not desk("click", "helper", 5, 5)[0])
+    keys.click(*middle((left, top, right, bottom)))
+    time.sleep(0.3)
+    for letter in "mine":
+        keys.tap(letter)
+    keys.tap("\n")
+    until("typing there works", lambda: (read(f"{HOME}/typed") or "").endswith("mine\n") and read(f"{HOME}/typed").count("mine") == 2, 4)
+    keys.tap("q", ALT)
+    time.sleep(0.4)
+    check("shortcuts do not reach the user's own windows", len(smoke.windows()) == 1)
+    time.sleep(3.5)
+    frames = ask({"request": "stats"})["data"]["frames"]
+    time.sleep(2)
+    drawn = ask({"request": "stats"})["data"]["frames"] - frames
+    check("nothing is drawn while nothing changes", drawn <= 1, drawn)
+    shot("desk-full-later")
+    keys.tap("esc", ALT)
+    until("the way out works", lambda: about("helper")["hold"] is None, 3)
+    time.sleep(0.6)
+    check("and shows the user's own", smoke.pixels(960, 900, 1, 1)[0][0] == (0x20, 0x30, 0x40))
+    check("which did not change", ask({"request": "state"})["data"]["workspaces"] == before["workspaces"])
+    check("the agent goes on", desk("point", "helper", 5, 5)[0])
+    desk("enter", "helper")
+    until("the command goes in as well", lambda: about("helper")["hold"] == "taken", 3)
+    do("lock")
+    until("locking works from there", lambda: not ask({"request": "state"})["ok"], 4)
+    time.sleep(1.5)
+    check("and hides it", find((255, 0, 0)) is None)
+    keys.tap("\n")
+    until("unlocking works", lambda: ask({"request": "state"})["ok"], 4)
+    time.sleep(0.8)
+    check("back on the user's own desktop", about("helper")["hold"] is None and find((255, 0, 0)) is None)
 
     asker = subprocess.Popen(
         [KNEAD, "desk", "ask", "helper", "May I use github.com for this task?"],
