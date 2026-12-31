@@ -1455,12 +1455,16 @@ fn corners(shape: Shape) -> [Rectangle<i32, Physical>; 4] {
 }
 
 /// Where a window's picture at `content` and its blur over `blurred` are both
-/// drawn, and rounding cuts nothing off.
+/// drawn, and rounding cuts nothing off. Not in the last row and column of the
+/// blur, which mix with what is past its end and can be see-through.
 fn uncut(
     shape: Shape,
     content: Rectangle<i32, Physical>,
     blurred: Rectangle<i32, Physical>,
 ) -> Vec<Rectangle<i32, Physical>> {
+    let mut blurred = blurred;
+    blurred.size.w = (blurred.size.w - 1).max(0);
+    blurred.size.h = (blurred.size.h - 1).max(0);
     let both = content.intersection(blurred);
     let both = both.and_then(|both| both.intersection(shape.rect));
     let mut parts = Rectangle::subtract_rects_many(both, corners(shape));
@@ -1717,14 +1721,14 @@ mod tests {
             parts.iter().map(|p| p.size.w * p.size.h).sum()
         };
         let parts = uncut(shape, whole, whole);
-        assert_eq!(area(&parts), 300 * 200 - 4 * 12 * 12);
+        assert_eq!(area(&parts), 299 * 199 - 12 * 12 - 2 * 12 * 11 - 11 * 11);
         let apart = |p: &Rectangle<i32, Physical>| corners(shape).iter().all(|c| !c.overlaps(*p));
         assert!(parts.iter().all(apart), "{parts:?}");
 
         // Half off the screen, with a picture smaller than the window.
         let (content, seen) = (rect(10, 20, 300, 100), rect(100, 20, 210, 200));
         let parts = uncut(shape, content, seen);
-        assert_eq!(area(&parts), 210 * 100 - 12 * 12);
+        assert_eq!(area(&parts), 209 * 100 - 11 * 12);
         assert!(uncut(shape, rect(400, 0, 9, 9), whole).is_empty());
     }
 }
