@@ -9,7 +9,7 @@ use std::{
     io::{BufRead, BufReader},
     os::{
         fd::AsRawFd,
-        unix::{net::UnixStream, process::CommandExt},
+        unix::{fs::DirBuilderExt, net::UnixStream, process::CommandExt},
     },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -60,6 +60,10 @@ pub struct Hidden {
     pub buttons: Vec<u32>,
     news: channel::Sender<News>,
     bus: Bus,
+    /// The desktop's own XDG and browser profile directories. Keeping these
+    /// away from the user's home stops browsers and Electron apps from sharing
+    /// the user's profiles, which have no keyring here to unlock them.
+    profiles: Profiles,
 }
 
 pub enum Order {
@@ -211,8 +215,78 @@ impl Drop for Bus {
     }
 }
 
+struct Profiles {
+    config: PathBuf,
+    data: PathBuf,
+    cache: PathBuf,
+    state: PathBuf,
+    breadweb: PathBuf,
+}
+
+impl Profiles {
+    fn start(name: &str) -> Result<Self> {
+        let at =
+            |end: &str| Ok::<_, anyhow::Error>(runtime_dir()?.join(format!("desk-{name}.{end}")));
+        let profiles = Self {
+            config: at("config")?,
+            data: at("data")?,
+            cache: at("cache")?,
+            state: at("state")?,
+            breadweb: at("breadweb")?,
+        };
+        profiles.clear();
+        for path in profiles.paths() {
+            let mut builder = std::fs::DirBuilder::new();
+            builder.mode(0o700);
+            builder
+                .create(path)
+                .with_context(|| format!("could not make {}", path.display()))?;
+        }
+        Ok(profiles)
+    }
+
+    fn paths(&self) -> [&Path; 5] {
+        [
+            &self.config,
+            &self.data,
+            &self.cache,
+            &self.state,
+            &self.breadweb,
+        ]
+    }
+
+    fn clear(&self) {
+        for path in self.paths() {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
+
+    fn env(&self) -> Vec<(&'static str, String)> {
+        vec![
+            (
+                "XDG_CONFIG_HOME",
+                self.config.to_string_lossy().into_owned(),
+            ),
+            ("XDG_DATA_HOME", self.data.to_string_lossy().into_owned()),
+            ("XDG_CACHE_HOME", self.cache.to_string_lossy().into_owned()),
+            ("XDG_STATE_HOME", self.state.to_string_lossy().into_owned()),
+            (
+                "BREADWEB_PROFILE",
+                self.breadweb.to_string_lossy().into_owned(),
+            ),
+        ]
+    }
+}
+
+impl Drop for Profiles {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
 impl Hidden {
     pub fn new(name: &str, news: channel::Sender<News>) -> Result<Self> {
+        let profiles = Profiles::start(name)?;
         Ok(Self {
             name: name.to_owned(),
             locked: false,
@@ -222,6 +296,7 @@ impl Hidden {
             buttons: Vec::new(),
             news,
             bus: Bus::start(name)?,
+            profiles,
         })
     }
 }
@@ -301,6 +376,7 @@ impl Knead {
         if let Some(hidden) = &self.hidden {
             env.push(("KNEAD_DESK", hidden.name.clone()));
             env.push(("DBUS_SESSION_BUS_ADDRESS", hidden.bus.address()));
+            env.extend(hidden.profiles.env());
         }
         env
     }
