@@ -20,7 +20,7 @@ use smithay::{
             utils::CommitCounter,
         },
     },
-    utils::{Buffer, Physical, Point, Rectangle, Scale, Size, Transform, user_data::UserDataMap},
+    utils::{Buffer, Physical, Rectangle, Scale, Size, Transform, user_data::UserDataMap},
 };
 use tracing::warn;
 
@@ -397,13 +397,9 @@ impl Backdrop {
 
 impl Behind {
     /// Have the next pictures drawn over the blur, instead of over what is
-    /// there. `by` is how far everything has been moved since it was placed.
-    pub fn begin(
-        &self,
-        frame: &mut GlesFrame<'_, '_>,
-        by: Point<i32, Physical>,
-    ) -> Result<(), GlesError> {
-        let (at, size) = (self.area.loc + by, self.area.size);
+    /// there.
+    pub fn begin(&self, frame: &mut GlesFrame<'_, '_>) -> Result<(), GlesError> {
+        let (at, size) = (self.area.loc, self.area.size);
         let (used, full) = (shrink(size, 1), self.texture.size());
         let scale = |used: i32, size: i32, full: i32| used as f32 / (size as f32 * full as f32);
         let uniforms = vec![
@@ -504,8 +500,12 @@ impl RenderElement<GlesRenderer> for Backdrop {
         _: &[Rectangle<i32, Physical>],
         _: Option<&UserDataMap>,
     ) -> Result<(), GlesError> {
+        // A copy of part of a screen moves everything. The window then draws
+        // only itself.
+        let moved = dst.loc != self.area.loc;
+        let left_out = self.left_out.iter().filter(|_| !moved);
         // Relative to this, like the damage.
-        let left_out = self.left_out.iter().map(|part| {
+        let left_out = left_out.map(|part| {
             let mut part = *part;
             part.loc -= self.area.loc;
             part
