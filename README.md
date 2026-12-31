@@ -531,3 +531,6 @@ Sway. It needs a GPU, `sway`, `kitty` and `xkbcli`, uses the binds BOS ships
 ## License
 
 MIT
+
+Third-party components and their licences are listed in
+[THIRD_PARTY.md](THIRD_PARTY.md).
