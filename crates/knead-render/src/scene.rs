@@ -1553,7 +1553,7 @@ impl RenderElement<GlesRenderer> for Content {
     ) -> Result<(), GlesError> {
         let rest;
         let mut damage = damage;
-        if let Some((at, behind)) = &self.behind {
+        if let Some((at, behind)) = self.behind.as_ref().filter(|(at, _)| *at == dst.loc) {
             // Whatever hides part of this hides the blur too, so all of the
             // blur that has to be drawn again is in this damage.
             let parts = || {
@@ -1567,7 +1567,7 @@ impl RenderElement<GlesRenderer> for Content {
                 .flat_map(|part| damage.iter().filter_map(move |d| d.intersection(part)))
                 .collect();
             if !both.is_empty() {
-                behind.begin(frame, dst.loc - *at)?;
+                behind.begin(frame)?;
                 let result = RenderElement::<GlesRenderer>::draw(
                     &self.inner,
                     frame,
