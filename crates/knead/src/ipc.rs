@@ -135,7 +135,22 @@ fn serve(stream: &mut &UnixStream, pending: &mut Vec<u8>, state: &mut Knead) -> 
                 let Ok(copy) = stream.try_clone() else {
                     return PostAction::Remove;
                 };
-                state.open_desk(&name, size, scale, copy);
+                state.open_desk(&name, size, scale, Some(copy));
+                continue;
+            }
+            Ok(Request::InDesk { name, ask }) if state.may_open_desks() => {
+                let Ok(copy) = stream.try_clone() else {
+                    return PostAction::Remove;
+                };
+                state.in_desk(&name, *ask, Some(copy));
+                continue;
+            }
+            // Answered by the user, whenever that is.
+            Ok(Request::NeedUser { text }) if state.hidden.is_some() => {
+                let Ok(copy) = stream.try_clone() else {
+                    return PostAction::Remove;
+                };
+                state.need_user(text, copy);
                 continue;
             }
             Ok(request) => state.answer(request),
@@ -168,13 +183,19 @@ impl Knead {
         if self.locked() && !matches!(request, Request::Stats | Request::Screens { .. }) {
             return Reply::failed("the screen is locked");
         }
-        if self.paused() && !matches!(request, Request::Stats) {
-            return Reply::failed("paused while the user's screen is locked");
+        if let Some(why) = self.why_paused()
+            && !matches!(request, Request::Stats)
+        {
+            return Reply::failed(why);
         }
         // The user it runs as may do all of this, but nobody has logged in yet.
         if self.login && !matches!(request, Request::State | Request::Stats | Request::Monitors) {
             return Reply::failed("nobody has logged in");
         }
+        self.carry_out(request)
+    }
+
+    pub fn carry_out(&mut self, request: Request) -> Reply {
         match request {
             Request::State => Reply::done(Some(self.describe())),
             Request::Monitors => Reply::done(Some(self.describe_monitors())),
@@ -195,7 +216,18 @@ impl Knead {
                 Ok(()) => Reply::done(None),
                 Err(why) => Reply::failed(why),
             },
-            Request::Subscribe | Request::OpenDesk { .. } => Reply::done(None),
+            Request::Subscribe => Reply::done(None),
+            Request::OpenDesk { .. } | Request::InDesk { .. } | Request::NeedUser { .. } => {
+                Reply::failed("that cannot be asked here")
+            }
+            Request::HoldDesk { name, hold } => match self.hold_desk(&name, hold) {
+                Ok(()) => Reply::done(None),
+                Err(why) => Reply::failed(why),
+            },
+            Request::AnswerDesk { name, yes } => match self.answer_desk(&name, yes) {
+                Ok(()) => Reply::done(None),
+                Err(why) => Reply::failed(why),
+            },
             Request::CloseDesk { name } => match self.close_desk(&name) {
                 Ok(()) => Reply::done(None),
                 Err(why) => Reply::failed(why),
@@ -207,6 +239,7 @@ impl Knead {
             | Request::Scroll { .. }
             | Request::Type { .. }
             | Request::Press { .. }
+            | Request::Glance { .. }
             | Request::Shot { .. } => self.use_hands(request),
             Request::Token => Reply::done(Some(self.new_token().into())),
             Request::Settings => Reply::done(Some(self.world.look.told())),
@@ -366,7 +399,7 @@ impl Knead {
         screens.sort_by_key(|s| s["name"].as_str().unwrap_or_default().to_owned());
         json!({ "screens": screens, "workspaces": self.world.state(), "windows": titles, "config_error": self.scripts.error,
             "sharing": self.sharing.active(), "turns": self.can_turn(), "keyboard": self.keys_shown(), "layers": self.layer_names(),
-            "desks": self.desk_names(), "shelf": self.world.shelf(), "overview": self.world.overview(),
+            "desks": self.list_desks(), "shelf": self.world.shelf(), "overview": self.world.overview(),
             "pips": self.world.pips().iter().map(|(id, _)| id).collect::<Vec<_>>() })
     }
 }

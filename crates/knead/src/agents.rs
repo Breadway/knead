@@ -7,17 +7,20 @@
 
 use std::{
     io::{BufRead, BufReader},
-    os::unix::{net::UnixStream, process::CommandExt},
+    os::{
+        fd::AsRawFd,
+        unix::{net::UnixStream, process::CommandExt},
+    },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread::JoinHandle,
 };
 
 use anyhow::{Context, Result, anyhow, ensure};
-use knead_ipc::Reply;
+use knead_ipc::{Hold, Reply, Request};
 use serde_json::{Value, json};
 use smithay::reexports::{
-    calloop::{EventLoop, channel},
+    calloop::{EventLoop, Interest, Mode, PostAction, channel, generic::Generic},
     wayland_server::Display,
 };
 use tracing::{info, warn};
@@ -45,17 +48,37 @@ pub struct Plan {
 pub struct Hidden {
     pub name: String,
     /// The user's screen is locked, so nothing may be done or seen here.
-    pub paused: bool,
+    locked: bool,
+    hold: Option<Hold>,
+    /// Goes up with everything that is drawn.
+    pub turn: u64,
+    news: channel::Sender<News>,
     bus: Bus,
 }
 
 enum Order {
-    Pause(bool),
+    Lock(bool),
+    Hold(Option<Hold>),
+    /// From the user, with where the reply goes.
+    Ask(Request, Option<UnixStream>),
     Close,
+}
+
+/// What a desktop tells the user's Knead.
+pub enum News {
+    Ready(Result<Env, String>),
+    /// Something the user is asked for, and who waits for the answer.
+    Needs(String, UnixStream),
 }
 
 /// What programs need to be told to open there.
 type Env = Vec<(&'static str, String)>;
+
+struct Need {
+    id: u64,
+    text: String,
+    asker: UnixStream,
+}
 
 /// One of them, as the user's Knead sees it.
 pub struct Desk {
@@ -64,6 +87,9 @@ pub struct Desk {
     scale: f64,
     /// Nothing until it is ready.
     env: Option<Env>,
+    hold: Option<Hold>,
+    /// The first one is on show.
+    needs: Vec<Need>,
     orders: channel::Sender<Order>,
     thread: Option<JoinHandle<()>>,
 }
@@ -175,25 +201,38 @@ impl Drop for Bus {
 }
 
 impl Hidden {
-    pub fn new(name: &str) -> Result<Self> {
+    pub fn new(name: &str, news: channel::Sender<News>) -> Result<Self> {
         Ok(Self {
             name: name.to_owned(),
-            paused: false,
+            locked: false,
+            hold: None,
+            turn: 0,
+            news,
             bus: Bus::start(name)?,
         })
     }
 }
 
 /// The whole life of one desktop, on its own thread.
-fn live(plan: Plan, orders: channel::Channel<Order>, ready: &channel::Sender<Result<Env, String>>) {
+fn live(plan: Plan, orders: channel::Channel<Order>, news: &channel::Sender<News>) {
     let start = || -> Result<_> {
         let events: EventLoop<Knead> = EventLoop::try_new()?;
-        let mut state = Knead::new(&events, Display::new()?, Home::Hidden(plan), false)?;
+        let mut state = Knead::new(
+            &events,
+            Display::new()?,
+            Home::Hidden(plan, news.clone()),
+            false,
+        )?;
         state.listen_for_x11();
         events
             .handle()
             .insert_source(orders, |event, (), state| match event {
-                channel::Event::Msg(Order::Pause(on)) => state.pause(on),
+                channel::Event::Msg(Order::Lock(on)) => state.change_hold(|h| h.locked = on),
+                channel::Event::Msg(Order::Hold(hold)) => state.change_hold(|h| h.hold = hold),
+                channel::Event::Msg(Order::Ask(request, asker)) => {
+                    let reply = state.carry_out(request);
+                    answer(asker.as_ref(), &reply);
+                }
                 channel::Event::Msg(Order::Close) | channel::Event::Closed => state.signal.stop(),
             })
             .map_err(|e| anyhow!("{e}"))?;
@@ -202,11 +241,11 @@ fn live(plan: Plan, orders: channel::Channel<Order>, ready: &channel::Sender<Res
     let (mut events, mut state) = match start() {
         Ok(both) => both,
         Err(error) => {
-            let _ = ready.send(Err(format!("{error:#}")));
+            let _ = news.send(News::Ready(Err(format!("{error:#}"))));
             return;
         }
     };
-    let _ = ready.send(Ok(state.env_for_apps()));
+    let _ = news.send(News::Ready(Ok(state.env_for_apps())));
     if let Err(error) = events.run(None, &mut state, Knead::after_events) {
         warn!("a desktop stopped: {error}");
     }
@@ -253,15 +292,32 @@ impl Knead {
 
     /// Nothing may be done or seen here for now.
     pub fn paused(&self) -> bool {
-        self.hidden.as_ref().is_some_and(|h| h.paused)
+        self.why_paused().is_some()
     }
 
-    fn pause(&mut self, on: bool) {
+    pub fn why_paused(&self) -> Option<&'static str> {
+        let hidden = self.hidden.as_ref()?;
+        match hidden.hold {
+            _ if hidden.locked => Some("paused while the user's screen is locked"),
+            Some(Hold::Paused) => Some("paused by the user"),
+            Some(Hold::Taken) => Some("the user has taken over for now"),
+            None => None,
+        }
+    }
+
+    /// Pass a question on to the user, whose answer goes to `asker`.
+    pub fn need_user(&self, text: String, asker: UnixStream) {
+        if let Some(hidden) = &self.hidden {
+            let _ = hidden.news.send(News::Needs(text, asker));
+        }
+    }
+
+    fn change_hold(&mut self, change: impl FnOnce(&mut Hidden)) {
         if let Some(hidden) = &mut self.hidden {
-            hidden.paused = on;
+            change(hidden);
         }
         // Whoever asked for a picture in the meantime gets it now.
-        if !on {
+        if !self.paused() {
             self.queue_redraw();
         }
     }
@@ -275,20 +331,25 @@ impl Knead {
         name: &str,
         size: Option<(u32, u32)>,
         scale: Option<f64>,
-        asker: UnixStream,
+        asker: Option<UnixStream>,
     ) {
-        if let Err(why) = self.start_desk(name, size, scale, &asker) {
-            let _ = send(&mut &asker, &Reply::failed(why));
+        let (size, scale) = (size.unwrap_or(USUAL_SIZE), scale.unwrap_or(1.0));
+        if let Err(why) = self.check_desk(name, size, scale) {
+            return answer(asker.as_ref(), &Reply::failed(why));
+        }
+        let plan = Plan {
+            name: name.to_owned(),
+            size: (size.0 as i32, size.1 as i32),
+            scale,
+            node: self.gfx.dmabuf_formats().1,
+        };
+        // Only fails if there is no room for a thread, which ends the call too.
+        if let Err(why) = self.start_desk(plan, asker) {
+            warn!("no desktop: {why}");
         }
     }
 
-    fn start_desk(
-        &mut self,
-        name: &str,
-        size: Option<(u32, u32)>,
-        scale: Option<f64>,
-        asker: &UnixStream,
-    ) -> Result<(), String> {
+    fn check_desk(&self, name: &str, size: (u32, u32), scale: f64) -> Result<(), String> {
         check_name(name)?;
         if self.hidden.is_some() {
             return Err("this is such a desktop already".into());
@@ -299,48 +360,52 @@ impl Knead {
         if self.desks.len() >= MOST {
             return Err(format!("there are {MOST} desktops already"));
         }
-        let (w, h) = size.unwrap_or(USUAL_SIZE);
-        let scale = scale.unwrap_or(1.0);
-        if !(200..=7680).contains(&w) || !(200..=7680).contains(&h) {
+        if ![size.0, size.1].iter().all(|n| (200..=7680).contains(n)) {
             return Err("a side is from 200 to 7680 pixels".into());
         }
         if !(0.5..=4.0).contains(&scale) {
             return Err("the scale is from 0.5 to 4".into());
         }
-        let plan = Plan {
-            name: name.to_owned(),
-            size: (w as i32, h as i32),
-            scale,
-            node: self.gfx.dmabuf_formats().1,
-        };
-        let asker = asker.try_clone().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    fn start_desk(&mut self, plan: Plan, mut asker: Option<UnixStream>) -> Result<(), String> {
         let (orders, told) = channel::channel();
-        let (ready, news) = channel::channel();
-        let of = name.to_owned();
+        let (tell, news) = channel::channel();
+        let of = plan.name.clone();
         self.handle
             .insert_source(news, move |event, (), state| match event {
-                channel::Event::Msg(made) => state.desk_ready(&of, made, &asker),
+                channel::Event::Msg(News::Ready(made)) => {
+                    state.desk_ready(&of, made, asker.take().as_ref());
+                }
+                channel::Event::Msg(News::Needs(text, asker)) => {
+                    state.desk_needs(&of, text, asker);
+                }
                 // The thread has ended, whatever the reason.
                 channel::Event::Closed => state.desk_gone(&of),
             })
             .map_err(|e| e.to_string())?;
-        let (size, scale) = (plan.size, plan.scale);
+        let (name, size, scale) = (plan.name.clone(), plan.size, plan.scale);
         let thread = std::thread::Builder::new()
-            .name(socket_name(name))
-            .spawn(move || live(plan, told, &ready))
+            .name(socket_name(&name))
+            .spawn(move || live(plan, told, &tell))
             .map_err(|e| e.to_string())?;
+        // It may be locked by the time this one is ready.
+        let _ = orders.send(Order::Lock(self.locked()));
         self.desks.push(Desk {
-            name: name.to_owned(),
+            name,
             size,
             scale,
             env: None,
+            hold: None,
+            needs: Vec::new(),
             orders,
             thread: Some(thread),
         });
         Ok(())
     }
 
-    fn desk_ready(&mut self, name: &str, made: Result<Env, String>, asker: &UnixStream) {
+    fn desk_ready(&mut self, name: &str, made: Result<Env, String>, asker: Option<&UnixStream>) {
         let reply = match made {
             Ok(env) => {
                 info!("a desktop called {name} was opened");
@@ -352,26 +417,130 @@ impl Knead {
             }
             Err(why) => Reply::failed(why),
         };
-        let _ = send(&mut &*asker, &reply);
+        answer(asker, &reply);
         self.scripts.dirty = true;
+        if reply.ok {
+            self.tell_of_desk("bread.knead.desk.opened", &json!({ "name": name }));
+        }
     }
 
     fn desk_gone(&mut self, name: &str) {
         info!("the desktop called {name} is gone");
         self.desks.retain(|d| d.name != name);
         self.scripts.dirty = true;
+        self.tell_of_desk("bread.knead.desk.closed", &json!({ "name": name }));
+    }
+
+    fn desk_needs(&mut self, name: &str, text: String, asker: UnixStream) {
+        let id = self.uptime().as_nanos() as u64;
+        let watching = asker.try_clone();
+        if let Some(desk) = self.desks.iter_mut().find(|d| d.name == name) {
+            desk.needs.push(Need {
+                id,
+                text: text.clone(),
+                asker,
+            });
+            if let Ok(stream) = watching {
+                self.mind_asker(name.to_owned(), id, stream);
+            }
+            self.scripts.dirty = true;
+            self.tell_of_desk(
+                "bread.knead.desk.needs",
+                &json!({ "name": name, "text": text }),
+            );
+        }
+    }
+
+    /// Take a question back if whoever asked is gone.
+    fn mind_asker(&self, name: String, id: u64, stream: UnixStream) {
+        let source = Generic::new(stream, Interest::READ, Mode::Edge);
+        let added = self.handle.insert_source(source, move |_, stream, state| {
+            let mut byte = [0_u8; 1];
+            let flags = libc::MSG_PEEK | libc::MSG_DONTWAIT;
+            // SAFETY: the buffer is as long as is said, and the socket is open.
+            let read =
+                unsafe { libc::recv(stream.as_raw_fd(), byte.as_mut_ptr().cast(), 1, flags) };
+            if read != 0 {
+                return Ok(PostAction::Continue);
+            }
+            if let Some(desk) = state.desks.iter_mut().find(|d| d.name == name) {
+                desk.needs.retain(|n| n.id != id);
+                state.scripts.dirty = true;
+            }
+            Ok(PostAction::Remove)
+        });
+        if let Err(error) = added {
+            warn!("a question will stay if nobody waits for it: {error}");
+        }
+    }
+
+    /// Scripts hear of it, and what they ask for in return is done at once.
+    fn tell_of_desk(&mut self, event: &str, data: &Value) {
+        self.fire(event, data);
+        self.run_effects();
+    }
+
+    fn desk_called(&mut self, name: &str) -> Result<&mut Desk, String> {
+        let desk = self.desks.iter_mut().find(|d| d.name == name);
+        desk.ok_or_else(|| format!("there is no desktop called \"{name}\""))
     }
 
     pub fn close_desk(&mut self, name: &str) -> Result<(), String> {
-        let desk = self.desks.iter().find(|d| d.name == name);
-        let desk = desk.ok_or_else(|| format!("there is no desktop called \"{name}\""))?;
+        let desk = self.desk_called(name)?;
         desk.orders.send(Order::Close).map_err(|e| e.to_string())
+    }
+
+    pub fn hold_desk(&mut self, name: &str, hold: Option<Hold>) -> Result<(), String> {
+        let desk = self.desk_called(name)?;
+        desk.hold = hold;
+        let told = desk.orders.send(Order::Hold(hold));
+        self.scripts.dirty = true;
+        told.map_err(|e| e.to_string())
+    }
+
+    pub fn answer_desk(&mut self, name: &str, yes: bool) -> Result<(), String> {
+        let desk = self.desk_called(name)?;
+        if desk.needs.is_empty() {
+            return Err("it did not ask for anything".into());
+        }
+        let asker = desk.needs.remove(0).asker;
+        let reply = if yes {
+            Reply::done(None)
+        } else {
+            Reply::failed("the user said no")
+        };
+        answer(Some(&asker), &reply);
+        self.scripts.dirty = true;
+        Ok(())
+    }
+
+    /// Do something in a desktop as the user. It also works right after asking
+    /// for one, and then happens as soon as that is ready.
+    pub fn in_desk(&mut self, name: &str, request: Request, asker: Option<UnixStream>) {
+        match self.desk_called(name) {
+            Ok(desk) => {
+                let _ = desk.orders.send(Order::Ask(request, asker));
+            }
+            Err(why) => answer(asker.as_ref(), &Reply::failed(why)),
+        }
+    }
+
+    /// A script asks for something that is about desktops.
+    pub fn script_asks(&mut self, request: Request) {
+        match request {
+            Request::OpenDesk { name, size, scale } => self.open_desk(&name, size, scale, None),
+            Request::InDesk { name, ask } => self.in_desk(&name, *ask, None),
+            other => {
+                let reply = self.carry_out(other);
+                answer(None, &reply);
+            }
+        }
     }
 
     /// The user's screen was locked or unlocked.
     pub fn pause_desks(&self) {
         for desk in &self.desks {
-            let _ = desk.orders.send(Order::Pause(self.locked()));
+            let _ = desk.orders.send(Order::Lock(self.locked()));
         }
     }
 
@@ -386,14 +555,33 @@ impl Knead {
         }
     }
 
-    pub fn desk_names(&self) -> Vec<&str> {
+    /// Without what only somebody who starts programs there needs.
+    pub fn list_desks(&self) -> Value {
         let ready = self.desks.iter().filter(|d| d.env.is_some());
-        ready.map(|d| d.name.as_str()).collect()
+        ready
+            .map(|d| {
+                json!({ "name": d.name, "size": d.size, "hold": d.hold,
+                    "needs": d.needs.first().map(|n| &n.text) })
+            })
+            .collect()
     }
 
     pub fn describe_desks(&self) -> Value {
         let ready = self.desks.iter().filter(|d| d.env.is_some());
         ready.map(Desk::describe).collect()
+    }
+}
+
+/// Scripts have nobody waiting, so for them only a failure is told.
+fn answer(asker: Option<&UnixStream>, reply: &Reply) {
+    match asker {
+        Some(asker) => {
+            let _ = send(&mut &*asker, reply);
+        }
+        None if !reply.ok => {
+            warn!("script: {}", reply.error.as_deref().unwrap_or("it failed"));
+        }
+        None => {}
     }
 }
 

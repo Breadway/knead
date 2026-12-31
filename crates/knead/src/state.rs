@@ -28,7 +28,7 @@ use smithay::{
     reexports::{
         calloop::{
             EventLoop, Interest, LoopHandle, LoopSignal, Mode as Trigger, PostAction,
-            RegistrationToken,
+            RegistrationToken, channel,
             generic::Generic,
             timer::{TimeoutAction, Timer},
         },
@@ -69,7 +69,7 @@ use tracing::{info, warn};
 
 use crate::slow::{Laps, Why};
 use crate::{
-    agents::{Desk, Hidden, Plan, control_socket, socket_name},
+    agents::{Desk, Hidden, News, Plan, control_socket, socket_name},
     aim::Aim,
     asks::Asks,
     away::Away,
@@ -117,7 +117,7 @@ pub enum Home {
     /// On a console, with the screens to itself.
     Console,
     /// Inside the user's Knead, where no screen shows it.
-    Hidden(Plan),
+    Hidden(Plan, channel::Sender<News>),
 }
 
 impl Home {
@@ -306,7 +306,7 @@ impl Knead {
         let handle = events.handle();
 
         let on_console = matches!(home, Home::Console);
-        let (tty, mut gfx, output) = if let Home::Hidden(plan) = &home {
+        let (tty, mut gfx, output) = if let Home::Hidden(plan, _) = &home {
             let (gfx, output) = Self::open_unseen(plan)?;
             (None, gfx, output)
         } else if on_console {
@@ -350,7 +350,7 @@ impl Knead {
         seat.add_pointer();
 
         let named = match &home {
-            Home::Hidden(plan) => Some(plan.name.as_str()),
+            Home::Hidden(plan, _) => Some(plan.name.as_str()),
             _ => None,
         };
         let listener = match named {
@@ -364,7 +364,10 @@ impl Knead {
             None => IpcServer::path_for(&socket)?,
         };
         let ipc = IpcServer::start(&handle, path)?;
-        let hidden = named.map(Hidden::new).transpose()?;
+        let hidden = match &home {
+            Home::Hidden(plan, news) => Some(Hidden::new(&plan.name, news.clone())?),
+            _ => None,
+        };
         handle
             .insert_source(listener, |stream, _, state| {
                 if let Err(error) = state
@@ -1103,7 +1106,8 @@ impl Knead {
         let was_moving = self.world.animating() || self.layers.animating();
         let fading = self.wall.animating();
         let spring = self.world.look.spring;
-        if self.hidden.is_some() {
+        if let Some(hidden) = &mut self.hidden {
+            hidden.turn += 1;
             self.settle();
         }
         let moving = self.world.step(dt.as_secs_f64()) | self.layers.step(spring, dt.as_secs_f64());

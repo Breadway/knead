@@ -6,7 +6,7 @@ use std::path::Path;
 use knead_core::WindowId;
 use knead_ipc::{Reply, Request};
 use knead_render::{Item, Target};
-use serde_json::json;
+use serde_json::{Value, json};
 use smithay::{
     backend::input::{Axis, AxisSource, ButtonState, InputTime, KeyState},
     input::{
@@ -90,6 +90,12 @@ impl Knead {
             } => {
                 return match self.shot(&file, window.map(WindowId), pointer) {
                     Ok((w, h)) => Reply::done(Some(json!({ "w": w, "h": h }))),
+                    Err(why) => Reply::failed(why),
+                };
+            }
+            Request::Glance { most, file, turn } => {
+                return match self.glance(most, &file, turn) {
+                    Ok(seen) => Reply::done(Some(seen)),
                     Err(why) => Reply::failed(why),
                 };
             }
@@ -280,6 +286,30 @@ impl Knead {
         }
         self.tap(&codes);
         Ok(())
+    }
+
+    fn glance(&mut self, most: u32, file: &Path, turn: Option<u64>) -> Result<Value, String> {
+        let now = self.hidden.as_ref().map_or(0, |h| h.turn);
+        if turn == Some(now) {
+            return Ok(json!({ "turn": now }));
+        }
+        self.settle();
+        let main = self.output.name();
+        let whole = self.gfx.mode(&main).size;
+        let most = f64::from(most.clamp(64, 4096));
+        let part = (most / f64::from(whole.w.max(whole.h))).min(1.0);
+        let side = |n: i32| ((f64::from(n) * part).round() as i32).max(1);
+        let size = (side(whole.w), side(whole.h));
+        let mut items: Vec<Item> = self.pointer_item().into_iter().collect();
+        items.extend(self.scene());
+        let mut pixels = Vec::new();
+        let target = Target::Pixels(&mut pixels);
+        let scale = self.scale() * part;
+        self.gfx
+            .copy_screen(&main, &items, scale, true, (0, 0), size, target)
+            .map_err(|e| format!("{e:#}"))?;
+        std::fs::write(file, pixels).map_err(|e| e.to_string())?;
+        Ok(json!({ "turn": now, "w": size.0, "h": size.1 }))
     }
 
     /// Write a PNG of the desktop, or of one window.

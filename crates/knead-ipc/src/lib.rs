@@ -97,6 +97,24 @@ pub enum Request {
     CloseDesk { name: String },
     /// The desktops there are, as [`Request::OpenDesk`] describes them.
     Desks,
+    /// Stop whoever uses a desktop, or let them go on. The user still can.
+    HoldDesk { name: String, hold: Option<Hold> },
+    /// Do something in a desktop as the user, also while it is held.
+    InDesk { name: String, ask: Box<Request> },
+    /// The user's answer to [`Request::NeedUser`].
+    AnswerDesk { name: String, yes: bool },
+    /// Ask the user for something. The reply comes with the answer. Only for a
+    /// desktop's own socket.
+    NeedUser { text: String },
+    /// Write a small picture of the desktop to a file as [`Request::Picture`]
+    /// does, unless nothing was drawn since `turn`. Says its size, and the turn
+    /// to ask with next.
+    Glance {
+        most: u32,
+        file: std::path::PathBuf,
+        #[serde(default)]
+        turn: Option<u64>,
+    },
     /// Move the pointer. This and the rest are only for a desktop's own socket,
     /// and places are pixels in the picture that [`Request::Shot`] makes.
     Point { x: f64, y: f64 },
@@ -132,6 +150,15 @@ pub enum Request {
         #[serde(default = "yes")]
         pointer: bool,
     },
+}
+
+/// Why nobody but the user can use a desktop for now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Hold {
+    Paused,
+    /// The user is doing something there.
+    Taken,
 }
 
 fn yes() -> bool {

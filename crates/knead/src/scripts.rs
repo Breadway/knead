@@ -548,7 +548,7 @@ impl Knead {
         self.run_effects();
     }
 
-    fn fire(&mut self, event: &str, data: &Value) {
+    pub fn fire(&mut self, event: &str, data: &Value) {
         self.broadcast(event, data);
         if let Some(runtime) = &self.scripts.runtime
             && runtime.listens(event)
@@ -559,7 +559,7 @@ impl Knead {
         }
     }
 
-    fn run_effects(&mut self) {
+    pub fn run_effects(&mut self) {
         for _ in 0..MAX_ROUNDS {
             let effects = match &self.scripts.runtime {
                 Some(runtime) => runtime.take(),
@@ -588,6 +588,7 @@ impl Knead {
             Effect::Bind(bind) => self.bind(bind),
             Effect::Rule(rule) => self.add_rule(rule),
             Effect::Unbind(mods, trigger) => self.unbind(mods, &trigger),
+            Effect::Ask(request) => self.script_asks(request),
             Effect::Act(action) => {
                 if let Err(why) = self.act(&action) {
                     warn!("script: {why}");

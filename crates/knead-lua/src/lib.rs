@@ -15,13 +15,14 @@ use knead_core::{
     Action,
     config::{self, Bind, Look, Mods, Trigger},
 };
+use knead_ipc::Request;
 use limit::Limit;
 use mlua::{
     Error, Function, Lua, LuaOptions, LuaSerdeExt, RegistryKey, StdLib, Table, Value as LuaValue,
     Variadic,
 };
 use serde::Deserialize;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 const LOAD_TIME: Duration = Duration::from_millis(500);
 /// Nothing is drawn while a script runs, so this is short.
@@ -37,6 +38,8 @@ pub enum Effect {
     Rule(knead_core::rules::Rule),
     Unbind(Mods, Trigger),
     Act(Action),
+    /// About a desktop for agents and scripts.
+    Ask(Request),
     Timer {
         id: u64,
         delay: Duration,
@@ -430,13 +433,62 @@ fn knead<'lua>(lua: &'lua Lua, shared: &Handle) -> mlua::Result<Table<'lua>> {
         Ok(())
     };
     knead.set("act", lua.create_function(act)?)?;
+    knead.set("desk", desk(lua, shared)?)?;
     Ok(knead)
+}
+
+/// Desktops that no screen shows. What becomes of them is told by the events
+/// `bread.knead.desk.opened`, `needs` and `closed`.
+fn desk<'lua>(lua: &'lua Lua, shared: &Handle) -> mlua::Result<Table<'lua>> {
+    let desk = lua.create_table()?;
+    let ask = |handle: &Handle, request: Value| {
+        let request = Request::deserialize(&request).map_err(fail)?;
+        handle.borrow_mut().effects.push(Effect::Ask(request));
+        Ok(())
+    };
+
+    let handle = shared.clone();
+    let new = move |lua: &Lua, (name, options): (String, Option<Table>)| {
+        let mut request = match options {
+            Some(options) => lua.from_value(LuaValue::Table(options))?,
+            None => Value::Object(Map::new()),
+        };
+        request["request"] = "open_desk".into();
+        request["name"] = name.into();
+        ask(&handle, request)
+    };
+    desk.set("new", lua.create_function(new)?)?;
+
+    let handle = shared.clone();
+    let run = move |_: &Lua, (name, command): (String, String)| {
+        let exec = json!({ "request": "do", "action": "exec", "command": command });
+        ask(
+            &handle,
+            json!({ "request": "in_desk", "name": name, "ask": exec }),
+        )
+    };
+    desk.set("run", lua.create_function(run)?)?;
+
+    let handle = shared.clone();
+    let tell = move |lua: &Lua, (name, what): (String, LuaValue)| {
+        let what: Value = lua.from_value(what)?;
+        ask(
+            &handle,
+            json!({ "request": "in_desk", "name": name, "ask": what }),
+        )
+    };
+    desk.set("tell", lua.create_function(tell)?)?;
+
+    let handle = shared.clone();
+    let close =
+        move |_: &Lua, name: String| ask(&handle, json!({ "request": "close_desk", "name": name }));
+    desk.set("close", lua.create_function(close)?)?;
+    Ok(desk)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
     use std::time::Instant;
 
     fn load(source: &str) -> Result<Runtime, String> {

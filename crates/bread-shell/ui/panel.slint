@@ -699,6 +699,75 @@ component Peek inherits VerticalLayout {
     }
 }
 
+// A desktop that an agent or a script uses, and a hand in it for the user.
+component Desk inherits VerticalLayout {
+    in property <string> name;
+    in property <string> note;
+    in property <string> needs;
+    in property <image> picture;
+    in property <float> shape: 0.6;
+    in property <bool> taken;
+    in property <[Item]> others;
+    in property <[Item]> buttons;
+    // How tall the whole panel may be.
+    in property <length> most;
+    property <length> across: min(root.width, (root.most - 190px) / root.shape);
+    spacing: Theme.space-base;
+    Title {
+        text: root.name;
+        note: root.note;
+        for other in root.others: Button { text: other.title; small: true; primary: other.on; clicked => { Act.run(other.id); } }
+    }
+    if root.needs != "": Rectangle {
+        border-radius: Theme.radius-card;
+        background: Theme.raise;
+        border-width: Theme.border-card;
+        border-color: Theme.amber;
+        HorizontalLayout {
+            padding: Theme.space-wider;
+            spacing: Theme.space-base;
+            Words { text: root.needs; wrap: word-wrap; horizontal-stretch: 1; }
+            VerticalLayout { alignment: center; Button { text: "Yes"; primary: true; clicked => { Act.run("desk-yes"); } } }
+            VerticalLayout { alignment: center; Button { text: "No"; clicked => { Act.run("desk-no"); } } }
+        }
+    }
+    HorizontalLayout {
+        alignment: center;
+        Rectangle {
+            width: root.across;
+            height: root.across * root.shape;
+            border-radius: Theme.radius-tile;
+            border-width: root.taken ? Theme.border-focus : Theme.border-none;
+            border-color: Theme.accent;
+            background: Theme.raise;
+            clip: true;
+            accessible-role: image;
+            accessible-label: "What " + root.name + " shows";
+            Image { width: 100%; height: 100%; source: root.picture; }
+            if root.taken: keys := FocusScope {
+                init => { self.focus(); }
+                key-pressed(event) => {
+                    Act.edit("desk-key:" + (event.modifiers.control ? "ctrl+" : "") + (event.modifiers.alt ? "alt+" : "") + (event.modifiers.shift ? "shift+" : ""), event.text);
+                    return accept;
+                }
+                TouchArea {
+                    pointer-event(event) => {
+                        if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                            keys.focus();
+                            Act.at("desk-down", self.mouse-x / self.width * 1px, self.mouse-y / self.height * 1px);
+                        }
+                        if (event.button == PointerEventButton.left && event.kind == PointerEventKind.up) { Act.at("desk-up", self.mouse-x / self.width * 1px, self.mouse-y / self.height * 1px); }
+                        if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down) { Act.at("desk-right", self.mouse-x / self.width * 1px, self.mouse-y / self.height * 1px); }
+                        if (event.kind == PointerEventKind.move) { Act.at("desk-move", self.mouse-x / self.width * 1px, self.mouse-y / self.height * 1px); }
+                    }
+                    scroll-event(event) => { Act.at("desk-wheel", event.delta-x, event.delta-y); return accept; }
+                }
+            }
+        }
+    }
+    Buttons { items: root.buttons; }
+}
+
 export struct Wall {
     path: string,
     name: string,
@@ -994,6 +1063,14 @@ export component Panel inherits Window {
     in property <string> peek-title;
     in property <string> peek-note;
     in property <float> peek-shape;
+    in property <string> desk-name;
+    in property <string> desk-note;
+    in property <string> desk-needs;
+    in property <image> desk-picture;
+    in property <float> desk-shape: 0.6;
+    in property <bool> desk-taken;
+    in property <[Item]> desk-others;
+    in property <[Item]> desk-buttons;
     in property <[Item]> rules;
     in property <[Item]> past;
     in property <[Item]> events;
@@ -1051,6 +1128,7 @@ export component Panel inherits Window {
             if root.view == "paper": Papers { walls: root.walls; tones: root.tones; trouble: root.wall-trouble; most: root.most; }
             if root.view == "share": Share { screens: root.share-screens; windows: root.share-windows; selected: root.share-selected; most: root.most; }
             if root.view == "peek": Peek { title: root.peek-title; note: root.peek-note; shape: root.peek-shape; }
+            if root.view == "desk": Desk { name: root.desk-name; note: root.desk-note; needs: root.desk-needs; picture: root.desk-picture; shape: root.desk-shape; taken: root.desk-taken; others: root.desk-others; buttons: root.desk-buttons; most: root.most; }
             if root.view == "hold": Hold { items: root.held; }
             if root.view == "auto": Automations { rules: root.rules; learning: root.learning; trouble: root.auto-trouble; }
             if root.view == "log": Past { past: root.past; trouble: root.auto-trouble; }

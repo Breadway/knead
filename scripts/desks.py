@@ -44,6 +44,10 @@ def start(name, *command):
     return app
 
 
+def names():
+    return [d["name"] for d in ask({"request": "state"})["data"]["desks"]]
+
+
 def there(name):
     return desk("windows", name)[1] or []
 
@@ -107,6 +111,34 @@ def user():
     return state["workspaces"], state["windows"], (at["x"], at["y"])
 
 
+def scripting():
+    """The same from Lua."""
+    said = f"{HOME}/said"
+    with open(os.environ["KNEAD_LUA_DIR"] + "/init.lua", "w") as f:
+        f.write(f"""
+for _, what in ipairs({{ "opened", "closed" }}) do
+  bread.on("bread.knead.desk." .. what, function(e)
+    bread.exec("echo " .. what .. " " .. e.data.name .. " >> {said}")
+  end)
+end
+local desk = bread.knead.desk
+desk.new("lua", {{ size = {{ 1000, 700 }} }})
+desk.run("lua", "kitty sh -c 'read x; echo $x > {HOME}/lua; cat'")
+bread.after(2500, function()
+  desk.tell("lua", {{ request = "type", text = "from lua" }})
+  desk.tell("lua", {{ request = "press", keys = "enter" }})
+end)
+bread.after(4500, function() desk.close("lua") end)
+""")
+    until("Lua opens a desktop", lambda: "lua" in names(), 4)
+    until("and starts an app there", lambda: len(there("lua")) == 1, 4)
+    until("and types in it", lambda: read(f"{HOME}/lua") == "from lua\n", 5)
+    until("and closes it", lambda: "lua" not in names(), 5)
+    time.sleep(0.5)
+    check("and hears of both", read(said) == "opened lua\nclosed lua\n", read(said))
+    check("without a mistake", ask({"request": "state"})["data"]["config_error"] is None)
+
+
 def main():
     shots = sys.argv[1] if len(sys.argv) > 1 else HOME
     os.makedirs(shots, exist_ok=True)
@@ -120,7 +152,7 @@ def main():
     begun = time.monotonic()
     ok, made, why = desk("new", "one", "--size", "1280x800")
     check("a desktop opens", ok, why or f"{time.monotonic() - begun:.2f} s")
-    check("the state names it", ask({"request": "state"})["data"]["desks"] == ["one"])
+    check("the state names it", ask({"request": "state"})["data"]["desks"][0]["name"] == "one")
     check("the same name is refused", not desk("new", "one")[0])
     check("a bad name is refused", not desk("new", "../x")[0])
     check("a bad size is refused", not desk("new", "big", "--size", "99999x10")[0])
@@ -256,7 +288,7 @@ def main():
     begun = time.monotonic()
     check("it closes", desk("close", "one")[0])
     until(
-        "and is gone", lambda: ask({"request": "state"})["data"]["desks"] == ["two"], 5
+        "and is gone", lambda: names() == ["two"], 5
     )
     print(f"      closing took {time.monotonic() - begun:.2f} s")
     until("with a program that had no window", lambda: quiet.poll() is not None, 3)
@@ -273,10 +305,12 @@ def main():
         s.sendall(b'{"request":"do","action":"exit"}\n')
     until(
         "a desktop can end itself",
-        lambda: ask({"request": "state"})["data"]["desks"] == ["one"],
+        lambda: names() == ["one"],
         5,
     )
     check("which does not end Knead", len(windows()) == 1)
+
+    scripting()
 
     do("exit")
     time.sleep(2)

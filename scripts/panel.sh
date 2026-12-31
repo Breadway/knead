@@ -26,4 +26,4 @@ cat > "$bus/conf" <<CONF
   </policy>
 </busconfig>
 CONF
-dbus-run-session --config-file="$bus/conf" -- "$here/hidden.sh" "$here/panel.py" "$@"
+dbus-run-session --config-file="$bus/conf" -- "$here/hidden.sh" "$here/${PANEL_TEST:-panel.py}" "$@"

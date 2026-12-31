@@ -28,6 +28,10 @@ const USAGE: &str = "Usage:
   knead desk key NAME KEYS     Such as ctrl+s or enter
   knead desk shot NAME FILE [WINDOW]
                                A PNG of the desktop, or of one window
+  knead desk ask NAME TEXT     Ask the user for something, and wait. Fails if
+                               the answer is no
+  knead desk pause NAME        Stop whoever uses it. The user still can
+  knead desk resume NAME
   knead desk msg NAME JSON     Send it any other request
   knead desk close NAME        Close it, and everything in it
 Places are pixels in the picture that shot makes.";
@@ -106,6 +110,18 @@ pub fn desk(args: &[String], connect: &dyn Fn() -> Result<UnixStream>) -> Result
         ["run", name, ref command @ ..] if !command.is_empty() => {
             return run(connect, name, command);
         }
+        ["pause", name] => (
+            connect()?,
+            json!({ "request": "hold_desk", "name": name, "hold": "paused" }),
+        ),
+        ["resume", name] => (
+            connect()?,
+            json!({ "request": "hold_desk", "name": name, "hold": null }),
+        ),
+        ["ask", name, text] => (
+            there(name)?,
+            json!({ "request": "need_user", "text": text }),
+        ),
         ["windows", name] => (there(name)?, json!({ "request": "state" })),
         ["point", name, x, y] => (
             there(name)?,
