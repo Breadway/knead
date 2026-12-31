@@ -1,3 +1,4 @@
+import { AboutSlint } from "std-widgets.slint";
 import {
     Act, Button, Field, Glyph, Graph, Group, Heading, Item, Keys, Press, Reach, Row, Section, Slide, Sub,
     Switch, Tile, Toggle, Widget, WidgetRows, Words
@@ -137,6 +138,8 @@ component Control inherits VerticalLayout {
             clicked => { Act.run(item.id); }
         }
     }
+    Section { text: "About"; }
+    AboutSlint { height: 112px; }
 }
 
 component Wifi inherits VerticalLayout {
