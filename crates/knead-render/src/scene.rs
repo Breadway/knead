@@ -30,7 +30,7 @@ use smithay::{
 use tracing::warn;
 
 use crate::{
-    blur::{Backdrop, Blur, Pipeline, SharedPipeline},
+    blur::{Backdrop, Behind, Blur, Pipeline, SharedPipeline},
     colour::ColourSpace,
     hidden::Shared,
     pointers::Pointers,
@@ -740,6 +740,8 @@ impl SceneBuilder {
             .into_iter()
             .all(|left| in_a_corner(left, shape));
 
+            let lowest = out.len().checked_sub(1).filter(|last| *last >= before);
+
             let mut outer = shape;
             if let Some(border) = item.border.filter(|b| b.width > 0.0) {
                 let width = ((border.width * scale).round() as i32).max(1);
@@ -799,7 +801,7 @@ impl SceneBuilder {
                 {
                     match backdrop(renderer, &mut self.pipeline, state, visible, blur, hdr) {
                         Ok((pipeline, texture)) => {
-                            out.push(Drawable::Backdrop(Backdrop {
+                            let mut backdrop = Backdrop {
                                 id: state.blur.clone(),
                                 pipeline,
                                 texture,
@@ -809,7 +811,21 @@ impl SceneBuilder {
                                 shape,
                                 blur,
                                 alpha: item.alpha,
-                            }));
+                                left_out: Vec::new(),
+                            };
+                            // Only a border and shadow come in between, and
+                            // they leave the inside of the window alone.
+                            if self.effects.clear[3] == 1.0
+                                && let Some(Drawable::Window(content)) =
+                                    lowest.map(|lowest| &mut out[lowest])
+                                && !content.flat
+                            {
+                                let at = content.inner.geometry(output_scale);
+                                let parts = uncut(shape, at, visible);
+                                let behind = backdrop.hand_over(parts);
+                                content.behind = behind.map(|behind| (at.loc, behind));
+                            }
+                            out.push(Drawable::Backdrop(backdrop));
                         }
                         Err(error) => {
                             warn!("blur is off: {error:#}");
@@ -1183,6 +1199,7 @@ fn contents(
             WaylandSurfaceTexture::Texture(texture) => Some(texture.clone()),
             WaylandSurfaceTexture::SolidColor(_) => None,
         };
+        let flat = texture.is_none();
         let (mut full, full_src) = (surface.geometry(output_scale), surface.src());
         full.loc -= area.loc;
         let fitted = RescaleRenderElement::from_element(surface, area.loc, fit);
@@ -1219,7 +1236,12 @@ fn contents(
                 space: None,
             })
         };
-        Some(Drawable::Window(Content { inner, fx }))
+        Some(Drawable::Window(Content {
+            inner,
+            fx,
+            flat,
+            behind: None,
+        }))
     }));
     shots
 }
@@ -1432,6 +1454,20 @@ fn corners(shape: Shape) -> [Rectangle<i32, Physical>; 4] {
     .map(|at| Rectangle::new(at.into(), (c, c).into()))
 }
 
+/// Where a window's picture at `content` and its blur over `blurred` are both
+/// drawn, and rounding cuts nothing off.
+fn uncut(
+    shape: Shape,
+    content: Rectangle<i32, Physical>,
+    blurred: Rectangle<i32, Physical>,
+) -> Vec<Rectangle<i32, Physical>> {
+    let both = content.intersection(blurred);
+    let both = both.and_then(|both| both.intersection(shape.rect));
+    let mut parts = Rectangle::subtract_rects_many(both, corners(shape));
+    parts.retain(|part| !part.is_empty());
+    parts
+}
+
 fn in_a_corner(r: Rectangle<i32, Physical>, shape: Shape) -> bool {
     r.is_empty() || corners(shape).iter().any(|c| c.contains_rect(r))
 }
@@ -1441,6 +1477,10 @@ fn in_a_corner(r: Rectangle<i32, Physical>, shape: Shape) -> bool {
 pub(crate) struct Content {
     inner: Fitted,
     fx: Option<Fx>,
+    /// One colour, without a picture.
+    flat: bool,
+    /// Where this was placed, and the blur to draw along with it.
+    behind: Option<(Point<i32, Physical>, Behind)>,
 }
 
 impl Element for Content {
@@ -1507,6 +1547,41 @@ impl RenderElement<GlesRenderer> for Content {
         opaque_regions: &[Rectangle<i32, Physical>],
         cache: Option<&UserDataMap>,
     ) -> Result<(), GlesError> {
+        let rest;
+        let mut damage = damage;
+        if let Some((at, behind)) = &self.behind {
+            // Whatever hides part of this hides the blur too, so all of the
+            // blur that has to be drawn again is in this damage.
+            let parts = || {
+                behind.parts.iter().map(|part| {
+                    let mut part = *part;
+                    part.loc -= *at;
+                    part
+                })
+            };
+            let both: Vec<_> = parts()
+                .flat_map(|part| damage.iter().filter_map(move |d| d.intersection(part)))
+                .collect();
+            if !both.is_empty() {
+                behind.begin(frame, dst.loc - *at)?;
+                let result = RenderElement::<GlesRenderer>::draw(
+                    &self.inner,
+                    frame,
+                    src,
+                    dst,
+                    &both,
+                    &[],
+                    cache,
+                );
+                behind.end(frame)?;
+                result?;
+                rest = Rectangle::subtract_rects_many(damage.iter().copied(), parts());
+                damage = &rest;
+            }
+            if damage.is_empty() {
+                return Ok(());
+            }
+        }
         if let Some(fx) = &self.fx {
             apply_fx(frame, fx);
         }
@@ -1622,5 +1697,34 @@ impl RenderElement<GlesRenderer> for Ring {
             self.alpha,
             &self.uniforms,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_blur_is_left_to_the_window_only_where_nothing_is_cut_off() {
+        let rect = |x, y, w, h| Rectangle::<i32, Physical>::new((x, y).into(), (w, h).into());
+        let shape = Shape {
+            rect: rect(10, 20, 300, 200),
+            radius: 11.5,
+            rows: Rows { sign: 1, offset: 0 },
+        };
+        let whole = shape.rect;
+        let area = |parts: &[Rectangle<i32, Physical>]| -> i32 {
+            parts.iter().map(|p| p.size.w * p.size.h).sum()
+        };
+        let parts = uncut(shape, whole, whole);
+        assert_eq!(area(&parts), 300 * 200 - 4 * 12 * 12);
+        let apart = |p: &Rectangle<i32, Physical>| corners(shape).iter().all(|c| !c.overlaps(*p));
+        assert!(parts.iter().all(apart), "{parts:?}");
+
+        // Half off the screen, with a picture smaller than the window.
+        let (content, seen) = (rect(10, 20, 300, 100), rect(100, 20, 210, 200));
+        let parts = uncut(shape, content, seen);
+        assert_eq!(area(&parts), 210 * 100 - 12 * 12);
+        assert!(uncut(shape, rect(400, 0, 9, 9), whole).is_empty());
     }
 }

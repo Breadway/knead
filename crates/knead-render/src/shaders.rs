@@ -185,6 +185,43 @@ void main() {
 }
 ";
 
+/// A window and the blur behind it at once, where neither is cut off. Drawing
+/// one after the other fills all of those pixels twice.
+const MERGED: &str = "#version 100
+//_DEFINES_
+#if defined(EXTERNAL)
+#extension GL_OES_EGL_image_external : require
+#endif
+precision highp float;
+varying vec2 v_coords;
+uniform float alpha;
+#if defined(EXTERNAL)
+uniform samplerExternalOES tex;
+#else
+uniform sampler2D tex;
+#endif
+#if defined(DEBUG_FLAGS)
+uniform float tint;
+#endif
+uniform sampler2D behind;
+uniform vec2 fb;
+uniform vec4 area;
+
+void main() {
+    vec2 p = vec2(gl_FragCoord.x, fb.x * gl_FragCoord.y + fb.y);
+    vec4 under = texture2D(behind, (p - area.xy) * area.zw);
+    // As in TEXTURE.
+    float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
+    under.rgb += noise / 255.0;
+    vec4 over = texture2D(tex, v_coords);
+#if defined(NO_ALPHA)
+    over.a = 1.0;
+#endif
+    over *= alpha;
+    gl_FragColor = over + under * (1.0 - over.a);
+}
+";
+
 #[derive(Debug, Clone)]
 pub(crate) struct Shaders {
     pub rounded: GlesTexProgram,
@@ -243,6 +280,15 @@ impl Shaders {
             shadow: renderer
                 .compile_custom_pixel_shader(pixel(SHADOW), &with(&["colour", "range", "power"]))?,
         })
+    }
+
+    pub fn compile_merged(renderer: &mut GlesRenderer) -> Result<GlesTexProgram, GlesError> {
+        let uniforms = [
+            UniformName::new("behind", UniformType::_1i),
+            UniformName::new("fb", UniformType::_2f),
+            UniformName::new("area", UniformType::_4f),
+        ];
+        renderer.compile_custom_texture_shader(MERGED, &uniforms)
     }
 
     /// Linear light in BT.2020, 1.0 being 10,000 cd/m², to HDR10's PQ code.
