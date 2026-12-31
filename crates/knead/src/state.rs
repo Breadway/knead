@@ -1013,6 +1013,13 @@ impl Knead {
                     });
                 }
                 Canvas::Screen(_) => {}
+                Canvas::Hidden(_) => {
+                    self.handle.insert_idle(|state| {
+                        if state.frames.queued {
+                            state.redraw();
+                        }
+                    });
+                }
             }
         }
     }

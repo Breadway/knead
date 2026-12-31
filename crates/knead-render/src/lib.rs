@@ -7,6 +7,7 @@ mod blur;
 mod colour;
 mod copy;
 mod display;
+mod hidden;
 mod nested;
 mod pointers;
 mod scene;
@@ -20,6 +21,7 @@ pub use blur::Blur;
 pub use colour::{ColourSpace, HdrDisplay, HdrOutputMetadata, parse_edid_hdr};
 pub use copy::Target;
 pub use display::Display;
+pub use hidden::Hidden;
 pub use nested::Nested;
 pub use scene::{
     Align, Border, Effects, Item, Join, Label, Panel, Pointer, Shadow, Wallpaper, Window,
