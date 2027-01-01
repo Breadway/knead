@@ -1065,6 +1065,7 @@ impl VkFrame<'_, '_> {
         push.place[3] = dst.size.h as f32;
         push.shift[2] = 2.0 / whole.width as f32;
         push.shift[3] = 2.0 / whole.height as f32;
+        push.more[3] = whole.height as f32;
         let parts = start..r.parts.len();
         r.draws.push(Draw {
             op,
@@ -1839,6 +1840,69 @@ mod tests {
             let close = pixel[..3].iter().all(|c| c.abs_diff(wanted) <= 1);
             assert!(close, "{pixel:?} is not {wanted}");
         }
+        Ok(())
+    }
+
+    /// The dither noise uses the rows OpenGL ES reads, from the bottom, so
+    /// that a blurred picture matches it pixel for pixel.
+    #[test]
+    #[ignore = "needs a graphics card"]
+    fn dither_noise_uses_the_opengl_es_rows() -> anyhow::Result<()> {
+        let mut vk = Vulkan::new(None)?;
+        let grey = [128u8, 128, 128, 255].repeat(16);
+        let picture = vk.import_memory(&grey, Fourcc::Abgr8888, (4, 4).into(), false)?;
+        let mut out = vk.canvas(Fourcc::Abgr8888, (4, 4).into())?;
+        let size = Size::from((4, 4));
+        let whole = [Rectangle::from_size((4, 4).into())];
+        let place = Place {
+            src: Rectangle::from_size((4.0, 4.0).into()),
+            dst: whole[0],
+            damage: &whole,
+            transform: Transform::Normal,
+            alpha: 0.8,
+        };
+        let shape = Shape {
+            rect: whole[0],
+            radius: 0.0,
+            rows: Rows {
+                sign: -1,
+                offset: 4,
+            },
+        };
+        let fx = Fx {
+            shape,
+            space: None,
+            dither: 1.0,
+        };
+        let mut frame = vk.render(&mut out, size, Transform::Normal)?;
+        frame.texture(
+            (Op::Rounded, false, Mix::Replace),
+            &picture,
+            &place,
+            Some(&fx),
+        );
+        let _ = frame.finish()?;
+        let pixels = vk.pixels(&out, Rectangle::from_size((4, 4).into()))?;
+        let noise = |x: f32, y: f32| {
+            let a = (x * 0.06711056 + y * 0.00583715).fract();
+            (52.982_918 * a).fract() - 0.5
+        };
+        let mut off = 0;
+        for y in 0..4 {
+            for x in 0..4 {
+                let pixel = &pixels[4 * (y * 4 + x)..4 * (y * 4 + x) + 4];
+                let rows = 4.0 - (y as f32 + 0.5);
+                let n = noise(x as f32 + 0.5, rows);
+                let wanted = (128.0 * 0.8 + n * 0.8 + 0.5).floor() as u8;
+                assert_eq!(pixel[3], 204);
+                assert!(
+                    pixel[0].abs_diff(wanted) <= 1,
+                    "pixel {x},{y}: {pixel:?} is not {wanted}"
+                );
+                off += usize::from(pixel[0] != wanted);
+            }
+        }
+        assert!(off <= 1, "{off} pixels round differently");
         Ok(())
     }
 }
