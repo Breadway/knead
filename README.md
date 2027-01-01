@@ -581,6 +581,20 @@ line gives the time spent in `arrange`, `scene`, `draw`, `share` and `answer`,
 the thread's CPU time, major page faults, and which sources woke the event loop
 since the previous frame. It is off by default and adds no work to normal frames.
 
+The slow frame line also has a `draw: [...]` breakdown of the draw phase, in
+milliseconds and in first-seen order. Times are CPU wall time around the waits,
+except the `gpu` field, which is Vulkan timestamp-query GPU elapsed time for
+frames completed during the draw. The labels are `dmabuf` (building the scene
+and importing client dmabufs), `dmabuf_wait` (waiting on a client dmabuf
+fence), `acquire` (swapchain acquire, buffer age, or resize wait), `encode`
+(scene command encoding and submission; on GLES this is the whole render call),
+`vk_submit` (the Vulkan vkQueueSubmit call on its own), `render_wait` (waiting
+for Knead's render fence or completion), `gpu_wait` (waiting for a render or
+shared-buffer fence), `present` (swapchain present), `kms_commit` (DRM/KMS
+atomic commit or queued page flip), and `read` (picture readback). Vulkan
+records the detailed `encode`, `vk_submit`, `render_wait` and `gpu_wait` parts;
+GLES reports the coarser sections around the same calls.
+
 ## License
 
 MIT

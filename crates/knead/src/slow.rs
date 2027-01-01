@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use knead_ipc::SlowFrame;
+use knead_render::timing::DrawTiming;
 use tracing::warn;
 
 const SLOW: Duration = Duration::from_millis(20);
@@ -132,6 +133,15 @@ pub struct Watch {
     told: bool,
 }
 
+/// Formats draw sub-phases for the slow frame warning.
+fn draw_summary(parts: &[(String, f64)]) -> String {
+    parts
+        .iter()
+        .map(|(name, ms)| format!("{name} {ms:.1}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn timing_from_env(value: Option<&str>) -> bool {
     match value {
         None => false,
@@ -179,7 +189,7 @@ impl Watch {
         took
     }
 
-    pub fn finish(&mut self, laps: Laps, up: Duration) -> Duration {
+    pub fn finish(&mut self, laps: Laps, up: Duration, draw: Option<DrawTiming>) -> Duration {
         let took = laps.begun.elapsed();
         if !self.timing {
             return took;
@@ -203,10 +213,17 @@ impl Watch {
                 .map(|(name, took)| (name.to_string(), ms(took)))
                 .collect(),
             wakes,
+            draw: draw.map(|timing| timing.to_ms()).unwrap_or_default(),
         };
         warn!(
-            "slow frame {:.1} ms ({} ms CPU), worked so far pushed aside {} times, {} loads: {:.1?}, woken by {:?}",
-            frame.ms, frame.cpu_ms, frame.pushed_aside, frame.loads, frame.parts, frame.wakes
+            "slow frame {:.1} ms ({} ms CPU), worked so far pushed aside {} times, {} loads: {:.1?}, woken by {:?}, draw: [{}]",
+            frame.ms,
+            frame.cpu_ms,
+            frame.pushed_aside,
+            frame.loads,
+            frame.parts,
+            frame.wakes,
+            draw_summary(&frame.draw)
         );
         if self.slow.len() == KEPT {
             self.slow.pop_front();
@@ -293,14 +310,14 @@ mod tests {
     #[test]
     fn only_slow_frames_are_kept_with_what_they_did() {
         let mut watch = Watch::new(true);
-        watch.finish(Laps::start(true, Instant::now()), Duration::ZERO);
+        watch.finish(Laps::start(true, Instant::now()), Duration::ZERO, None);
         assert!(watch.slow().is_empty());
 
         watch.woke(Why::Timer);
         let mut laps = Laps::start(true, Instant::now());
         std::thread::sleep(Duration::from_millis(25));
         laps.lap("wait");
-        watch.finish(laps, Duration::from_secs(3));
+        watch.finish(laps, Duration::from_secs(3), None);
         let slow = watch.slow();
         assert_eq!((slow.len(), slow[0].parts[0].0.as_str()), (1, "wait"));
         assert_eq!(slow[0].wakes, [("timers".to_string(), 1)]);
@@ -310,7 +327,7 @@ mod tests {
         for _ in 0..KEPT + 3 {
             let mut laps = Laps::start(true, Instant::now());
             laps.begun -= SLOW;
-            watch.finish(laps, Duration::ZERO);
+            watch.finish(laps, Duration::ZERO, None);
         }
         assert_eq!(watch.slow().len(), KEPT);
     }
@@ -322,7 +339,7 @@ mod tests {
         let mut laps = Laps::start(false, Instant::now());
         laps.begun -= Duration::from_secs(1);
         laps.lap("work");
-        watch.finish(laps, Duration::ZERO);
+        watch.finish(laps, Duration::ZERO, None);
         assert!(watch.slow().is_empty());
         watch.turn();
         assert_eq!(watch.all, 0);
@@ -353,6 +370,27 @@ mod tests {
         watch.all = 3;
         let by = watch.wake_summary();
         assert!(!by.iter().any(|(name, _)| name == "other"), "{by:?}");
+    }
+
+    #[test]
+    fn slow_frame_records_draw_phases() {
+        let mut watch = Watch::new(true);
+        let mut laps = Laps::start(true, Instant::now());
+        laps.begun -= SLOW;
+        let mut draw = DrawTiming::new();
+        draw.add("encode", Duration::from_micros(1500));
+        draw.add("render_wait", Duration::from_millis(22));
+        draw.add("encode", Duration::from_micros(500));
+        watch.finish(laps, Duration::ZERO, Some(draw));
+        let slow = watch.slow();
+        assert_eq!(
+            slow[0].draw,
+            vec![
+                ("encode".to_string(), 2.0),
+                ("render_wait".to_string(), 22.0),
+            ]
+        );
+        assert_eq!(draw_summary(&slow[0].draw), "encode 2.0, render_wait 22.0");
     }
 
     #[test]

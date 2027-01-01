@@ -264,6 +264,10 @@ pub struct SlowFrame {
     /// Event-loop wakes by source since the previous frame.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wakes: Vec<(String, u64)>,
+    /// Parts of the draw phase, in milliseconds, in first-seen order.
+    /// Labels say cpu or gpu; see the README.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub draw: Vec<(String, f64)>,
 }
 
 #[cfg(test)]

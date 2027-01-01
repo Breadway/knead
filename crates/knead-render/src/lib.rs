@@ -25,6 +25,7 @@ pub use copy::Target;
 pub use display::Display;
 pub use hidden::{Hidden, Shared};
 pub use nested::Nested;
+pub mod timing;
 pub use scene::{
     Align, Border, Effects, Item, Join, Label, Mirror, Panel, Pointer, Shadow, Wallpaper, Window,
 };

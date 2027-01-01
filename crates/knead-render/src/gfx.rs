@@ -111,6 +111,11 @@ pub(crate) trait Gfx:
         rows: Rows,
     ) -> Result<(), Self::Error>;
 
+    /// Whether the renderer records its own encode, submit and fence timings.
+    fn reports_draw_phases(&self) -> bool {
+        false
+    }
+
     /// Compiles the PQ pass used for an HDR scene.
     fn final_shader(&mut self) -> Result<Self::Final, Self::Error>;
 

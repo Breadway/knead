@@ -1177,6 +1177,10 @@ impl Knead {
         let mut picture = None;
         let wanted = self.capture.frames.iter().any(|(on, _)| *on == main);
         let scale = self.scale();
+        let draw_scope = self
+            .watch
+            .timing()
+            .then(knead_render::timing::DrawScope::start);
         let (drawn, draw_worked) =
             match self
                 .gfx
@@ -1195,6 +1199,7 @@ impl Knead {
                     (false, false)
                 }
             };
+        let draw_timing = draw_scope.map(|scope| scope.finish());
         laps.lap("draw");
         if wanted {
             self.deliver_captures(picture.as_deref());
@@ -1236,7 +1241,7 @@ impl Knead {
         let took = if first {
             self.watch.discard(laps)
         } else {
-            self.watch.finish(laps, self.uptime())
+            self.watch.finish(laps, self.uptime(), draw_timing)
         };
         if first {
             info!("first frame took {:.1} ms", took.as_secs_f64() * 1000.0);

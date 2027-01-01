@@ -25,6 +25,7 @@ use crate::{
     nested::Job,
     scene::{Effects, Item, SceneBuilder},
     shaders::Rows,
+    timing,
     vulkan::Vulkan,
 };
 
@@ -205,11 +206,14 @@ impl<R: Gfx> HiddenOf<R> {
         let pointer = |i: &&Item| matches!(i, Item::Pointer(_));
         let items: Vec<Item> = items.iter().filter(|i| !pointer(i)).cloned().collect();
         let renderer = &mut self.renderer;
+        let at = timing::now();
         let elements = self
             .scene
             .build(renderer, &items, scale, self.size, rows, false);
+        timing::done("dmabuf", at);
         let mut pixels = Vec::new();
-        copy(
+        let at = timing::now();
+        let copied = copy(
             renderer,
             elements,
             scale,
@@ -217,7 +221,9 @@ impl<R: Gfx> HiddenOf<R> {
             (self.size.w, self.size.h),
             Target::Pixels(&mut pixels),
             self.scene.effects.clear,
-        )?;
+        );
+        timing::done("read", at);
+        copied?;
         *picture = Some(pixels);
         Ok(false)
     }

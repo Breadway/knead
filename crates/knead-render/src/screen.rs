@@ -42,6 +42,7 @@ use crate::{
     nested::Job,
     scene::{Drawable, Effects, Final, Item, Picture, SceneBuilder},
     shaders::Rows,
+    timing,
     tint::{self, Matrix, Tint},
 };
 
@@ -922,7 +923,9 @@ impl<R: Gfx> ScreenOf<R> {
         }
         let size = self.mode(main).size;
         if let Some(picture) = picture {
+            let at = timing::now();
             *picture = Some(self.photograph(main, items, scale, size)?);
+            timing::done("read", at);
         }
         let mut shown = self.shown.iter_mut();
         let Some(shown) = shown.find(|s| s.plan.main == main) else {
@@ -932,9 +935,11 @@ impl<R: Gfx> ScreenOf<R> {
         if hdr && self.final_program.is_none() {
             self.final_program = Some(self.renderer.final_shader()?);
         }
+        let at = timing::now();
         let mut elements = shown
             .scene
             .build(&mut self.renderer, items, scale, size, ROWS, hdr);
+        timing::done("dmabuf", at);
         if let Some(tint) = self.drawn_tints.get(main) {
             // Under the pointer, which the graphics chip adds by itself.
             let pointer = |e: &Drawable<R>| matches!(e, Drawable::Pointer(_));
@@ -1045,6 +1050,7 @@ impl<R: Gfx> Head<R> {
         scale: f64,
         final_program: Option<&R::Final>,
     ) -> Result<bool> {
+        let detailed = renderer.reports_draw_phases();
         let (w, h) = self.mode.size();
         let (wi, hi) = (i32::from(w), i32::from(h));
         let hdr = self.hdr && self.placed.is_none();
@@ -1075,10 +1081,12 @@ impl<R: Gfx> Head<R> {
                 } else {
                     usize::from(target.commit != CommitCounter::default())
                 };
+                let at = (!detailed).then(timing::now).flatten();
                 let drawn = target
                     .damage
                     .render_output(renderer, &mut bound, age, elements, clear_to_hdr(clear))
                     .map_err(|e| anyhow!("drawing failed: {e}"))?;
+                timing::done("encode", at);
                 drawn.damage.is_some()
             };
             if changed || self.stale || target.commit == CommitCounter::default() {
@@ -1095,7 +1103,12 @@ impl<R: Gfx> Head<R> {
             (&hdr_out[..], Color32F::BLACK)
         } else {
             middle = match &mut self.placed {
-                Some(placed) => vec![placed.draw(renderer, elements, (wi, hi), clear)?],
+                Some(placed) => {
+                    let at = (!detailed).then(timing::now).flatten();
+                    let drawn = placed.draw(renderer, elements, (wi, hi), clear)?;
+                    timing::done("encode", at);
+                    vec![drawn]
+                }
                 None => Vec::new(),
             };
             if let Some(timer) = &mut timer {
@@ -1111,14 +1124,18 @@ impl<R: Gfx> Head<R> {
         let flags =
             FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT;
         let changed = {
+            let at = (!detailed).then(timing::now).flatten();
             let frame = self
                 .compositor
                 .render_frame(renderer, drawn, left_out, flags)
                 .map_err(|e| anyhow!("drawing failed: {e}"))?;
+            timing::done("encode", at);
             if frame.needs_sync()
                 && let PrimaryPlaneElement::Swapchain(element) = &frame.primary_element
             {
+                let at = timing::now();
                 let _ = element.sync.wait();
+                timing::done("render_wait", at);
             }
             !frame.is_empty
         };
@@ -1126,9 +1143,10 @@ impl<R: Gfx> Head<R> {
             renderer.timer_end(timer, changed)?;
         }
         if changed {
-            self.compositor
-                .queue_frame(())
-                .map_err(|e| anyhow!("could not show the frame: {e}"))?;
+            let at = timing::now();
+            let queued = self.compositor.queue_frame(());
+            timing::done("kms_commit", at);
+            queued.map_err(|e| anyhow!("could not show the frame: {e}"))?;
             self.pending = true;
         }
         self.stale = false;

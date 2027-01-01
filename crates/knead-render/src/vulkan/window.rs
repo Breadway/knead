@@ -16,6 +16,7 @@ use super::{
     Vulkan,
     gpu::{Gpu, VkTexture},
 };
+use crate::timing;
 
 struct Shown {
     texture: VkTexture,
@@ -169,6 +170,13 @@ impl Chain {
     /// The picture to draw next, and how many frames old it is, or 0 if it
     /// must be drawn whole. The same one until it is shown.
     pub fn next(&mut self, size: Size<i32, Physical>) -> Result<(VkTexture, usize)> {
+        let at = timing::now();
+        let next = self.next_inner(size);
+        timing::done("acquire", at);
+        next
+    }
+
+    fn next_inner(&mut self, size: Size<i32, Physical>) -> Result<(VkTexture, usize)> {
         if self.size != size {
             self.resize(size)?;
         }
@@ -210,6 +218,13 @@ impl Chain {
     }
 
     pub fn show(&mut self, damage: &[Rectangle<i32, Physical>]) -> Result<()> {
+        let at = timing::now();
+        let shown = self.show_inner(damage);
+        timing::done("present", at);
+        shown
+    }
+
+    fn show_inner(&mut self, damage: &[Rectangle<i32, Physical>]) -> Result<()> {
         let index = self.next.take().context("nothing to show")?;
         self.frame += 1;
         self.images[index].frame = self.frame;

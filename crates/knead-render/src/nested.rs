@@ -26,6 +26,7 @@ use crate::{
     scene::{Drawable, Effects, Final, Item, SceneBuilder},
     shaders::{Rows, Shaders},
     timer::GpuTimer,
+    timing,
     vulkan::VkNested,
 };
 
@@ -234,7 +235,12 @@ impl GlesNested {
         scale: f64,
         picture: Option<&mut Option<Vec<u8>>>,
     ) -> Result<bool> {
-        let age = self.buffer_age()?;
+        let age = {
+            let at = timing::now();
+            let age = self.buffer_age()?;
+            timing::done("acquire", at);
+            age
+        };
         let copied = picture.is_some();
         let age = if copied { 0 } else { age };
         let screen = self.backend.window_size();
@@ -250,8 +256,15 @@ impl GlesNested {
         let damage = if hdr {
             let program = self.final_program.as_ref().expect("just made").clone();
             let (w, h) = (screen.w.max(1), screen.h.max(1));
-            let (renderer, mut target) = self.backend.bind().context("no drawing surface")?;
+            let (renderer, mut target) = {
+                let at = timing::now();
+                let bound = self.backend.bind().context("no drawing surface")?;
+                timing::done("acquire", at);
+                bound
+            };
+            let at = timing::now();
             let elements = self.scene.build(renderer, items, scale, screen, rows, true);
+            timing::done("dmabuf", at);
             let mut picture_tex: GlesTexture =
                 renderer.create_buffer(Fourcc::Abgr16161616f, (w, h).into())?;
             let mut offscreen = OutputDamageTracker::new(
@@ -261,7 +274,8 @@ impl GlesNested {
             );
             {
                 let mut bound = renderer.bind(&mut picture_tex)?;
-                offscreen
+                let at = timing::now();
+                let drawn = offscreen
                     .render_output(
                         renderer,
                         &mut bound,
@@ -269,7 +283,9 @@ impl GlesNested {
                         &elements,
                         clear_to_hdr(self.scene.effects.clear),
                     )
-                    .map_err(|e| anyhow!("drawing failed: {e}"))?;
+                    .map_err(|e| anyhow!("drawing failed: {e}"));
+                timing::done("encode", at);
+                drawn?;
             }
             let out = [Drawable::Final(Final {
                 id: Id::new(),
@@ -282,9 +298,11 @@ impl GlesNested {
             if let Some(timer) = &mut self.timer {
                 timer.begin();
             }
+            let at = timing::now();
             let result = self
                 .damage
                 .render_output(renderer, &mut target, 0, &out, Color32F::BLACK);
+            timing::done("encode", at);
             if let Some(timer) = &mut self.timer {
                 timer.end(result.is_ok());
             }
@@ -292,13 +310,21 @@ impl GlesNested {
                 .map(|r| r.damage.cloned())
                 .map_err(|e| anyhow!("drawing failed: {e}"))?
         } else {
-            let (renderer, mut target) = self.backend.bind().context("no drawing surface")?;
+            let (renderer, mut target) = {
+                let at = timing::now();
+                let bound = self.backend.bind().context("no drawing surface")?;
+                timing::done("acquire", at);
+                bound
+            };
+            let at = timing::now();
             let elements = self
                 .scene
                 .build(renderer, items, scale, screen, rows, false);
+            timing::done("dmabuf", at);
             if let Some(timer) = &mut self.timer {
                 timer.begin();
             }
+            let at = timing::now();
             let result = self
                 .damage
                 .render_output(
@@ -309,12 +335,15 @@ impl GlesNested {
                     self.scene.effects.clear,
                 )
                 .map(|r| r.damage.cloned());
+            timing::done("encode", at);
             if let Some(timer) = &mut self.timer {
                 timer.end(matches!(result, Ok(Some(_))));
             }
             let damage = result.map_err(|e| anyhow!("drawing failed: {e}"))?;
             if let Some(picture) = picture {
+                let at = timing::now();
                 *picture = Some(read_back(renderer, &target, screen)?);
+                timing::done("read", at);
             }
             damage
         };
@@ -324,9 +353,10 @@ impl GlesNested {
         if copied {
             self.attach();
         }
-        self.backend
-            .submit(Some(&damage))
-            .context("could not show the frame")?;
+        let at = timing::now();
+        let shown = self.backend.submit(Some(&damage));
+        timing::done("present", at);
+        shown.context("could not show the frame")?;
         Ok(true)
     }
 }
