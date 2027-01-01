@@ -12,6 +12,7 @@ use smithay::{
 use crate::{
     copy::{Target, copy},
     gfx::Gfx,
+    hidden::{Hidden, Shared},
     nested::{Job, Nested},
     scene::{Effects, Item, Pointer, SceneBuilder},
     screen::Screen,
@@ -21,6 +22,7 @@ use crate::{
 pub enum Display {
     Window(Box<Nested>),
     Screen(Box<Screen>),
+    Hidden(Box<Hidden>),
 }
 
 macro_rules! both {
@@ -28,6 +30,7 @@ macro_rules! both {
         match $self {
             Self::Window($inner) => $does,
             Self::Screen($inner) => $does,
+            Self::Hidden($inner) => $does,
         }
     };
 }
@@ -42,6 +45,10 @@ impl Display {
                 refresh: 60_000,
             },
             Self::Screen(screen) => screen.mode(main),
+            Self::Hidden(hidden) => Mode {
+                size: hidden.size(),
+                refresh: 60_000,
+            },
         }
     }
 
@@ -49,25 +56,26 @@ impl Display {
         match self {
             Self::Window(window) => window.scale(),
             Self::Screen(screen) => screen.scale(main),
+            Self::Hidden(hidden) => hidden.scale(),
         }
     }
 
     /// A window's pointer is drawn by the desktop outside.
     pub fn draws_pointer(&self) -> bool {
-        matches!(self, Self::Screen(_))
+        matches!(self, Self::Screen(_) | Self::Hidden(_))
     }
 
     /// Whether HDR10 is on for a screen, or for any screen.
     pub fn hdr_on(&self, name: &str) -> bool {
         match self {
-            Self::Window(_) => false,
+            Self::Window(_) | Self::Hidden(_) => false,
             Self::Screen(screen) => screen.hdr_on(name),
         }
     }
 
     pub fn any_hdr(&self) -> bool {
         match self {
-            Self::Window(_) => false,
+            Self::Window(_) | Self::Hidden(_) => false,
             Self::Screen(screen) => screen.any_hdr(),
         }
     }
@@ -75,7 +83,7 @@ impl Display {
     /// The HDR limits of a screen that is showing HDR now.
     pub fn hdr_display_of(&self, name: &str) -> Option<crate::colour::HdrDisplay> {
         match self {
-            Self::Window(_) => None,
+            Self::Window(_) | Self::Hidden(_) => None,
             Self::Screen(screen) => screen.hdr_display_of(name),
         }
     }
@@ -83,14 +91,14 @@ impl Display {
     /// The HDR limits of the first screen showing HDR now.
     pub fn hdr_display(&self) -> Option<crate::colour::HdrDisplay> {
         match self {
-            Self::Window(_) => None,
+            Self::Window(_) | Self::Hidden(_) => None,
             Self::Screen(screen) => screen.hdr_display(),
         }
     }
 
     pub fn screen(&mut self) -> Option<&mut Screen> {
         match self {
-            Self::Window(_) => None,
+            Self::Window(_) | Self::Hidden(_) => None,
             Self::Screen(screen) => Some(screen),
         }
     }
@@ -113,6 +121,7 @@ impl Display {
                 let (renderer, scene) = screen.workshop(main)?;
                 Some(job.run(renderer, scene))
             }
+            Self::Hidden(hidden) => Some(hidden.work(job)),
         }
     }
 
@@ -135,6 +144,7 @@ impl Display {
         match self {
             Self::Window(window) => window.blurs(),
             Self::Screen(screen) => screen.scenes().map(|(_, scene)| scene.blurs()).sum(),
+            Self::Hidden(hidden) => hidden.blurs(),
         }
     }
 
@@ -199,6 +209,20 @@ impl Display {
         self.work(main, job).context("no screen is on")?
     }
 
+    /// A frame of a desktop that no screen shows, for another thread.
+    pub fn frame(&mut self, items: &[Item], scale: f64) -> Result<Option<Shared>> {
+        match self {
+            Self::Hidden(hidden) => hidden.frame(items, scale),
+            _ => Ok(None),
+        }
+    }
+
+    pub fn drop_frames(&mut self) {
+        if let Self::Hidden(hidden) = self {
+            hidden.drop_frames();
+        }
+    }
+
     pub fn import_dmabuf(&mut self, buffer: &Dmabuf) -> bool {
         both!(self, d => d.import_dmabuf(buffer))
     }
@@ -216,6 +240,7 @@ impl Display {
         match self {
             Self::Window(window) => window.draw(items, scale, picture),
             Self::Screen(screen) => screen.draw(main, items, scale, picture),
+            Self::Hidden(hidden) => hidden.draw(items, scale, picture),
         }
     }
 }

@@ -35,6 +35,7 @@ use crate::{
 };
 
 mod auto;
+mod desks;
 mod hold;
 mod live;
 mod paper;
@@ -42,6 +43,7 @@ mod share;
 mod shot;
 mod widgets;
 
+pub use desks::Seen;
 pub use shot::Line;
 
 pub use shot::from_ppm;
@@ -67,6 +69,7 @@ pub enum Tick {
     Disarm,
     Files,
     Peek,
+    Desk,
 }
 
 type Window = Rc<MinimalSoftwareWindow>;
@@ -173,6 +176,7 @@ pub struct Shell {
     /// The window of breadweb that is listened to.
     browser: Option<u64>,
     peek: live::Peek,
+    watched: desks::Watched,
     auto: auto::Automations,
     look: Value,
 }
@@ -435,6 +439,7 @@ impl Shell {
             doomed: String::new(),
             due: Vec::new(),
             asked: Vec::new(),
+            watched: desks::Watched::default(),
             to,
         };
         shell.match_screens(host)?;
@@ -750,6 +755,7 @@ impl Shell {
             "find" => 620,
             "live" => 320,
             "peek" => 280,
+            "desk" => desks::WIDTH,
             "scenes" => 760,
             "paper" | "share" => 720,
             "hold" => 380,
@@ -770,11 +776,17 @@ impl Shell {
         }
         let known = [
             "control", "wifi", "bt", "system", "media", "clock", "find", "clip", "pad", "live",
-            "scenes", "paper", "hold", "auto", "log", "build", "peek", "share", "notes",
+            "scenes", "paper", "hold", "auto", "log", "build", "peek", "share", "notes", "desk",
         ];
         if !known.contains(&view) {
             tracing::warn!("there is no panel called {view}");
             return;
+        }
+        if view == "desk" && self.desks_item().is_none() {
+            return;
+        }
+        if self.view == "desk" {
+            self.give_back();
         }
         // Or the next new note would take the place of the one it was about.
         if view != "pad" {
@@ -802,6 +814,10 @@ impl Shell {
         self.armed.clear();
         self.selected = 0;
         match view {
+            "desk" => {
+                let name = std::mem::take(&mut self.watched.wanted);
+                self.watch_desk(&name);
+            }
             "find" => {
                 self.query.clear();
                 self.files = Default::default();
@@ -868,17 +884,26 @@ impl Shell {
         self.panel.set_view(view.into());
         let open = match view {
             "live" => format!("live:{}", self.live),
+            "desk" => "live:desks".to_owned(),
             _ => view.to_owned(),
         };
         self.bar.set_open(open.into());
         self.fit(host);
         self.tick(host);
+        if view == "desk" {
+            let name = self.watched_desk();
+            self.drop_desk_notice(host, &name);
+        }
     }
 
     fn close(&mut self, host: &mut HostOf) {
         match self.view.as_str() {
             "paper" => self.close_papers(),
             "share" => self.end_share(),
+            "desk" => {
+                self.give_back();
+                self.panel.set_desk_picture(Image::default());
+            }
             "pad" => self.changing = None,
             _ => {}
         }
@@ -957,6 +982,7 @@ impl Shell {
             "scenes" => self.fill_scenes(),
             "paper" => self.fill_papers(),
             "share" => self.fill_share(),
+            "desk" => self.fill_desk(),
             "hold" => self.fill_held(),
             "auto" | "log" | "build" => self.fill_auto(),
             _ => {}
@@ -1647,6 +1673,7 @@ impl Shell {
         let live = live.chain(self.recording_item());
         let live = live.chain(self.downloads_item());
         let live = live.chain(self.sharing_item());
+        let live = live.chain(self.desks_item());
         self.bar.set_live(list(live.collect()));
     }
 
@@ -1924,6 +1951,11 @@ impl Shell {
                     Some(("show", _)) => {
                         self.forget(host, id, 2);
                         return self.act(host, &key);
+                    }
+                    Some(("desk", name)) => {
+                        name.clone_into(&mut self.watched.wanted);
+                        self.forget(host, id, 2);
+                        return self.open(host, "desk", None);
                     }
                     Some(("undo", command)) => {
                         knead::act(json!({ "action": "exec", "command": command }));
@@ -2291,6 +2323,7 @@ impl Shell {
             "peek" => self.point_at(host, rest.parse().ok()),
             "paper" => self.recolour(Some(rest.into())),
             verb if verb.starts_with("hold-") => self.hold_act(host, verb, rest),
+            verb if verb.starts_with("desk-") => self.desk_act(host, verb, rest),
             verb if verb.starts_with("auto-") => self.auto_act(host, verb, rest),
             "tone" => {
                 self.set_tone(rest);
@@ -2375,6 +2408,10 @@ impl Shell {
                 self.doomed.clear();
             }
             "pad" => self.note = text,
+            "desk-key" => return self.desk_key("", &text),
+            what if what.starts_with("desk-key:") => {
+                return self.desk_key(&what["desk-key:".len()..], &text);
+            }
             "shot-key" => return self.shot_key(host, false, &text),
             "shot-ctrl" => return self.shot_key(host, true, &text),
             "scene-save" => self.save_scene(&text),
@@ -2706,7 +2743,11 @@ impl Shell {
             let _ = knead::ask(&json!({ "request": "shelf_spot", "x": x, "y": y }));
         }
         let shared = self.state["sharing"] == true;
+        let desks = self.state["desks"].take();
         self.state = state;
+        if desks != self.state["desks"] {
+            self.desks_changed(host, &desks);
+        }
         if shared != (self.state["sharing"] == true) {
             self.show_live();
             if shared && self.view == "live" && self.live == "share" {
@@ -2759,6 +2800,7 @@ impl Shell {
             }
             Message::Run(what) => self.act(host, &what),
             Message::Edit(what, text) => self.edit(host, &what, text),
+            Message::At(what, x, y) if what.starts_with("desk") => self.desk_at(&what, x, y),
             Message::At(what, x, y) => self.shot_at(host, &what, x, y),
             Message::Frame(what, frame) => self.frame(host, &what, frame),
             Message::Shot {
@@ -2798,6 +2840,8 @@ impl Shell {
             Message::Coloured(trouble) => self.coloured(host, trouble),
             Message::Lines(path, lines) => self.found_text(&path, lines),
             Message::Slide(what, value) => self.slide(host, &what, value),
+            Message::Desk(name, seen) => self.desk_seen(host, &name, seen),
+            Message::Bar(what, x) if what == "live:desks" => self.open(host, "desk", Some(x)),
             Message::Bar(what, x) => {
                 let Some(live) = what.strip_prefix("live:") else {
                     return self.open(host, &what, Some(x));
@@ -2896,6 +2940,8 @@ impl Shell {
                     }
                 }
                 Tick::Peek => self.show_peek(host),
+                Tick::Desk if self.view == "desk" => self.look_at_desk(),
+                Tick::Desk => {}
                 Tick::Level => self.bar.set_leveling(false),
                 Tick::Disarm => {
                     self.armed.clear();
@@ -2923,7 +2969,7 @@ impl Shell {
     }
 
     fn escaped(&mut self, host: &mut HostOf) {
-        if self.leave_shot(host) {
+        if self.desk_escape() || self.leave_shot(host) {
             return;
         }
         self.close(host);

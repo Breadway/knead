@@ -265,7 +265,7 @@ fn rank(text: &str, query: &str) -> Option<u32> {
     (query.len() > 1 && initials.starts_with(query)).then_some(4)
 }
 
-const COMMANDS: [(&str, &str, &str, &str); 24] = [
+const COMMANDS: [(&str, &str, &str, &str); 25] = [
     (
         "Lock screen",
         "breadlock",
@@ -309,6 +309,7 @@ const COMMANDS: [(&str, &str, &str, &str); 24] = [
     ("Pin the last screenshot", "Screenshot", "pin", "shot:pin"),
     ("Automations", "breadd", "bolt", "open:auto"),
     ("Drop shelf", "Knead", "tray", "open:hold"),
+    ("Agent desktops", "Knead", "desk", "open:desk"),
     ("Record the screen, or stop", "Screenshot", "cam", "record"),
     (
         "Hide the bar until needed, or keep it",

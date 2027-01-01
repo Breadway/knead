@@ -2404,6 +2404,7 @@ version = "0.1.0"
 dependencies = [
  "bread-lua",
  "knead-core",
+ "knead-ipc",
  "mlua",
  "serde",
  "serde_json",

@@ -276,6 +276,54 @@ Super+A shows breadd's rules in plain words, what they did today and why. Rules
 stay in breadd's own `~/.config/bread/rules.toml`, with your comments. A rule
 that is switched off is kept there as `[[rule-off]]`, which breadd ignores.
 
+## Desktops for agents and scripts
+
+An agent or a script can have a desktop of its own inside the running Knead. It
+has its own windows, pointer, keyboard, clipboard and D-Bus, so it does not get
+in your way and you do not get in its. No screen shows it, and it is only drawn
+when somebody looks.
+
+```sh
+knead desk new test --size 1280x800
+knead desk run test breadedit notes.txt   # waits until the program ends
+knead desk windows test
+knead desk click test 400 300
+knead desk type test "hello"
+knead desk key test ctrl+s
+knead desk shot test out.png
+knead desk close test                     # and everything in it
+```
+
+`knead desk` lists the rest. Places are pixels in the picture `shot` makes.
+Each desktop has a control socket, `$XDG_RUNTIME_DIR/desk-NAME.sock`, which
+takes the same requests as Knead's own, and `click`, `type`, `press`, `shot` and
+others that Knead's own refuses. The reply to `open_desk` says what a program
+needs in its environment to open there.
+
+From Lua, `bread.knead.desk` has `new(name, { size = { 1280, 800 } })`,
+`run(name, command)`, `tell(name, request)` and `close(name)`. The events are
+`bread.knead.desk.opened`, `bread.knead.desk.needs` and
+`bread.knead.desk.closed`.
+
+The bar has a sign for as long as there is such a desktop. It opens a live view,
+where you can pause whoever uses it, take over with your own mouse and keyboard,
+or stop it. Full screen there, or `knead desk enter NAME`, takes you into it, and
+Super+Escape or three fingers take you back out. It waits for you meanwhile. `knead desk ask NAME "May I?"` asks you something there, and ends
+well only if you say yes. Input and pictures also pause while your screen is
+locked, but programs carry on.
+
+Programs started in a desktop get their own `XDG_CONFIG_HOME`, `XDG_DATA_HOME`,
+`XDG_CACHE_HOME`, `XDG_STATE_HOME` and `BREADWEB_PROFILE` under
+`$XDG_RUNTIME_DIR/desk-NAME.*`, removed when the desktop closes. Chromium,
+Electron and breadweb therefore use fresh profiles there instead of the user's
+own profiles and saved logins. `HOME` stays the user's so files and tools still
+work. This covers apps that honor the XDG directories; apps that ignore them or
+keep profiles elsewhere, such as Firefox in `~/.mozilla`, still use the user's
+files, and a program that guesses the user's paths can reach them.
+
+This prevents accidents. It is not a sandbox: a program there can still do
+whatever you can.
+
 ## Recording and the bar
 
 Super+Shift+R records the screen to `~/Videos/Recordings`, without sound, and
@@ -531,3 +579,6 @@ Sway. It needs a GPU, `sway`, `kitty` and `xkbcli`, uses the binds BOS ships
 ## License
 
 MIT
+
+Third-party components and their licences are listed in
+[THIRD_PARTY.md](THIRD_PARTY.md).

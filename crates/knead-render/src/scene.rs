@@ -12,6 +12,7 @@ use smithay::{
             },
             utils::{CropRenderElement, RescaleRenderElement},
         },
+        gles::GlesRenderer,
         utils::{CommitCounter, DamageSet, OpaqueRegions},
     },
     desktop::PopupManager,
@@ -28,6 +29,7 @@ use crate::{
     blur::{Backdrop, Blur},
     colour::ColourSpace,
     gfx::{Fx, Gfx, Look, Place},
+    hidden::Shared,
     pointers::Pointers,
     shaders::{Rows, Shape},
     text::TextCache,
@@ -40,11 +42,21 @@ pub enum Item {
     Window(Window),
     Panel(Panel),
     Label(Label),
+    /// A desktop that is drawn on another thread.
+    Mirror(Mirror),
     /// Behind everything, wherever it comes in the order.
     Wallpaper(Wallpaper),
     /// Where the pointer is pointing. Drawn by itself, so that moving it costs
     /// next to nothing.
     Pointer(Pointer),
+}
+
+#[derive(Debug, Clone)]
+pub struct Mirror {
+    pub frame: Shared,
+    /// Another one for every frame.
+    pub turn: u64,
+    pub area: Rectangle<f64, Logical>,
 }
 
 #[derive(Debug, Clone)]
@@ -516,7 +528,7 @@ struct LabelState {
 
 /// Pieces keep their identity between frames so that only what changed is
 /// drawn again.
-pub(crate) struct SceneBuilder<R: Gfx> {
+pub(crate) struct SceneBuilder<R: Gfx = GlesRenderer> {
     windows: HashMap<u64, WindowState<R>>,
     panels: HashMap<(&'static str, u64), PanelState>,
     labels: HashMap<(&'static str, u64), LabelState>,
@@ -530,6 +542,7 @@ pub(crate) struct SceneBuilder<R: Gfx> {
     /// Newest first.
     pub wallpapers: Vec<(Id, TextureOf<R>)>,
     pointers: Option<Pointers>,
+    mirror: (Id, CommitCounter, u64),
 }
 
 impl<R: Gfx> SceneBuilder<R> {
@@ -551,6 +564,7 @@ impl<R: Gfx> SceneBuilder<R> {
             blur_failed: false,
             wallpapers: Vec::new(),
             pointers: None,
+            mirror: (Id::new(), CommitCounter::default(), 0),
         })
     }
 
@@ -625,6 +639,7 @@ impl<R: Gfx> SceneBuilder<R> {
                     }
                 }
                 Item::Panel(p) => physical(p.rect, scale),
+                Item::Mirror(m) => physical(m.area, scale),
                 Item::Label(_) => Rectangle::default(),
                 Item::Wallpaper(w) => physical(w.area, scale),
                 Item::Pointer(_) => Rectangle::default(),
@@ -647,6 +662,44 @@ impl<R: Gfx> SceneBuilder<R> {
                 }
                 Item::Pointer(pointer) => {
                     self.pointer(renderer, pointer, scale, &shaders, hdr, &mut out);
+                    continue;
+                }
+                Item::Mirror(mirror) => {
+                    let texture = match renderer.import_dmabuf(&mirror.frame, None) {
+                        Ok(texture) => texture,
+                        Err(error) => {
+                            warn!("a desktop cannot be shown: {error}");
+                            continue;
+                        }
+                    };
+                    if self.mirror.2 != mirror.turn {
+                        self.mirror.2 = mirror.turn;
+                        self.mirror.1.increment();
+                    }
+                    let shape = Shape {
+                        rect: area,
+                        radius: 0.0,
+                        rows,
+                    };
+                    out.push(Drawable::Picture(Picture {
+                        id: self.mirror.0.clone(),
+                        commit: self.mirror.1,
+                        src: Rectangle::from_size(texture.size().to_f64()),
+                        texture,
+                        area,
+                        transform: Transform::Normal,
+                        alpha: 1.0,
+                        fx: hdr.then(|| {
+                            (
+                                shaders.clone(),
+                                Fx {
+                                    shape,
+                                    space: Some(0.0),
+                                    dither: 0.0,
+                                },
+                            )
+                        }),
+                    }));
                     continue;
                 }
                 Item::Wallpaper(wall) => {

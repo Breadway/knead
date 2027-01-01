@@ -16,7 +16,7 @@ jobs:
     container: archlinux:latest
     steps:
       - name: Install what the build needs
-        run: pacman -Syu --noconfirm --needed base-devel git rustup fontconfig freetype2 libdrm libglvnd libinput seatd libxkbcommon lua mesa gmp mpfr libmpc pkgconf systemd-libs wayland
+        run: pacman -Syu --noconfirm --needed base-devel git rustup fontconfig freetype2 libdrm libglvnd libinput seatd libxkbcommon lua mesa gmp mpfr libmpc pkgconf systemd-libs wayland cargo-about
       - uses: actions/checkout@v4
       - name: Install Rust
         run: |
@@ -30,6 +30,9 @@ jobs:
           cp -r ~/.rustup /home/builder/ && chown -R builder /home/builder/.rustup
           runuser -u builder -- env HOME=/home/builder cargo test --workspace --locked
           runuser -u builder -- env HOME=/home/builder cargo build --release --locked
+      - name: generate third-party notices
+        run: runuser -u builder -- env HOME=/home/builder cargo about generate --locked --config about.toml --output-file THIRD_PARTY_NOTICES.txt about.hbs
+
       - name: Collect the files
         run: |
           mkdir dist symbols
@@ -44,6 +47,7 @@ jobs:
           tar -czf dist/knead-data.tar.gz -C data knead.desktop knead-portals.conf
           for f in dist/*-x86_64; do sha256sum "$f" | cut -d' ' -f1 > "$f.sha256"; done
           cp LICENSE bakery.toml dist/
+          cp "THIRD_PARTY_NOTICES.txt" dist/
       - uses: actions/upload-artifact@v4
         with:
           name: knead-symbols

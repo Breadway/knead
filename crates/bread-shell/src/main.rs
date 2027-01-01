@@ -84,6 +84,8 @@ pub enum Message {
     Files(String, Vec<find::Hit>),
     /// Tabs, bookmarks and visited pages, for what was typed.
     Web(String, Vec<find::Hit>),
+    /// How a desktop for agents looks now.
+    Desk(String, Result<shell::Seen, String>),
     /// What breadweb is downloading.
     Downloads(Vec<web::Download>),
     /// Why joining a network failed, or nothing if it worked.

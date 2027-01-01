@@ -6,7 +6,7 @@ use smithay::{
     backend::{
         allocator::{Fourcc, dmabuf::Dmabuf},
         renderer::{
-            Bind, ExportMem, ImportAll, ImportMem, Offscreen, Renderer, RendererSuper,
+            Bind, ExportMem, ImportAll, ImportDma, ImportMem, Offscreen, Renderer, RendererSuper,
             gles::{
                 GlesError, GlesFrame, GlesRenderer, GlesTarget, GlesTexProgram, GlesTexture,
                 Uniform, ffi,
@@ -63,6 +63,7 @@ pub(crate) trait Gfx:
     Renderer
     + RendererSuper<TextureId: Clone + Send + 'static, Error: Send + Sync + 'static>
     + ImportAll
+    + ImportDma
     + ImportMem
     + Bind<Dmabuf>
     + 'static

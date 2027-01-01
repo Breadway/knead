@@ -98,6 +98,7 @@ impl SessionLockHandler for Knead {
             return;
         }
         info!("locked");
+        self.leave_desk();
         // Never for a locker that was started again: that would uncover the
         // desktop.
         if !self.lock.locked {
@@ -110,6 +111,7 @@ impl SessionLockHandler for Knead {
         self.hide_keys();
         self.lock.locked = true;
         self.remember_lock();
+        self.pause_desks();
         self.lock.owner = Some(confirmation.ext_session_lock().clone());
         self.drop_lock_surfaces();
         self.lock.waiting = Some(confirmation);
@@ -136,6 +138,7 @@ impl SessionLockHandler for Knead {
             ..Lock::default()
         };
         self.remember_lock();
+        self.pause_desks();
         self.lock.cover(0.0);
         self.hide_keys();
         self.refocus();

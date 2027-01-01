@@ -33,6 +33,7 @@ use crate::{
     focus::Under,
     state::{Hit, Knead},
     tty,
+    visit::{self, Deed},
 };
 
 /// The left mouse button.
@@ -201,6 +202,14 @@ impl Knead {
 
     pub fn input<B: InputBackend>(&mut self, event: InputEvent<B>) {
         self.someone_is_here(&event);
+        let event = if self.visit.is_some() && !self.locked() {
+            match self.input_there(event) {
+                Some(event) => event,
+                None => return,
+            }
+        } else {
+            event
+        };
         if self.touch.last
             && matches!(
                 event,
@@ -425,6 +434,10 @@ impl Knead {
                             state.held.keys.swap_remove(at);
                             FilterResult::Intercept(None)
                         }
+                        None if state.visit.is_some() && !state.locked() => {
+                            state.do_there(Deed::Key(code, KeyState::Released));
+                            FilterResult::Intercept(None)
+                        }
                         None => FilterResult::Forward,
                     };
                 }
@@ -453,6 +466,26 @@ impl Knead {
                     logo: true,
                     ..Mods::default()
                 };
+                if state.visit.is_some() {
+                    let held = mods(modifiers);
+                    let bind = state.find_bind(held, |t| match t {
+                        Trigger::Key(name) => names.iter().any(|n| n.eq_ignore_ascii_case(name)),
+                        _ => false,
+                    });
+                    if visit::leaves(held, state.usual(main), &names) {
+                        state.held.keys.push(code);
+                        // Not while the keyboard is being read.
+                        state.handle.insert_idle(Self::leave_desk);
+                        return FilterResult::Intercept(None);
+                    }
+                    // Locking always works.
+                    if let Some(bind) = bind.filter(|b| locks(&b.action)) {
+                        state.held.keys.push(code);
+                        return FilterResult::Intercept(Some(Ok(bind)));
+                    }
+                    state.do_there(Deed::Key(code, KeyState::Pressed));
+                    return FilterResult::Intercept(None);
+                }
                 state.held.alone = mods(modifiers) == state.usual(main)
                     && names
                         .iter()
@@ -822,6 +855,19 @@ impl Knead {
         }
         self.held.wheel = 0.0;
 
+        let frame = self.axis_frame(event);
+        pointer.axis(self, frame);
+        pointer.frame(self);
+    }
+
+    /// How far a wheel or two fingers went, for an app.
+    pub fn axis_frame<B: InputBackend>(&self, event: &impl PointerAxisEvent<B>) -> AxisFrame {
+        let amount = |axis| {
+            event
+                .amount(axis)
+                .or_else(|| event.amount_v120(axis).map(|v| v * 15.0 / 120.0))
+                .unwrap_or(0.0)
+        };
         let speed = self.tty.as_ref().map_or(1.0, |t| t.inputs.scroll_factor);
         let mut frame = AxisFrame::new(event.time()).source(event.source());
         for axis in [Axis::Horizontal, Axis::Vertical] {
@@ -835,8 +881,7 @@ impl Knead {
                 frame = frame.stop(axis);
             }
         }
-        pointer.axis(self, frame);
-        pointer.frame(self);
+        frame
     }
 }
 
