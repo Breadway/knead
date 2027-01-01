@@ -149,7 +149,7 @@ component Wifi inherits VerticalLayout {
     in property <[Item]> networks;
     in property <string> asking;
     in property <string> trouble;
-    Toggle { title: true; text: "Wi-Fi"; on: root.on; clicked => { Act.run("wifi"); } }
+    Toggle { title: true; self-toggle: false; text: "Wi-Fi"; on: root.on; clicked => { Act.run("wifi"); } }
     if !root.on: Sub { text: "Turn Wi-Fi on to see nearby networks."; }
     if root.on && root.name != "": Rectangle {
         border-radius: Theme.radius-card;
@@ -163,6 +163,7 @@ component Wifi inherits VerticalLayout {
     if root.asking != "": VerticalLayout {
         Section { text: "Password for " + root.asking; }
         password := Field {
+            large: true;
             placeholder: "Password";
             secret: true;
             accepted => { Act.edit("wifi-password", self.text); }
@@ -177,7 +178,7 @@ component Wifi inherits VerticalLayout {
 component Bluetooth inherits VerticalLayout {
     in property <bool> on;
     in property <[Item]> devices;
-    Toggle { title: true; text: "Bluetooth"; on: root.on; clicked => { Act.run("bt"); } }
+    Toggle { title: true; self-toggle: false; text: "Bluetooth"; on: root.on; clicked => { Act.run("bt"); } }
     if !root.on: Sub { text: "Turn Bluetooth on to connect a device."; }
     if root.on: Rows { items: root.devices; }
     if root.on && root.devices.length == 0: Sub { text: "No devices are paired yet."; }
@@ -276,7 +277,7 @@ component Clock inherits HorizontalLayout {
             }
         }
         Rectangle { height: 12px; }
-        Toggle { text: "Do not disturb"; note: "Urgent ones still show"; on: root.quiet; clicked => { Act.run("dnd"); } }
+        Toggle { text: "Do not disturb"; self-toggle: false; note: "Urgent ones still show"; on: root.quiet; clicked => { Act.run("dnd"); } }
     }
 }
 
@@ -286,6 +287,7 @@ component Find inherits VerticalLayout {
     in property <string> query;
     spacing: Theme.space-tight;
     Field {
+        large: true;
         placeholder: "Search apps, files, windows and settings";
         edited(text) => { Act.edit("find", text); }
         accepted => { Act.run("go"); }
@@ -317,6 +319,7 @@ component Clip inherits VerticalLayout {
     spacing: Theme.space-base;
     Title { text: "Clipboard"; for f in root.filters: Button { text: f.title; primary: f.on; small: true; clicked => { Act.run(f.id); } } }
     Field {
+        large: true;
         placeholder: "Search what you copied";
         edited(text) => { Act.edit("clip", text); }
         accepted => { Act.run("go"); }
@@ -397,6 +400,7 @@ component Kept inherits VerticalLayout {
         Button { text: "New"; icon: "note"; small: true; clicked => { Act.run("open:pad"); } }
     }
     Field {
+        large: true;
         placeholder: "Search your notes";
         edited(text) => { Act.edit("notes", text); }
         accepted => { Act.run("go"); }
@@ -434,6 +438,7 @@ component Pad inherits VerticalLayout {
         if root.timed: Button { text: "No reminder"; small: true; clicked => { Act.run("pad-timeless"); } }
     }
     Field {
+        large: true;
         placeholder: "Pack calculator at 7pm";
         edited(text) => { Act.edit("pad", text); }
         accepted => { Act.run("save-note"); }
@@ -507,6 +512,7 @@ component Scenes inherits VerticalLayout {
     if root.scenes.length == 0: Sub { text: "None saved yet."; }
     Section { text: root.can-save ? "Save this workspace" : "Open some windows on this workspace to save it."; }
     if root.can-save: Field {
+        large: true;
         placeholder: "Name it, then press Enter";
         accepted => { Act.edit("scene-save", self.text); self.text = ""; }
         init => { self.take-focus(); }
@@ -616,10 +622,11 @@ component Automations inherits VerticalLayout {
         Words { text: rule.title; wrap: word-wrap; horizontal-stretch: 1; color: rule.on ? Theme.fg : Theme.mute; }
         VerticalLayout { alignment: center; Button { text: "Try"; small: true; clicked => { Act.run("auto-try:" + rule.id); } } }
         VerticalLayout { alignment: center; Button { icon: "x"; small: true; clicked => { Act.run("auto-remove:" + rule.id); } } }
-        VerticalLayout { alignment: center; Switch { on: rule.on; clicked => { Act.run("auto-flip:" + rule.id); } } }
+        VerticalLayout { alignment: center; Switch { self-toggle: false; on: rule.on; clicked => { Act.run("auto-flip:" + rule.id); } } }
     }
     if root.rules.length == 0: Sub { min-height: 40px; text: "No automations yet. breadd runs them, and keeps them in rules.toml."; }
     Toggle {
+        self-toggle: false;
         text: "Suggest automations";
         note: "Notices what you repeat. Nothing leaves this computer.";
         on: root.learning;
