@@ -21,7 +21,7 @@ export struct Day {
     today: bool,
 }
 
-component Title inherits HorizontalLayout {
+component PanelTitle inherits HorizontalLayout {
     in property <string> text;
     in property <string> note;
     min-height: 36px;
@@ -105,7 +105,7 @@ component Control inherits VerticalLayout {
     in property <[Item]> power;
     in property <[Widget]> widgets;
     spacing: Theme.space-base;
-    Title { text: "Control panel"; Button { icon: "gear"; text: "Settings"; clicked => { Act.run("exec:bos-settings"); } } }
+    PanelTitle { text: "Control panel"; Button { icon: "gear"; text: "Settings"; clicked => { Act.run("exec:bos-settings"); } } }
     for pair in ceil(root.quick.length / 2): HorizontalLayout {
         spacing: Theme.space-base;
         alignment: start;
@@ -198,7 +198,7 @@ component System inherits VerticalLayout {
     in property <string> memory;
     in property <float> memory-used;
     spacing: Theme.space-base;
-    Title { text: "System"; note: root.power; }
+    PanelTitle { text: "System"; note: root.power; }
     Graph { text: "Processor"; end: root.cpu; values: root.cpu-history; }
     Graph { text: "Network"; end: root.net; values: root.net-history; }
     Rectangle {
@@ -253,14 +253,14 @@ component Clock inherits HorizontalLayout {
         width: root.width - 274px;
         alignment: start;
         spacing: Theme.space-base;
-        Title { text: "Notifications"; if root.notes.length > 0: Button { text: "Clear all"; clicked => { Act.run("clear"); } } }
+        PanelTitle { text: "Notifications"; if root.notes.length > 0: Button { text: "Clear all"; clicked => { Act.run("clear"); } } }
         for note in root.notes: NoteCard { note: note; }
         if root.notes.length == 0: Sub { text: "Nothing new. Notifications you miss will wait here."; wrap: word-wrap; }
     }
     VerticalLayout {
         width: 250px;
         alignment: start;
-        Title { text: root.month; }
+        PanelTitle { text: root.month; }
         for week in ceil(root.days.length / 7): HorizontalLayout {
             for column in 7: Rectangle {
                 property <Day> day: root.days[week * 7 + column];
@@ -317,7 +317,7 @@ component Clip inherits VerticalLayout {
     in property <[Item]> items;
     in property <[Item]> filters;
     spacing: Theme.space-base;
-    Title { text: "Clipboard"; for f in root.filters: Button { text: f.title; primary: f.on; small: true; clicked => { Act.run(f.id); } } }
+    PanelTitle { text: "Clipboard"; for f in root.filters: Button { text: f.title; primary: f.on; small: true; clicked => { Act.run(f.id); } } }
     Field {
         large: true;
         placeholder: "Search what you copied";
@@ -394,7 +394,7 @@ component Kept inherits VerticalLayout {
     in property <string> hint;
     in property <bool> pages;
     spacing: Theme.space-base;
-    Title {
+    PanelTitle {
         text: "Notes";
         for f in root.filters: Button { text: f.title; primary: f.on; small: true; clicked => { Act.run(f.id); } }
         Button { text: "New"; icon: "note"; small: true; clicked => { Act.run("open:pad"); } }
@@ -433,7 +433,7 @@ component Pad inherits VerticalLayout {
     in property <bool> changes;
     in property <bool> timed;
     spacing: Theme.space-wider;
-    Title {
+    PanelTitle {
         text: root.changes ? "Change note" : "New note";
         if root.timed: Button { text: "No reminder"; small: true; clicked => { Act.run("pad-timeless"); } }
     }
@@ -470,7 +470,7 @@ component Scenes inherits VerticalLayout {
     in property <bool> can-save;
     in property <string> trouble;
     spacing: Theme.space-base;
-    Title { text: "Scenes"; note: "A workspace and its windows, ready to bring back"; }
+    PanelTitle { text: "Scenes"; note: "A workspace and its windows, ready to bring back"; }
     for line in ceil(root.scenes.length / 3): HorizontalLayout {
         spacing: Theme.space-large;
         alignment: start;
@@ -566,7 +566,7 @@ component HeldRow inherits Rectangle {
 
 component Hold inherits VerticalLayout {
     in property <[Item]> items;
-    Title {
+    PanelTitle {
         text: "Drop shelf";
         if root.items.length > 0: Button { text: "Clear"; small: true; clicked => { Act.run("hold-clear"); } }
     }
@@ -600,7 +600,7 @@ export component Ghost inherits Window {
     }
 }
 
-component Tabs inherits HorizontalLayout {
+component PanelTabs inherits HorizontalLayout {
     in property <string> view;
     min-height: 40px;
     spacing: Theme.space-snug;
@@ -615,7 +615,7 @@ component Automations inherits VerticalLayout {
     in property <bool> learning;
     in property <string> trouble;
     spacing: Theme.space-tight;
-    Tabs { view: "auto"; }
+    PanelTabs { view: "auto"; }
     for rule in root.rules: HorizontalLayout {
         min-height: 46px;
         spacing: Theme.space-base;
@@ -639,13 +639,13 @@ component Past inherits VerticalLayout {
     in property <[Item]> past;
     in property <string> trouble;
     spacing: Theme.space-tight;
-    Tabs { view: "log"; }
+    PanelTabs { view: "log"; }
     Rows { items: root.past; }
     if root.past.length == 0 && root.trouble == "": Sub { min-height: 40px; text: "Nothing has run today."; }
     if root.trouble != "": Sub { min-height: 40px; text: root.trouble; color: Theme.amber; }
 }
 
-component Choices inherits VerticalLayout {
+component PanelChoices inherits VerticalLayout {
     in property <[Item]> items;
     spacing: Theme.space-snug;
     for line in ceil(root.items.length / 3): HorizontalLayout {
@@ -668,13 +668,13 @@ component Build inherits VerticalLayout {
     in property <string> sentence;
     in property <string> code;
     in property <string> trouble;
-    Title { text: "New automation"; }
+    PanelTitle { text: "New automation"; }
     Section { text: "When"; }
-    Choices { items: root.events; }
+    PanelChoices { items: root.events; }
     Section { text: "Only if"; }
-    Choices { items: root.conditions; }
+    PanelChoices { items: root.conditions; }
     Section { text: "Then"; }
-    Choices { items: root.deeds; }
+    PanelChoices { items: root.deeds; }
     Words { min-height: 52px; text: root.sentence; font-size: Theme.text-input; wrap: word-wrap; }
     Rectangle {
         border-radius: Theme.radius-row;
@@ -700,7 +700,7 @@ component Peek inherits VerticalLayout {
     in property <string> title;
     in property <string> note;
     in property <float> shape: 0.6;
-    Title { text: root.title; note: root.note; }
+    PanelTitle { text: root.title; note: root.note; }
     // Knead draws the windows here, so its place is known there too.
     Rectangle {
         height: 248px * root.shape;
@@ -723,7 +723,7 @@ component Desk inherits VerticalLayout {
     in property <length> most;
     property <length> across: min(root.width, (root.most - 190px) / root.shape);
     spacing: Theme.space-base;
-    Title {
+    PanelTitle {
         text: root.name;
         note: root.note;
         for other in root.others: Button { text: other.title; small: true; primary: other.on; clicked => { Act.run(other.id); } }
@@ -792,7 +792,7 @@ component Papers inherits VerticalLayout {
     // How tall the whole panel may be.
     in property <length> most;
     spacing: Theme.space-base;
-    Title {
+    PanelTitle {
         text: "Wallpaper";
         note: "Colours follow your choice";
         for tone in root.tones: Button {
@@ -914,7 +914,7 @@ component Share inherits VerticalLayout {
     in property <[Choice]> windows;
     in property <int> selected;
     in property <length> most;
-    Title {
+    PanelTitle {
         text: "Share your screen";
         note: "An app is asking. Choose what it may see, or press Esc for nothing";
     }
