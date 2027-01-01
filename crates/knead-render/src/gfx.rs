@@ -7,6 +7,7 @@ use smithay::{
         allocator::{Fourcc, dmabuf::Dmabuf},
         renderer::{
             Bind, ExportMem, ImportAll, ImportDma, ImportMem, Offscreen, Renderer, RendererSuper,
+            Texture,
             gles::{
                 GlesError, GlesFrame, GlesRenderer, GlesTarget, GlesTexProgram, GlesTexture,
                 Uniform, ffi,
@@ -17,7 +18,7 @@ use smithay::{
 };
 
 use crate::{
-    blur::{Blur, Pipeline, SharedPipeline},
+    blur::{Blur, Pipeline, SharedPipeline, sample_smoothly, shrink},
     shaders::{Rows, Shaders, Shape},
 };
 
@@ -71,6 +72,8 @@ pub(crate) trait Gfx:
     type Shaders: Clone + Debug;
     /// Turns a finished HDR scene into PQ.
     type Final: Clone + Debug;
+    /// Draws a window and its blur at once, for a renderer that has to be told.
+    type Merged: Clone;
     /// What the blurs of one scene share.
     type Blurs: Clone + Debug;
 
@@ -153,6 +156,19 @@ pub(crate) trait Gfx:
 
     /// Blurs made so far.
     fn made(blurs: &Self::Blurs) -> u64;
+
+    fn merged(blurs: &Self::Blurs) -> Option<Self::Merged>;
+
+    /// Draw every picture over the blur that goes to `area`, instead of over
+    /// what is there, until told to stop.
+    fn begin_merged(
+        frame: &mut Self::Frame<'_, '_>,
+        program: &Self::Merged,
+        blur: &Self::TextureId,
+        area: Rectangle<i32, Physical>,
+        rows: Rows,
+    ) -> Result<(), Self::Error>;
+    fn end_merged(frame: &mut Self::Frame<'_, '_>) -> Result<(), Self::Error>;
 }
 
 fn uniforms(fx: &Fx) -> Vec<Uniform<'static>> {
@@ -167,6 +183,7 @@ fn uniforms(fx: &Fx) -> Vec<Uniform<'static>> {
 impl Gfx for GlesRenderer {
     type Shaders = Rc<Shaders>;
     type Final = GlesTexProgram;
+    type Merged = GlesTexProgram;
     type Blurs = SharedPipeline;
 
     fn shaders(&mut self, hdr: bool) -> Result<Rc<Shaders>, GlesError> {
@@ -339,5 +356,61 @@ impl Gfx for GlesRenderer {
 
     fn made(blurs: &SharedPipeline) -> u64 {
         blurs.borrow().made
+    }
+
+    fn merged(blurs: &SharedPipeline) -> Option<GlesTexProgram> {
+        blurs.borrow().merged.clone()
+    }
+
+    fn begin_merged(
+        frame: &mut GlesFrame<'_, '_>,
+        program: &GlesTexProgram,
+        blur: &GlesTexture,
+        area: Rectangle<i32, Physical>,
+        rows: Rows,
+    ) -> Result<(), GlesError> {
+        let (at, size) = (area.loc, area.size);
+        let (used, full) = (shrink(size, 1), blur.size());
+        let scale = |used: i32, size: i32, full: i32| used as f32 / (size as f32 * full as f32);
+        let uniforms = vec![
+            Uniform::new("behind", 1i32),
+            Uniform::new("fb", (rows.sign as f32, rows.offset as f32)),
+            Uniform::new(
+                "area",
+                (
+                    at.x as f32,
+                    at.y as f32,
+                    scale(used.w, size.w, full.w),
+                    scale(used.h, size.h, full.h),
+                ),
+            ),
+        ];
+        frame.with_context(|gl| {
+            // SAFETY: the texture belongs to this context, and `end` puts the
+            // rest back.
+            unsafe {
+                gl.ActiveTexture(ffi::TEXTURE1);
+                gl.BindTexture(ffi::TEXTURE_2D, blur.tex_id());
+                sample_smoothly(gl);
+                gl.ActiveTexture(ffi::TEXTURE0);
+                // Nothing shows through a blur.
+                gl.Disable(ffi::BLEND);
+            }
+        })?;
+        frame.override_default_tex_program(program.clone(), uniforms);
+        Ok(())
+    }
+
+    fn end_merged(frame: &mut GlesFrame<'_, '_>) -> Result<(), GlesError> {
+        frame.clear_tex_program_override();
+        frame.with_context(|gl| {
+            // SAFETY: as above.
+            unsafe {
+                gl.ActiveTexture(ffi::TEXTURE1);
+                gl.BindTexture(ffi::TEXTURE_2D, 0);
+                gl.ActiveTexture(ffi::TEXTURE0);
+                gl.Enable(ffi::BLEND);
+            }
+        })
     }
 }

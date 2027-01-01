@@ -1587,6 +1587,8 @@ impl Gfx for Vulkan {
     /// Whether the scene is HDR.
     type Shaders = bool;
     type Final = ();
+    /// Works it out by itself, in `VkFrame::merge`.
+    type Merged = std::convert::Infallible;
     type Blurs = Rc<RefCell<Levels>>;
 
     fn shaders(&mut self, hdr: bool) -> Result<bool> {
@@ -1780,6 +1782,24 @@ impl Gfx for Vulkan {
 
     fn made(blurs: &Rc<RefCell<Levels>>) -> u64 {
         blurs.borrow().made
+    }
+
+    fn merged(_: &Rc<RefCell<Levels>>) -> Option<Self::Merged> {
+        None
+    }
+
+    fn begin_merged(
+        _: &mut VkFrame<'_, '_>,
+        program: &Self::Merged,
+        _: &VkTexture,
+        _: Area,
+        _: Rows,
+    ) -> Result<()> {
+        match *program {}
+    }
+
+    fn end_merged(_: &mut VkFrame<'_, '_>) -> Result<()> {
+        Ok(())
     }
 }
 

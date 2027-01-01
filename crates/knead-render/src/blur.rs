@@ -13,16 +13,17 @@ use smithay::{
         renderer::{
             Offscreen, Texture,
             element::{Element, Id, RenderElement},
-            gles::{Capability, GlesError, GlesRenderer, GlesTexture, ffi},
+            gles::{Capability, GlesError, GlesRenderer, GlesTexProgram, GlesTexture, ffi},
             utils::CommitCounter,
         },
     },
     utils::{Buffer, Physical, Rectangle, Scale, Size, Transform, user_data::UserDataMap},
 };
+use tracing::warn;
 
 use crate::{
     gfx::{Fx, Gfx, Place},
-    shaders::Rows,
+    shaders::{Rows, Shaders},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -82,6 +83,8 @@ pub(crate) struct Pipeline {
     up: Pass,
     framebuffer: u32,
     levels: Vec<GlesTexture>,
+    /// Draws a window together with its blur. Not for HDR.
+    pub merged: Option<GlesTexProgram>,
     /// Whether the textures hold linear HDR light rather than sRGB.
     pub hdr: bool,
     /// Blurs made so far.
@@ -134,6 +137,13 @@ impl Pipeline {
         if !renderer.capabilities().contains(&Capability::Blit) {
             bail!("blur needs OpenGL ES 3");
         }
+        let merged = if hdr {
+            None
+        } else {
+            let made = Shaders::compile_merged(renderer);
+            made.inspect_err(|e| warn!("blur takes a little longer: {e}"))
+                .ok()
+        };
         let gl = renderer.with_context(|gl| gl.clone())?;
         // SAFETY: `with_context` left this renderer's context current.
         let (down, up, framebuffer) = unsafe {
@@ -147,6 +157,7 @@ impl Pipeline {
             up,
             framebuffer,
             levels: Vec::new(),
+            merged,
             hdr,
             made: 0,
         })))
@@ -270,6 +281,18 @@ unsafe fn attach(gl: &ffi::Gles2, texture: &GlesTexture) {
     }
 }
 
+/// For the texture that is bound.
+pub(crate) unsafe fn sample_smoothly(gl: &ffi::Gles2) {
+    for (name, value) in [
+        (ffi::TEXTURE_MIN_FILTER, ffi::LINEAR),
+        (ffi::TEXTURE_MAG_FILTER, ffi::LINEAR),
+        (ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE),
+        (ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE),
+    ] {
+        unsafe { gl.TexParameteri(ffi::TEXTURE_2D, name, value as i32) };
+    }
+}
+
 impl Pass {
     unsafe fn new(gl: &ffi::Gles2, body: &str) -> Result<Self> {
         unsafe {
@@ -314,14 +337,7 @@ impl Pass {
             attach(gl, to);
             gl.Viewport(0, 0, size.w, size.h);
             gl.BindTexture(ffi::TEXTURE_2D, from.tex_id());
-            for (name, value) in [
-                (ffi::TEXTURE_MIN_FILTER, ffi::LINEAR),
-                (ffi::TEXTURE_MAG_FILTER, ffi::LINEAR),
-                (ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE),
-                (ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE),
-            ] {
-                gl.TexParameteri(ffi::TEXTURE_2D, name, value as i32);
-            }
+            sample_smoothly(gl);
             gl.UseProgram(self.program);
             let full = from.size();
             gl.Uniform2f(self.used, used.w as f32, used.h as f32);
@@ -343,6 +359,48 @@ pub(crate) struct Backdrop<R: Gfx> {
     pub fx: Fx,
     pub blur: Blur,
     pub alpha: f32,
+    /// The parts of the screen that the window draws together with this.
+    pub left_out: Vec<Rectangle<i32, Physical>>,
+}
+
+/// The blur under part of a window, for the window to draw along with itself.
+pub(crate) struct Behind<R: Gfx> {
+    program: R::Merged,
+    texture: R::TextureId,
+    /// Where all of the blur goes.
+    area: Rectangle<i32, Physical>,
+    rows: Rows,
+    pub parts: Vec<Rectangle<i32, Physical>>,
+}
+
+impl<R: Gfx> Backdrop<R> {
+    /// Leave `parts` of the screen to the window, if that can be done.
+    pub fn hand_over(&mut self, parts: Vec<Rectangle<i32, Physical>>) -> Option<Behind<R>> {
+        if self.fx.space.is_some() || self.alpha != 1.0 || parts.is_empty() {
+            return None;
+        }
+        let program = R::merged(&self.blurs)?;
+        self.left_out.clone_from(&parts);
+        Some(Behind {
+            program,
+            texture: self.texture.clone(),
+            area: self.area,
+            rows: self.fx.shape.rows,
+            parts,
+        })
+    }
+}
+
+impl<R: Gfx> Behind<R> {
+    /// Have the next pictures drawn over the blur, instead of over what is
+    /// there.
+    pub fn begin(&self, frame: &mut R::Frame<'_, '_>) -> Result<(), R::Error> {
+        R::begin_merged(frame, &self.program, &self.texture, self.area, self.rows)
+    }
+
+    pub fn end(&self, frame: &mut R::Frame<'_, '_>) -> Result<(), R::Error> {
+        R::end_merged(frame)
+    }
 }
 
 impl<R: Gfx> Element for Backdrop<R> {
@@ -393,10 +451,24 @@ impl<R: Gfx> RenderElement<R> for Backdrop<R> {
         _: &[Rectangle<i32, Physical>],
         _: Option<&UserDataMap>,
     ) -> Result<(), R::Error> {
+        // A copy of part of a screen moves everything. The window then draws
+        // only itself.
+        let moved = dst.loc != self.area.loc;
+        let left_out = self.left_out.iter().filter(|_| !moved);
+        // Relative to this, like the damage.
+        let left_out = left_out.map(|part| {
+            let mut part = *part;
+            part.loc -= self.area.loc;
+            part
+        });
+        let damage = Rectangle::subtract_rects_many(damage.iter().copied(), left_out);
+        if damage.is_empty() {
+            return Ok(());
+        }
         let place = Place {
             src,
             dst,
-            damage,
+            damage: &damage,
             transform: Transform::Normal,
             alpha: self.alpha,
         };
