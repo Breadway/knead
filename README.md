@@ -581,7 +581,7 @@ line gives the time spent in `arrange`, `scene`, `draw`, `share` and `answer`,
 the thread's CPU time, major page faults, and which sources woke the event loop
 since the previous frame. It is off by default and adds no work to normal frames.
 
-provide a draw breakdown, the slow frame line has a `draw: [...]` list of its
+To provide a draw breakdown, the slow frame line has a `draw: [...]` list of its
 parts in milliseconds and first-seen order. Times are CPU wall time around the
 waits, except `gpu`, which is Vulkan timestamp-query GPU elapsed time for the
 submissions of that draw. A Vulkan slow frame's warning waits until its GPU
