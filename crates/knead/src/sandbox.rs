@@ -21,6 +21,7 @@ pub fn trusted(client: &WlClient) -> bool {
 impl SecurityContextHandler for Knead {
     fn context_created(&mut self, source: SecurityContextListenerSource, _: SecurityContext) {
         let listening = self.handle.insert_source(source, |stream, (), state| {
+            state.watch.woke(crate::slow::Why::Sandbox);
             let client = Client {
                 sandboxed: true,
                 ..Client::default()

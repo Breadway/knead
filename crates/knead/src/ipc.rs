@@ -53,6 +53,7 @@ impl IpcServer {
             .insert_source(
                 Generic::new(listener, Interest::READ, Mode::Level),
                 |_, listener, state| {
+                    state.watch.woke(crate::slow::Why::Control);
                     loop {
                         match listener.accept() {
                             Ok((stream, _)) => connect(&state.handle, stream),

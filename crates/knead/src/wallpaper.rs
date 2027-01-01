@@ -79,6 +79,7 @@ impl Knead {
         let (send, made) = channel::channel();
         let (wanted, main) = (path.clone(), self.output.name());
         let added = self.handle.insert_source(made, move |event, (), state| {
+            state.watch.woke(crate::slow::Why::Wallpaper);
             let channel::Event::Msg(made) = event else {
                 return;
             };

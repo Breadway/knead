@@ -1,30 +1,56 @@
-//! Finds out why a frame took long, and what keeps Knead awake.
-
-use std::{
-    collections::VecDeque,
-    time::{Duration, Instant},
-};
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 use knead_ipc::SlowFrame;
 use tracing::warn;
 
-/// Longer than this and a frame is missed at 60 Hz, with some room.
 const SLOW: Duration = Duration::from_millis(20);
-const KEPT: usize = 16;
-/// Nothing useful needs the event loop this often in one second.
+const KEPT: usize = 10;
 const SPINNING: u64 = 20_000;
+
+/// Turn this on to record slow frames and a flood of event-loop wakeups.
+pub const TIMING_ENV: &str = "KNEAD_FRAME_TIMING";
 
 /// What the event loop was woken by.
 #[derive(Debug, Clone, Copy)]
+#[repr(usize)]
 pub enum Why {
     Apps,
     Input,
     Screen,
     Timer,
     Control,
+    Window,
+    X11,
+    Agents,
+    Scripts,
+    Sandbox,
+    Turn,
+    Sleep,
+    Wallpaper,
+    Files,
+    Device,
+    Session,
 }
 
-const WHYS: [&str; 5] = ["apps", "input", "screen", "timers", "control socket"];
+const WHYS: [&str; 16] = [
+    "apps",
+    "input",
+    "screen",
+    "timers",
+    "control socket",
+    "window",
+    "x11",
+    "agents",
+    "scripts",
+    "sandbox",
+    "turn",
+    "sleep",
+    "wallpaper",
+    "files",
+    "devices",
+    "session",
+];
 
 /// What the kernel knows of this thread.
 #[derive(Debug, Clone, Copy, Default)]
@@ -32,7 +58,7 @@ struct Used {
     cpu: Duration,
     /// Times it had to make room for another program.
     pushed: i64,
-    /// Times memory had to be read from the disk or swap.
+    /// Times it waited on something to load.
     loads: i64,
 }
 
@@ -46,7 +72,10 @@ fn used() -> Used {
         (usage, time)
     };
     Used {
-        cpu: Duration::new(time.tv_sec as u64, time.tv_nsec as u32),
+        cpu: Duration::new(
+            time.tv_sec.try_into().unwrap_or_default(),
+            u32::try_from(time.tv_nsec).unwrap_or_default(),
+        ),
         pushed: usage.ru_nivcsw,
         loads: usage.ru_majflt,
     }
@@ -59,73 +88,125 @@ fn ms(time: Duration) -> f64 {
 /// One frame being timed, part by part.
 pub struct Laps {
     begun: Instant,
+    inner: Option<LapsInner>,
+}
+
+struct LapsInner {
     last: Instant,
     used: Used,
     parts: Vec<(&'static str, Duration)>,
 }
 
 impl Laps {
-    pub fn start() -> Self {
-        let now = Instant::now();
-        Self {
-            begun: now,
-            last: now,
-            used: used(),
-            parts: Vec::with_capacity(5),
-        }
+    pub fn start(timing: bool, begun: Instant) -> Self {
+        let inner = if timing {
+            let last = Instant::now();
+            Some(LapsInner {
+                last,
+                used: used(),
+                parts: Vec::with_capacity(5),
+            })
+        } else {
+            None
+        };
+        Self { begun, inner }
     }
 
     /// The part called `name` ends here.
     pub fn lap(&mut self, name: &'static str) {
-        let now = Instant::now();
-        self.parts.push((name, now - self.last));
-        self.last = now;
+        if let Some(inner) = &mut self.inner {
+            let now = Instant::now();
+            inner.parts.push((name, now - inner.last));
+            inner.last = now;
+        }
     }
 }
 
 pub struct Watch {
+    timing: bool,
     slow: VecDeque<SlowFrame>,
     woken: [u64; WHYS.len()],
+    since_frame: [u64; WHYS.len()],
     all: u64,
     since: Instant,
     told: bool,
 }
 
+fn timing_from_env(value: Option<&str>) -> bool {
+    match value {
+        None => false,
+        Some(value) => !matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "" | "0" | "false" | "off" | "no"
+        ),
+    }
+}
+
 impl Default for Watch {
     fn default() -> Self {
+        Self::new(false)
+    }
+}
+
+impl Watch {
+    pub fn from_env() -> Self {
+        let value = std::env::var(TIMING_ENV).ok();
+        Self::new(timing_from_env(value.as_deref()))
+    }
+
+    pub fn new(timing: bool) -> Self {
         Self {
+            timing,
             slow: VecDeque::new(),
             woken: [0; WHYS.len()],
+            since_frame: [0; WHYS.len()],
             all: 0,
             since: Instant::now(),
             told: false,
         }
     }
-}
 
-impl Watch {
+    pub fn timing(&self) -> bool {
+        self.timing
+    }
+
     /// How long the frame took. Remembers it if that was too long.
+    pub fn discard(&mut self, laps: Laps) -> Duration {
+        let took = laps.begun.elapsed();
+        if self.timing {
+            self.since_frame = [0; WHYS.len()];
+        }
+        took
+    }
+
     pub fn finish(&mut self, laps: Laps, up: Duration) -> Duration {
         let took = laps.begun.elapsed();
-        if took < SLOW {
+        if !self.timing {
             return took;
         }
+        if took < SLOW {
+            self.since_frame = [0; WHYS.len()];
+            return took;
+        }
+        let wakes = self.take_wakes();
         let now = used();
+        let inner = laps.inner.expect("timed frames have laps");
         let frame = SlowFrame {
             at: up.as_secs_f64(),
             ms: ms(took),
-            cpu_ms: ms(now.cpu.saturating_sub(laps.used.cpu)),
-            pushed_aside: now.pushed - laps.used.pushed,
-            loads: now.loads - laps.used.loads,
-            parts: laps
+            cpu_ms: ms(now.cpu.saturating_sub(inner.used.cpu)),
+            pushed_aside: now.pushed.saturating_sub(inner.used.pushed),
+            loads: now.loads.saturating_sub(inner.used.loads),
+            parts: inner
                 .parts
                 .into_iter()
-                .map(|(name, time)| (name.to_owned(), ms(time)))
+                .map(|(name, took)| (name.to_string(), ms(took)))
                 .collect(),
+            wakes,
         };
         warn!(
-            "a frame took {:.0} ms, {:.0} of them working, pushed aside {} times, {} loads: {:.1?}",
-            frame.ms, frame.cpu_ms, frame.pushed_aside, frame.loads, frame.parts
+            "slow frame {:.1} ms ({} ms CPU), worked so far pushed aside {} times, {} loads: {:.1?}, woken by {:?}",
+            frame.ms, frame.cpu_ms, frame.pushed_aside, frame.loads, frame.parts, frame.wakes
         );
         if self.slow.len() == KEPT {
             self.slow.pop_front();
@@ -134,16 +215,52 @@ impl Watch {
         took
     }
 
+    fn take_wakes(&mut self) -> Vec<(String, u64)> {
+        let wakes = self
+            .since_frame
+            .iter()
+            .enumerate()
+            .filter(|(_, count)| **count > 0)
+            .map(|(i, count)| (WHYS[i].to_string(), *count))
+            .collect();
+        self.since_frame = [0; WHYS.len()];
+        wakes
+    }
+
+    fn wake_summary(&self) -> Vec<(String, u64)> {
+        let counted: u64 = self.woken.iter().sum();
+        let mut by: Vec<(String, u64)> = WHYS
+            .iter()
+            .zip(self.woken)
+            .filter(|(_, count)| count > &0)
+            .map(|(name, count)| ((*name).to_string(), count))
+            .collect();
+        let other = self.all.saturating_sub(counted);
+        if other > 0 {
+            by.push(("other".into(), other));
+        }
+        by
+    }
+
     pub fn slow(&self) -> Vec<SlowFrame> {
         self.slow.iter().cloned().collect()
     }
 
+    #[inline]
     pub fn woke(&mut self, why: Why) {
-        self.woken[why as usize] += 1;
+        if !self.timing {
+            return;
+        }
+        let index = why as usize;
+        self.woken[index] += 1;
+        self.since_frame[index] += 1;
     }
 
     /// Once for every turn of the event loop.
     pub fn turn(&mut self) {
+        if !self.timing {
+            return;
+        }
         self.all += 1;
         // The clock is only asked now and then.
         if !self.all.is_multiple_of(256) {
@@ -156,7 +273,7 @@ impl Watch {
         let each = (self.all as f64 / time.as_secs_f64()) as u64;
         if each >= SPINNING {
             if !self.told {
-                let by: Vec<_> = WHYS.iter().zip(self.woken).collect();
+                let by = self.wake_summary();
                 warn!("woken {each} times a second, of {} by: {by:?}", self.all);
             }
             self.told = true;
@@ -175,24 +292,77 @@ mod tests {
 
     #[test]
     fn only_slow_frames_are_kept_with_what_they_did() {
-        let mut watch = Watch::default();
-        watch.finish(Laps::start(), Duration::ZERO);
+        let mut watch = Watch::new(true);
+        watch.finish(Laps::start(true, Instant::now()), Duration::ZERO);
         assert!(watch.slow().is_empty());
 
-        let mut laps = Laps::start();
+        watch.woke(Why::Timer);
+        let mut laps = Laps::start(true, Instant::now());
         std::thread::sleep(Duration::from_millis(25));
         laps.lap("wait");
         watch.finish(laps, Duration::from_secs(3));
         let slow = watch.slow();
         assert_eq!((slow.len(), slow[0].parts[0].0.as_str()), (1, "wait"));
+        assert_eq!(slow[0].wakes, [("timers".to_string(), 1)]);
         // It slept, so it did not work.
         assert!(slow[0].ms >= 25.0 && slow[0].cpu_ms < 15.0, "{slow:?}");
 
         for _ in 0..KEPT + 3 {
-            let mut laps = Laps::start();
+            let mut laps = Laps::start(true, Instant::now());
             laps.begun -= SLOW;
             watch.finish(laps, Duration::ZERO);
         }
         assert_eq!(watch.slow().len(), KEPT);
+    }
+
+    #[test]
+    fn slow_frames_are_off_without_timing() {
+        let mut watch = Watch::new(false);
+        watch.woke(Why::Input);
+        let mut laps = Laps::start(false, Instant::now());
+        laps.begun -= Duration::from_secs(1);
+        laps.lap("work");
+        watch.finish(laps, Duration::ZERO);
+        assert!(watch.slow().is_empty());
+        watch.turn();
+        assert_eq!(watch.all, 0);
+    }
+
+    #[test]
+    fn first_frame_is_not_counted_as_slow() {
+        let mut watch = Watch::new(true);
+        watch.woke(Why::Timer);
+        let laps = Laps::start(true, Instant::now() - SLOW);
+        assert!(watch.discard(laps) >= SLOW);
+        assert!(watch.slow().is_empty());
+        assert_eq!(watch.since_frame, [0; WHYS.len()]);
+    }
+
+    #[test]
+    fn flood_summary_names_sources_and_other() {
+        let mut watch = Watch::new(true);
+        watch.woke(Why::Timer);
+        watch.woke(Why::Timer);
+        watch.woke(Why::Device);
+        watch.all = 10;
+        let by = watch.wake_summary();
+        assert!(by.contains(&("timers".to_string(), 2)), "{by:?}");
+        assert!(by.contains(&("devices".to_string(), 1)), "{by:?}");
+        assert!(by.contains(&("other".to_string(), 7)), "{by:?}");
+
+        watch.all = 3;
+        let by = watch.wake_summary();
+        assert!(!by.iter().any(|(name, _)| name == "other"), "{by:?}");
+    }
+
+    #[test]
+    fn timing_is_opt_in() {
+        assert!(!timing_from_env(None));
+        assert!(!timing_from_env(Some("")));
+        assert!(!timing_from_env(Some("0")));
+        assert!(!timing_from_env(Some("off")));
+        assert!(!timing_from_env(Some("FALSE")));
+        assert!(timing_from_env(Some("1")));
+        assert!(timing_from_env(Some("on")));
     }
 }

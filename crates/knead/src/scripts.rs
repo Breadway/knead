@@ -491,6 +491,7 @@ impl Knead {
         };
         let source = Generic::new(events, Interest::READ, Mode::Level);
         let added = self.handle.insert_source(source, move |_, events, state| {
+            state.watch.woke(crate::slow::Why::Scripts);
             let mut space = [std::mem::MaybeUninit::uninit(); 4096];
             let mut reader = inotify::Reader::new(&**events, &mut space);
             let (mut ours, mut a_theme) = (false, false);
