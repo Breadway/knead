@@ -2,14 +2,44 @@
 """Refuse fixed colours, text sizes, corners, gaps, borders or opacities in
 the shell's UI. They belong in ui/theme.slint, by the role they are for.
 """
+import json
 import pathlib
 import re
+import subprocess
 import sys
 
-UI = pathlib.Path(__file__).resolve().parent.parent / "crates/bread-shell/ui"
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+UI = ROOT / "crates/bread-shell/ui"
 THEME = UI / "theme.slint"
 
-theme = THEME.read_text()
+
+def read_theme():
+    text = THEME.read_text()
+    if re.search(r'export\s*\{\s*Theme\s*\}\s*from\s*"@bread-ui/theme\.slint"', text):
+        meta = subprocess.run(
+            [
+                "cargo",
+                "metadata",
+                "--format-version",
+                "1",
+                "--locked",
+                "--manifest-path",
+                str(ROOT / "Cargo.toml"),
+            ],
+            cwd=ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        for package in json.loads(meta.stdout)["packages"]:
+            if package["name"] == "bread-ui":
+                theme = pathlib.Path(package["manifest_path"]).parent / "ui" / "theme.slint"
+                return theme.read_text(), "@bread-ui/theme.slint"
+        sys.exit("check-theme: cannot find the bread-ui package")
+    return text, "theme.slint"
+
+
+theme, theme_name = read_theme()
 tokens = set(re.findall(r"in-out property <[^>]+>\s+([a-z0-9-]+)\s*:", theme))
 tokens.update(("named", "glyph"))
 problems = []
@@ -45,10 +75,11 @@ for path in sorted(UI.glob("*.slint")):
                 break
         if re.search(r"with-alpha\([^)]*\d", line) or re.search(r"\.mix\([^)]*\d", line):
             problems.append(f"{where}: fixed opacity or mix in {raw.strip()!r} (use Theme.*)")
-for token in sorted(tokens - {"named", "glyph"}):
-    used = any(re.search(rf"Theme\.{token}(?![a-z0-9-])", p.read_text()) for p in UI.glob("*.slint"))
-    if not used and len(re.findall(rf"(?<![a-z-]){token}(?![a-z0-9-])", theme)) < 2:
-        problems.append(f"theme.slint: nothing uses {token}")
+if theme_name == "theme.slint":
+    for token in sorted(tokens - {"named", "glyph"}):
+        used = any(re.search(rf"Theme\.{token}(?![a-z0-9-])", p.read_text()) for p in UI.glob("*.slint"))
+        if not used and len(re.findall(rf"(?<![a-z-]){token}(?![a-z0-9-])", theme)) < 2:
+            problems.append(f"theme.slint: nothing uses {token}")
 if problems:
     print("\n".join(problems))
     sys.exit(1)
