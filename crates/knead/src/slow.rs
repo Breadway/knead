@@ -28,10 +28,12 @@ pub enum Why {
     Turn,
     Sleep,
     Wallpaper,
-    Watch,
+    Files,
+    Device,
+    Session,
 }
 
-const WHYS: [&str; 14] = [
+const WHYS: [&str; 16] = [
     "apps",
     "input",
     "screen",
@@ -45,7 +47,9 @@ const WHYS: [&str; 14] = [
     "turn",
     "sleep",
     "wallpaper",
-    "watched files",
+    "files",
+    "devices",
+    "session",
 ];
 
 /// What the kernel knows of this thread.
@@ -59,6 +63,7 @@ struct Used {
 }
 
 fn used() -> Used {
+    // SAFETY: both only fill in the zeroed struct they are given.
     let (usage, time) = unsafe {
         let mut usage: libc::rusage = std::mem::zeroed();
         let mut time: libc::timespec = std::mem::zeroed();
@@ -166,6 +171,14 @@ impl Watch {
     }
 
     /// How long the frame took. Remembers it if that was too long.
+    pub fn discard(&mut self, laps: Laps) -> Duration {
+        let took = laps.begun.elapsed();
+        if self.timing {
+            self.since_frame = [0; WHYS.len()];
+        }
+        took
+    }
+
     pub fn finish(&mut self, laps: Laps, up: Duration) -> Duration {
         let took = laps.begun.elapsed();
         if !self.timing {
@@ -214,6 +227,21 @@ impl Watch {
         wakes
     }
 
+    fn wake_summary(&self) -> Vec<(String, u64)> {
+        let counted: u64 = self.woken.iter().sum();
+        let mut by: Vec<(String, u64)> = WHYS
+            .iter()
+            .zip(self.woken)
+            .filter(|(_, count)| count > &0)
+            .map(|(name, count)| ((*name).to_string(), count))
+            .collect();
+        let other = self.all.saturating_sub(counted);
+        if other > 0 {
+            by.push(("other".into(), other));
+        }
+        by
+    }
+
     pub fn slow(&self) -> Vec<SlowFrame> {
         self.slow.iter().cloned().collect()
     }
@@ -245,17 +273,7 @@ impl Watch {
         let each = (self.all as f64 / time.as_secs_f64()) as u64;
         if each >= SPINNING {
             if !self.told {
-                let counted: u64 = self.woken.iter().sum();
-                let mut by: Vec<(String, u64)> = WHYS
-                    .iter()
-                    .zip(self.woken)
-                    .filter(|(_, count)| count > &0)
-                    .map(|(name, count)| ((*name).to_string(), count))
-                    .collect();
-                let other = self.all.saturating_sub(counted);
-                if other > 0 {
-                    by.push(("other".into(), other));
-                }
+                let by = self.wake_summary();
                 warn!("woken {each} times a second, of {} by: {by:?}", self.all);
             }
             self.told = true;
@@ -308,6 +326,33 @@ mod tests {
         assert!(watch.slow().is_empty());
         watch.turn();
         assert_eq!(watch.all, 0);
+    }
+
+    #[test]
+    fn first_frame_is_not_counted_as_slow() {
+        let mut watch = Watch::new(true);
+        watch.woke(Why::Timer);
+        let laps = Laps::start(true, Instant::now() - SLOW);
+        assert!(watch.discard(laps) >= SLOW);
+        assert!(watch.slow().is_empty());
+        assert_eq!(watch.since_frame, [0; WHYS.len()]);
+    }
+
+    #[test]
+    fn flood_summary_names_sources_and_other() {
+        let mut watch = Watch::new(true);
+        watch.woke(Why::Timer);
+        watch.woke(Why::Timer);
+        watch.woke(Why::Device);
+        watch.all = 10;
+        let by = watch.wake_summary();
+        assert!(by.contains(&("timers".to_string(), 2)), "{by:?}");
+        assert!(by.contains(&("devices".to_string(), 1)), "{by:?}");
+        assert!(by.contains(&("other".to_string(), 7)), "{by:?}");
+
+        watch.all = 3;
+        let by = watch.wake_summary();
+        assert!(!by.iter().any(|(name, _)| name == "other"), "{by:?}");
     }
 
     #[test]

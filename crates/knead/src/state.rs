@@ -216,6 +216,7 @@ pub struct Knead {
     pub watch: crate::slow::Watch,
     pub apart: crate::apart::Apart,
     timed_frames: u32,
+    first_frame: bool,
     battery_saver: bool,
 
     pub compositor: CompositorState,
@@ -469,6 +470,7 @@ impl Knead {
             watch: crate::slow::Watch::from_env(),
             apart: crate::apart::Apart::default(),
             timed_frames: 0,
+            first_frame: true,
             battery_saver: false,
             compositor: CompositorState::new_v6::<Self>(&dh),
             xdg: XdgShellState::new::<Self>(&dh),
@@ -553,7 +555,7 @@ impl Knead {
         // Edge, because a file like this always counts as readable.
         let source = Generic::new(file, Interest::READ, Trigger::Edge);
         let watching = self.handle.insert_source(source, |_, file, state| {
-            state.watch.woke(Why::Watch);
+            state.watch.woke(Why::Files);
             let saver = is_low_power(file);
             if state.battery_saver != saver {
                 state.battery_saver = saver;
@@ -1216,8 +1218,13 @@ impl Knead {
         if was_moving || relaid {
             self.repoint();
         }
+        let first = drawn && self.first_frame;
         if drawn {
-            self.stats.frames += 1;
+            if first {
+                self.first_frame = false;
+            } else {
+                self.stats.frames += 1;
+            }
             self.release_apps();
             if moving {
                 self.queue_redraw();
@@ -1226,8 +1233,16 @@ impl Knead {
             self.start_frame_timer();
         }
         laps.lap("answer");
-        let took = self.watch.finish(laps, self.uptime());
-        self.time_frame(took);
+        let took = if first {
+            self.watch.discard(laps)
+        } else {
+            self.watch.finish(laps, self.uptime())
+        };
+        if first {
+            info!("first frame took {:.1} ms", took.as_secs_f64() * 1000.0);
+        } else {
+            self.time_frame(took);
+        }
     }
 
     /// Nobody watches a hidden desktop, so nothing there moves slowly.

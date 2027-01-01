@@ -67,7 +67,7 @@ impl Tty {
         let cards = UdevBackend::new(&seat)?;
         handle
             .insert_source(cards, |event, _, state| {
-                state.watch.woke(crate::slow::Why::Watch);
+                state.watch.woke(crate::slow::Why::Device);
                 if let UdevEvent::Changed { .. } = event {
                     state.use_monitors();
                 }
@@ -97,7 +97,7 @@ impl Tty {
             .map_err(|e| anyhow!("{e}"))?;
         handle
             .insert_source(notifier, |event, (), state| {
-                state.watch.woke(crate::slow::Why::Watch);
+                state.watch.woke(crate::slow::Why::Session);
                 match event {
                     SessionEvent::PauseSession => state.console_left(),
                     SessionEvent::ActivateSession => state.console_back(),

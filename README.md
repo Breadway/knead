@@ -578,8 +578,8 @@ Sway. It needs a GPU, `sway`, `kitty` and `xkbcli`, uses the binds BOS ships
 
 Set `KNEAD_FRAME_TIMING=1` to log every frame over 20 ms while Knead runs. Each
 line gives the time spent in `arrange`, `scene`, `draw`, `share` and `answer`,
-the thread's CPU time, page faults, and which sources woke the event loop since
-the previous frame. It is off by default and adds no work to normal frames.
+the thread's CPU time, major page faults, and which sources woke the event loop
+since the previous frame. It is off by default and adds no work to normal frames.
 
 ## License
 
