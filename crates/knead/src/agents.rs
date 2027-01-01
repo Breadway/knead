@@ -320,16 +320,21 @@ fn live(plan: Plan, orders: channel::Channel<Order>, news: &channel::Sender<News
         state.listen_for_x11();
         events
             .handle()
-            .insert_source(orders, |event, (), state| match event {
-                channel::Event::Msg(Order::Lock(on)) => state.change_hold(|h| h.locked = on),
-                channel::Event::Msg(Order::Hold(hold)) => state.change_hold(|h| h.hold = hold),
-                channel::Event::Msg(Order::Ask(request, asker)) => {
-                    let reply = state.carry_out(request);
-                    answer(asker.as_ref(), &reply);
+            .insert_source(orders, |event, (), state| {
+                state.watch.woke(crate::slow::Why::Agents);
+                match event {
+                    channel::Event::Msg(Order::Lock(on)) => state.change_hold(|h| h.locked = on),
+                    channel::Event::Msg(Order::Hold(hold)) => state.change_hold(|h| h.hold = hold),
+                    channel::Event::Msg(Order::Ask(request, asker)) => {
+                        let reply = state.carry_out(request);
+                        answer(asker.as_ref(), &reply);
+                    }
+                    channel::Event::Msg(Order::Show(on, keys)) => state.show_frames(on, keys),
+                    channel::Event::Msg(Order::Do(deed)) => state.do_here(deed),
+                    channel::Event::Msg(Order::Close) | channel::Event::Closed => {
+                        state.signal.stop()
+                    }
                 }
-                channel::Event::Msg(Order::Show(on, keys)) => state.show_frames(on, keys),
-                channel::Event::Msg(Order::Do(deed)) => state.do_here(deed),
-                channel::Event::Msg(Order::Close) | channel::Event::Closed => state.signal.stop(),
             })
             .map_err(|e| anyhow!("{e}"))?;
         Ok((events, state))
@@ -516,16 +521,19 @@ impl Knead {
         let (tell, news) = channel::channel();
         let of = plan.name.clone();
         self.handle
-            .insert_source(news, move |event, (), state| match event {
-                channel::Event::Msg(News::Ready(made)) => {
-                    state.desk_ready(&of, made, asker.take().as_ref());
+            .insert_source(news, move |event, (), state| {
+                state.watch.woke(crate::slow::Why::Agents);
+                match event {
+                    channel::Event::Msg(News::Ready(made)) => {
+                        state.desk_ready(&of, made, asker.take().as_ref());
+                    }
+                    channel::Event::Msg(News::Needs(text, asker)) => {
+                        state.desk_needs(&of, text, asker);
+                    }
+                    channel::Event::Msg(News::Frame(frame)) => state.visit_drew(&of, frame),
+                    // The thread has ended, whatever the reason.
+                    channel::Event::Closed => state.desk_gone(&of),
                 }
-                channel::Event::Msg(News::Needs(text, asker)) => {
-                    state.desk_needs(&of, text, asker);
-                }
-                channel::Event::Msg(News::Frame(frame)) => state.visit_drew(&of, frame),
-                // The thread has ended, whatever the reason.
-                channel::Event::Closed => state.desk_gone(&of),
             })
             .map_err(|e| e.to_string())?;
         let (name, size, scale) = (plan.name.clone(), plan.size, plan.scale);
@@ -601,6 +609,7 @@ impl Knead {
     fn mind_asker(&self, name: String, id: u64, stream: UnixStream) {
         let source = Generic::new(stream, Interest::READ, Mode::Edge);
         let added = self.handle.insert_source(source, move |_, stream, state| {
+            state.watch.woke(crate::slow::Why::Agents);
             let mut byte = [0_u8; 1];
             let flags = libc::MSG_PEEK | libc::MSG_DONTWAIT;
             // SAFETY: the buffer is as long as is said, and the socket is open.

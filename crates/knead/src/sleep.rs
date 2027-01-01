@@ -55,6 +55,7 @@ fn watch(to: &Sender<Hold>) -> zbus::Result<()> {
 pub fn listen(handle: &LoopHandle<'static, Knead>) {
     let (to, from) = channel();
     let added = handle.insert_source(from, |event, (), state| {
+        state.watch.woke(crate::slow::Why::Sleep);
         if let Event::Msg(hold) = event {
             state.about_to_sleep(hold);
         }
