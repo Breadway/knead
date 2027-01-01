@@ -153,6 +153,8 @@ component Thing inherits HorizontalLayout {
     for item in root.name == "live" ? Showing.live : []: Cell {
         icon: item.icon;
         text: item.title;
+        label: item.note;
+        tint: item.on ? Theme.amber : Theme.fg;
         filled: true;
         open: Showing.open == "live:" + item.id;
         clicked(x) => { Showing.pressed("live:" + item.id, x); }
@@ -360,6 +362,8 @@ component Standing inherits VerticalLayout {
     for item in root.name == "live" ? Showing.live : []: Stack {
         icon: item.icon;
         text: item.title;
+        label: item.note;
+        tint: item.on ? Theme.amber : Theme.fg;
         filled: true;
         open: Showing.open == "live:" + item.id;
         clicked(y) => { Showing.pressed("live:" + item.id, y); }

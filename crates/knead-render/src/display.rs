@@ -1,4 +1,5 @@
-//! Where Knead draws: a window on another desktop, or a real screen.
+//! Where Knead draws: a window on another desktop, a real screen, or nowhere
+//! that can be seen.
 
 use anyhow::{Context, Result};
 use smithay::{
@@ -14,6 +15,7 @@ use smithay::{
 
 use crate::{
     copy::{Target, copy},
+    hidden::{Hidden, Shared},
     nested::Nested,
     scene::{Effects, Item, Pointer, SceneBuilder},
     screen::Screen,
@@ -23,13 +25,15 @@ use crate::{
 pub enum Display {
     Window(Box<Nested>),
     Screen(Box<Screen>),
+    Hidden(Box<Hidden>),
 }
 
-macro_rules! both {
+macro_rules! each {
     ($self:ident, $inner:ident => $does:expr) => {
         match $self {
             Self::Window($inner) => $does,
             Self::Screen($inner) => $does,
+            Self::Hidden($inner) => $does,
         }
     };
 }
@@ -44,6 +48,10 @@ impl Display {
                 refresh: 60_000,
             },
             Self::Screen(screen) => screen.mode(main),
+            Self::Hidden(hidden) => Mode {
+                size: hidden.size(),
+                refresh: 60_000,
+            },
         }
     }
 
@@ -51,25 +59,26 @@ impl Display {
         match self {
             Self::Window(window) => window.scale(),
             Self::Screen(screen) => screen.scale(main),
+            Self::Hidden(hidden) => hidden.scale(),
         }
     }
 
     /// A window's pointer is drawn by the desktop outside.
     pub fn draws_pointer(&self) -> bool {
-        matches!(self, Self::Screen(_))
+        matches!(self, Self::Screen(_) | Self::Hidden(_))
     }
 
     /// Whether HDR10 is on for a screen, or for any screen.
     pub fn hdr_on(&self, name: &str) -> bool {
         match self {
-            Self::Window(_) => false,
+            Self::Window(_) | Self::Hidden(_) => false,
             Self::Screen(screen) => screen.hdr_on(name),
         }
     }
 
     pub fn any_hdr(&self) -> bool {
         match self {
-            Self::Window(_) => false,
+            Self::Window(_) | Self::Hidden(_) => false,
             Self::Screen(screen) => screen.any_hdr(),
         }
     }
@@ -77,7 +86,7 @@ impl Display {
     /// The HDR limits of a screen that is showing HDR now.
     pub fn hdr_display_of(&self, name: &str) -> Option<crate::colour::HdrDisplay> {
         match self {
-            Self::Window(_) => None,
+            Self::Window(_) | Self::Hidden(_) => None,
             Self::Screen(screen) => screen.hdr_display_of(name),
         }
     }
@@ -85,14 +94,14 @@ impl Display {
     /// The HDR limits of the first screen showing HDR now.
     pub fn hdr_display(&self) -> Option<crate::colour::HdrDisplay> {
         match self {
-            Self::Window(_) => None,
+            Self::Window(_) | Self::Hidden(_) => None,
             Self::Screen(screen) => screen.hdr_display(),
         }
     }
 
     pub fn screen(&mut self) -> Option<&mut Screen> {
         match self {
-            Self::Window(_) => None,
+            Self::Window(_) | Self::Hidden(_) => None,
             Self::Screen(screen) => Some(screen),
         }
     }
@@ -100,6 +109,7 @@ impl Display {
     fn scene(&mut self, main: &str) -> Option<&mut SceneBuilder> {
         match self {
             Self::Window(window) => window.scenes().next().map(|(_, scene)| scene),
+            Self::Hidden(hidden) => hidden.scenes().next().map(|(_, scene)| scene),
             Self::Screen(screen) => {
                 let mut scenes = screen.scenes();
                 scenes.find(|(name, _)| *name == main).map(|(_, s)| s)
@@ -114,13 +124,13 @@ impl Display {
     }
 
     pub fn set_effects(&mut self, effects: Effects) {
-        both!(self, d => d.set_effects(effects));
+        each!(self, d => d.set_effects(effects));
     }
 
     /// Put up a new picture, in rows of red, green, blue and opacity. The
     /// one before stays below it until it is dropped.
     pub fn set_wallpaper(&mut self, main: &str, pixels: &[u8], size: (i32, i32)) -> Result<()> {
-        let texture = both!(self, d => d.import(pixels, size))?;
+        let texture = each!(self, d => d.import(pixels, size))?;
         if let Some(scene) = self.scene(main) {
             scene.set_wallpaper(texture);
         }
@@ -141,27 +151,28 @@ impl Display {
 
     /// How many times a blur has been made, rather than reused.
     pub fn blurs(&mut self) -> u64 {
-        both!(self, d => d.scenes().map(|(_, scene)| scene.blurs()).sum())
+        each!(self, d => d.scenes().map(|(_, scene)| scene.blurs()).sum())
     }
 
     /// Average and worst GPU milliseconds per frame since the last call.
     pub fn take_gpu_times(&mut self) -> Option<(f64, f64)> {
-        both!(self, d => d.take_gpu_times())
+        each!(self, d => d.take_gpu_times())
     }
 
     pub fn shm_formats(&mut self) -> Vec<wl_shm::Format> {
-        both!(self, d => d.shm_formats())
+        each!(self, d => d.shm_formats())
     }
 
     /// The formats apps can share without copying, and the GPU to use.
     pub fn dmabuf_formats(&mut self) -> (FormatSet, Option<u64>) {
-        both!(self, d => d.dmabuf_formats())
+        each!(self, d => d.dmabuf_formats())
     }
 
     fn workshop(&mut self, main: &str) -> Option<(&mut GlesRenderer, &mut SceneBuilder)> {
         match self {
             Self::Window(window) => Some(window.workshop()),
             Self::Screen(screen) => screen.workshop(main),
+            Self::Hidden(hidden) => Some(hidden.workshop()),
         }
     }
 
@@ -211,8 +222,22 @@ impl Display {
         copy(renderer, elements, scale, (0, 0), size, target, clear)
     }
 
+    /// A frame of a desktop that no screen shows, for another thread.
+    pub fn frame(&mut self, items: &[Item], scale: f64) -> Result<Option<Shared>> {
+        match self {
+            Self::Hidden(hidden) => hidden.frame(items, scale),
+            _ => Ok(None),
+        }
+    }
+
+    pub fn drop_frames(&mut self) {
+        if let Self::Hidden(hidden) = self {
+            hidden.drop_frames();
+        }
+    }
+
     pub fn import_dmabuf(&mut self, buffer: &Dmabuf) -> bool {
-        both!(self, d => d.import_dmabuf(buffer))
+        each!(self, d => d.import_dmabuf(buffer))
     }
 
     /// Draw what changed since the last frame. Returns false, without
@@ -228,6 +253,7 @@ impl Display {
         match self {
             Self::Window(window) => window.draw(items, scale, picture),
             Self::Screen(screen) => screen.draw(main, items, scale, picture),
+            Self::Hidden(hidden) => hidden.draw(items, scale, picture),
         }
     }
 }

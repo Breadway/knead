@@ -215,7 +215,8 @@ fn dress(look: &mut Look, theme: Option<&str>, day: Option<bool>) -> Vec<String>
     problems
 }
 
-fn load(state: Value) -> Loaded {
+/// Without `state`, the user's Lua is left alone.
+fn load(state: Option<Value>) -> Loaded {
     let mut problems = Vec::new();
     let read = |name: &str| {
         let path = config_file(name)?;
@@ -267,7 +268,8 @@ fn load(state: Value) -> Loaded {
         }
     }
     let runtime = knead_dir()
-        .map_or(Ok(None), |dir| Runtime::load(&dir, state))
+        .zip(state)
+        .map_or(Ok(None), |(dir, state)| Runtime::load(&dir, state))
         .unwrap_or_else(|error| {
             problems.push(error);
             None
@@ -285,16 +287,18 @@ fn load(state: Value) -> Loaded {
 impl Knead {
     /// The first load uses whatever works, since there is nothing to go back to.
     pub fn start_config(&mut self) {
-        if self.login {
+        if self.login || self.hidden.is_some() {
             // Only how things look, and how the keyboard and mouse work.
-            let mut loaded = load(self.script_state());
-            loaded.runtime = None;
+            let mut loaded = load(None);
+            if self.hidden.is_some() {
+                loaded.look.wallpaper.clear();
+            }
             self.use_config(loaded);
             self.binds.clear();
             return;
         }
         bring_over();
-        let loaded = load(self.script_state());
+        let loaded = load(Some(self.script_state()));
         self.scripts.error = join(&loaded.problems);
         self.use_config(loaded);
         self.report_config();
@@ -305,7 +309,10 @@ impl Knead {
 
     /// Later loads are all or nothing.
     pub fn reload(&mut self) -> Result<(), String> {
-        let loaded = load(self.script_state());
+        if self.hidden.is_some() {
+            return Err("this desktop keeps the look it was made with".into());
+        }
+        let loaded = load(Some(self.script_state()));
         self.scripts.error = join(&loaded.problems);
         if loaded.problems.is_empty() {
             self.use_config(loaded);
@@ -541,7 +548,7 @@ impl Knead {
         self.run_effects();
     }
 
-    fn fire(&mut self, event: &str, data: &Value) {
+    pub fn fire(&mut self, event: &str, data: &Value) {
         self.broadcast(event, data);
         if let Some(runtime) = &self.scripts.runtime
             && runtime.listens(event)
@@ -552,7 +559,7 @@ impl Knead {
         }
     }
 
-    fn run_effects(&mut self) {
+    pub fn run_effects(&mut self) {
         for _ in 0..MAX_ROUNDS {
             let effects = match &self.scripts.runtime {
                 Some(runtime) => runtime.take(),
@@ -581,6 +588,7 @@ impl Knead {
             Effect::Bind(bind) => self.bind(bind),
             Effect::Rule(rule) => self.add_rule(rule),
             Effect::Unbind(mods, trigger) => self.unbind(mods, &trigger),
+            Effect::Ask(request) => self.script_asks(request),
             Effect::Act(action) => {
                 if let Err(why) = self.act(&action) {
                     warn!("script: {why}");

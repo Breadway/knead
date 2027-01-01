@@ -412,7 +412,8 @@ impl Knead {
         if drawn {
             self.sharing.changed(&here);
         }
-        if self.sharing.wanted.is_empty() || self.locked() || self.lock.animating() {
+        if self.sharing.wanted.is_empty() || self.locked() || self.paused() || self.lock.animating()
+        {
             return;
         }
         let ready: Vec<bool> = self
@@ -463,7 +464,7 @@ impl Knead {
     }
 
     pub fn share_windows(&mut self) {
-        if !self.sharing.due || self.locked() {
+        if !self.sharing.due || self.locked() || self.paused() {
             return;
         }
         self.sharing.due = false;
