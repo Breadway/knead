@@ -1357,11 +1357,12 @@ impl Knead {
     pub fn take_stats(&mut self) -> Stats {
         let mut stats = self.stats.clone();
         stats.blurs = self.gfx.blurs();
-        stats.slow = self.watch.slow();
         if let Some((average, worst)) = self.gfx.take_gpu_times() {
             stats.gpu_ms_average = Some(average);
             stats.gpu_ms_worst = Some(worst);
         }
+        self.watch.flush_draw_logs();
+        stats.slow = self.watch.slow();
         self.stats.cpu_ms_average = 0.0;
         self.stats.cpu_ms_worst = 0.0;
         self.timed_frames = 0;

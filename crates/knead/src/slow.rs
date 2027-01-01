@@ -126,12 +126,22 @@ impl Laps {
 pub struct Watch {
     timing: bool,
     slow: VecDeque<SlowFrame>,
+    pending: VecDeque<PendingSlow>,
     woken: [u64; WHYS.len()],
     since_frame: [u64; WHYS.len()],
     all: u64,
     since: Instant,
     told: bool,
 }
+
+/// A slow frame waiting for the GPU sample of the draw that submitted it.
+struct PendingSlow {
+    frame: SlowFrame,
+    draw: DrawTiming,
+    waited: u8,
+}
+
+const GPU_WAIT_FRAMES: u8 = 16;
 
 /// Formats draw sub-phases for the slow frame warning.
 fn draw_summary(parts: &[(String, f64)]) -> String {
@@ -168,6 +178,7 @@ impl Watch {
         Self {
             timing,
             slow: VecDeque::new(),
+            pending: VecDeque::new(),
             woken: [0; WHYS.len()],
             since_frame: [0; WHYS.len()],
             all: 0,
@@ -194,6 +205,7 @@ impl Watch {
         if !self.timing {
             return took;
         }
+        self.flush_ready();
         if took < SLOW {
             self.since_frame = [0; WHYS.len()];
             return took;
@@ -213,23 +225,64 @@ impl Watch {
                 .map(|(name, took)| (name.to_string(), ms(took)))
                 .collect(),
             wakes,
-            draw: draw.map(|timing| timing.to_ms()).unwrap_or_default(),
+            draw: Vec::new(),
         };
-        warn!(
-            "slow frame {:.1} ms ({} ms CPU), worked so far pushed aside {} times, {} loads: {:.1?}, woken by {:?}, draw: [{}]",
-            frame.ms,
-            frame.cpu_ms,
-            frame.pushed_aside,
-            frame.loads,
-            frame.parts,
-            frame.wakes,
-            draw_summary(&frame.draw)
-        );
+        match draw {
+            Some(draw) if draw.gpu_pending() => {
+                self.pending.push_back(PendingSlow {
+                    frame,
+                    draw,
+                    waited: 0,
+                });
+            }
+            draw => self.emit(frame, draw.as_ref()),
+        }
+        took
+    }
+
+    /// Logs slow frames whose GPU sample has arrived, or that waited long enough.
+    pub fn flush_draw_logs(&mut self) {
+        self.flush_ready();
+    }
+
+    fn flush_ready(&mut self) {
+        while let Some(mut pending) = self.pending.pop_front() {
+            if pending.draw.gpu_pending() {
+                pending.waited = pending.waited.saturating_add(1);
+                if pending.waited < GPU_WAIT_FRAMES {
+                    self.pending.push_front(pending);
+                    break;
+                }
+            }
+            let draw = Some(pending.draw);
+            self.emit(pending.frame, draw.as_ref());
+        }
+    }
+
+    fn emit(&mut self, mut frame: SlowFrame, draw: Option<&DrawTiming>) {
+        frame.draw = draw.map(|timing| timing.to_ms()).unwrap_or_default();
+        let draw = draw_summary(&frame.draw);
+        if draw.is_empty() {
+            warn!(
+                "slow frame {:.1} ms ({} ms CPU), worked so far pushed aside {} times, {} loads: {:.1?}, woken by {:?}",
+                frame.ms, frame.cpu_ms, frame.pushed_aside, frame.loads, frame.parts, frame.wakes
+            );
+        } else {
+            warn!(
+                "slow frame {:.1} ms ({} ms CPU), worked so far pushed aside {} times, {} loads: {:.1?}, woken by {:?}, draw: [{}]",
+                frame.ms,
+                frame.cpu_ms,
+                frame.pushed_aside,
+                frame.loads,
+                frame.parts,
+                frame.wakes,
+                draw
+            );
+        }
         if self.slow.len() == KEPT {
             self.slow.pop_front();
         }
         self.slow.push_back(frame);
-        took
     }
 
     fn take_wakes(&mut self) -> Vec<(String, u64)> {
@@ -391,6 +444,34 @@ mod tests {
             ]
         );
         assert_eq!(draw_summary(&slow[0].draw), "encode 2.0, render_wait 22.0");
+        assert!(slow[0].draw.iter().all(|(name, _)| name != "gpu"));
+    }
+
+    #[test]
+    fn draw_gpu_waits_for_its_own_frame() {
+        use knead_render::timing::DrawScope;
+
+        let mut watch = Watch::new(true);
+        let mut laps = Laps::start(true, Instant::now());
+        laps.begun -= SLOW;
+        let mut draw = DrawTiming::new();
+        draw.add("encode", Duration::from_millis(1));
+        draw.expect_gpu();
+        watch.finish(laps, Duration::ZERO, Some(draw.clone()));
+        assert!(watch.slow().is_empty());
+
+        // The sample is read while a later draw is active.
+        let later = DrawScope::start();
+        draw.gpu_done(Some(2.5));
+        let later = later.finish();
+        assert!(later.to_ms().iter().all(|(name, _)| name != "gpu"));
+
+        watch.flush_draw_logs();
+        let slow = watch.slow();
+        assert_eq!(slow.len(), 1);
+        let (name, gpu) = slow[0].draw.last().expect("gpu phase");
+        assert_eq!(name, "gpu");
+        assert!((gpu - 2.5).abs() < 0.001, "{gpu}");
     }
 
     #[test]

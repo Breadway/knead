@@ -923,9 +923,7 @@ impl<R: Gfx> ScreenOf<R> {
         }
         let size = self.mode(main).size;
         if let Some(picture) = picture {
-            let at = timing::now();
             *picture = Some(self.photograph(main, items, scale, size)?);
-            timing::done("read", at);
         }
         let mut shown = self.shown.iter_mut();
         let Some(shown) = shown.find(|s| s.plan.main == main) else {
@@ -986,17 +984,25 @@ impl<R: Gfx> ScreenOf<R> {
             .find(|s| s.plan.main == main)
             .context("that screen is gone")?;
         let clear = shown.scene.effects.clear;
+        let detailed = renderer.reports_draw_phases();
+        let at = timing::now();
         let elements = shown
             .scene
             .build(renderer, &items, scale, size, ROWS, false);
+        timing::done("dmabuf", at);
         let area = (size.w, size.h).into();
         let mut texture: R::TextureId = renderer.canvas(Fourcc::Abgr8888, area)?;
         let mut target = renderer.onto(&mut texture)?;
+        let at = (!detailed).then(timing::now).flatten();
         OutputDamageTracker::new(size, scale, Transform::Normal)
             .render_output(renderer, &mut target, 0, &elements, clear)
             .map_err(|e| anyhow!("drawing failed: {e}"))?;
+        timing::done("encode", at);
         let region = Rectangle::from_size(area);
-        Ok(renderer.pixels(&target, region)?)
+        let at = timing::now();
+        let read = renderer.pixels(&target, region);
+        timing::done("read", at);
+        Ok(read?)
     }
 }
 

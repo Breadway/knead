@@ -265,7 +265,7 @@ pub struct SlowFrame {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wakes: Vec<(String, u64)>,
     /// Parts of the draw phase, in milliseconds, in first-seen order.
-    /// Labels say cpu or gpu; see the README.
+    /// `gpu` is GPU time; the rest are CPU wall time. See the README.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub draw: Vec<(String, f64)>,
 }

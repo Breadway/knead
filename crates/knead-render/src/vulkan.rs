@@ -15,7 +15,7 @@ use std::{
     os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd},
     rc::Rc,
     sync::{Arc, Mutex, atomic::Ordering::Relaxed},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use crate::timing;
@@ -134,6 +134,8 @@ struct Slot {
     commands: vk::CommandBuffer,
     times: vk::QueryPool,
     timed: bool,
+    /// Timing of the draw that submitted this slot, if timing is on.
+    timing: Option<timing::DrawTiming>,
     number: u64,
     used: Vec<VkTexture>,
     staging: Vec<(Memory, usize)>,
@@ -303,12 +305,18 @@ impl Vulkan {
                 let device = &self.gpu.device;
                 device.get_query_pool_results(slot.times, 0, &mut at, flags)
             };
-            if read.is_ok() {
-                let ms = at[1].saturating_sub(at[0]) as f64 * self.gpu.nanoseconds / 1e6;
+            let ms = read
+                .ok()
+                .map(|()| at[1].saturating_sub(at[0]) as f64 * self.gpu.nanoseconds / 1e6);
+            if let Some(ms) = ms {
                 self.times.total += ms;
                 self.times.worst = self.times.worst.max(ms);
                 self.times.frames += 1;
-                timing::add("gpu", Duration::from_secs_f64(ms / 1000.0));
+            }
+            // Whichever draw submitted this slot owns the result, even when
+            // stats polling is what read it.
+            if let Some(timing) = slot.timing.take() {
+                timing.gpu_done(ms);
             }
         }
     }
@@ -335,6 +343,7 @@ impl Vulkan {
                 commands: device.allocate_command_buffers(&info)?[0],
                 times: device.create_query_pool(&times, None)?,
                 timed: false,
+                timing: None,
                 number: 0,
                 used: Vec::new(),
                 staging: Vec::new(),
@@ -748,6 +757,12 @@ impl Vulkan {
                 // Its contents are lost, so start over with a new one.
                 self.imported.clear();
                 self.barriers.clear();
+                if slot.timed {
+                    slot.timed = false;
+                    if let Some(timing) = slot.timing.take() {
+                        timing.cancel_gpu();
+                    }
+                }
                 self.slots.push_front(slot);
                 Err(error)
             }
@@ -1369,6 +1384,10 @@ impl Frame for VkFrame<'_, '_> {
         let slot = r.slot()?;
         let (commands, times) = (slot.commands, slot.times);
         slot.timed = true;
+        slot.timing = timing::current();
+        if let Some(timing) = &slot.timing {
+            timing.expect_gpu();
+        }
         r.settle(commands);
         let after = vk::PipelineStageFlags2::ALL_COMMANDS;
         // SAFETY: recording, and the first time was written when it began.

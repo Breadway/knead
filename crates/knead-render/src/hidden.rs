@@ -212,8 +212,7 @@ impl<R: Gfx> HiddenOf<R> {
             .build(renderer, &items, scale, self.size, rows, false);
         timing::done("dmabuf", at);
         let mut pixels = Vec::new();
-        let at = timing::now();
-        let copied = copy(
+        copy(
             renderer,
             elements,
             scale,
@@ -221,9 +220,7 @@ impl<R: Gfx> HiddenOf<R> {
             (self.size.w, self.size.h),
             Target::Pixels(&mut pixels),
             self.scene.effects.clear,
-        );
-        timing::done("read", at);
-        copied?;
+        )?;
         *picture = Some(pixels);
         Ok(false)
     }
