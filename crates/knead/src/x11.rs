@@ -232,6 +232,7 @@ impl Knead {
         let added = self
             .handle
             .insert_source(source, move |_, listener, state| {
+                state.watch.woke(crate::slow::Why::X11);
                 state.x11.listening = None;
                 state.start_xwayland(display, listener);
                 Ok(PostAction::Remove)
@@ -277,9 +278,9 @@ impl Knead {
             Ok(both) => both,
             Err(error) => return warn!("Xwayland did not start: {error}"),
         };
-        let added = self
-            .handle
-            .insert_source(server, move |event, (), state| match event {
+        let added = self.handle.insert_source(server, move |event, (), state| {
+            state.watch.woke(crate::slow::Why::X11);
+            match event {
                 XWaylandEvent::Ready { x11_socket, .. } => {
                     let handle = state.handle.clone();
                     let started =
@@ -295,7 +296,8 @@ impl Knead {
                     }
                 }
                 XWaylandEvent::Error => warn!("Xwayland stopped while starting"),
-            });
+            }
+        });
         self.x11.server = added.ok();
     }
 
@@ -346,7 +348,8 @@ impl Knead {
             };
             let (send, count) = channel::channel();
             std::thread::spawn(move || send.send(count_apps(display)));
-            let _ = state.handle.insert_source(count, move |event, (), _| {
+            let _ = state.handle.insert_source(count, move |event, (), state| {
+                state.watch.woke(crate::slow::Why::X11);
                 if let channel::Event::Msg(Some(0)) = event {
                     stop_xwayland(display);
                 }

@@ -277,7 +277,14 @@ impl Knead {
         output.change_current_state(None, Some(Transform::Flipped180), None, Some((0, 0).into()));
         let (window, events) = Nested::open(&output)?;
         handle
-            .insert_source(events, |event, _, state| state.window_event(event))
+            .insert_source(events, |event, _, state| {
+                let why = match event {
+                    WinitEvent::Input(_) => Why::Input,
+                    _ => Why::Window,
+                };
+                state.watch.woke(why);
+                state.window_event(event);
+            })
             .map_err(|e| anyhow!("{e}"))?;
         Ok((Canvas::Window(Box::new(window)), output))
     }
@@ -372,6 +379,7 @@ impl Knead {
         };
         handle
             .insert_source(listener, |stream, _, state| {
+                state.watch.woke(Why::Apps);
                 if let Err(error) = state
                     .display
                     .insert_client(stream, Arc::new(Client::default()))
@@ -458,7 +466,7 @@ impl Knead {
             login: false,
             pointer_at: (0.0, 0.0).into(),
             stats: Stats::default(),
-            watch: crate::slow::Watch::default(),
+            watch: crate::slow::Watch::from_env(),
             apart: crate::apart::Apart::default(),
             timed_frames: 0,
             battery_saver: false,
@@ -545,6 +553,7 @@ impl Knead {
         // Edge, because a file like this always counts as readable.
         let source = Generic::new(file, Interest::READ, Trigger::Edge);
         let watching = self.handle.insert_source(source, |_, file, state| {
+            state.watch.woke(Why::Watch);
             let saver = is_low_power(file);
             if state.battery_saver != saver {
                 state.battery_saver = saver;
@@ -1104,7 +1113,7 @@ impl Knead {
             return;
         }
         let begun = Instant::now();
-        let mut laps = Laps::start();
+        let mut laps = Laps::start(self.watch.timing(), begun);
         self.frames.queued = false;
         // After a rest, start with one ordinary frame instead of a big jump.
         let dt = self.frames.last.map_or(FRAME, |t| {

@@ -261,6 +261,9 @@ pub struct SlowFrame {
     /// Times memory had to be read from the disk or swap.
     pub loads: i64,
     pub parts: Vec<(String, f64)>,
+    /// Event-loop wakes by source since the previous frame.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wakes: Vec<(String, u64)>,
 }
 
 #[cfg(test)]

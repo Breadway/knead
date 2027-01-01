@@ -576,6 +576,11 @@ scripts/hidden.sh scripts/share.py
 Sway. It needs a GPU, `sway`, `kitty` and `xkbcli`, uses the binds BOS ships
 (set `KNEAD_CONFIG_DIR` if yours differ), and does not touch your desktop.
 
+Set `KNEAD_FRAME_TIMING=1` to log every frame over 20 ms while Knead runs. Each
+line gives the time spent in `arrange`, `scene`, `draw`, `share` and `answer`,
+the thread's CPU time, page faults, and which sources woke the event loop since
+the previous frame. It is off by default and adds no work to normal frames.
+
 ## License
 
 MIT

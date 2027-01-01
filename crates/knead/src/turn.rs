@@ -126,6 +126,7 @@ impl Knead {
     fn start_sensor(&mut self) {
         let (to, from) = channel::<Option<String>>();
         let added = self.handle.insert_source(from, |event, (), state| {
+            state.watch.woke(crate::slow::Why::Turn);
             let Event::Msg(held) = event else {
                 return;
             };
