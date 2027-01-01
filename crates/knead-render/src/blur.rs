@@ -589,4 +589,169 @@ mod tests {
         anyhow::ensure!(wrong == 0, "{wrong} pixels are not grey");
         Ok(())
     }
+
+    /// Drawing a window over its blur in one go gives the same picture as
+    /// drawing the blur and then the window.
+    #[test]
+    #[ignore = "needs a graphics card"]
+    fn a_window_and_its_blur_drawn_together_match_two_draws() -> Result<()> {
+        let mut devices = EGLDevice::enumerate()?;
+        let device = devices.find(|d| !d.is_software());
+        let device = device.ok_or_else(|| anyhow::anyhow!("no graphics card"))?;
+        // SAFETY: nothing else in this test uses EGL.
+        let mut renderer = unsafe {
+            let display = EGLDisplay::new(device)?;
+            GlesRenderer::new(EGLContext::new(&display)?)?
+        };
+        let size = Pixels::from((100, 100));
+        let whole = Rectangle::from_size(size);
+        let grey = Color32F::from([0.5, 0.5, 0.5, 1.0]);
+        let blur = Blur {
+            size: 4.0,
+            passes: 2,
+        };
+        let rows = Rows { sign: 1, offset: 0 };
+        let shared = Pipeline::new(&mut renderer, false)?;
+        let mut result = None;
+        let texture = shared
+            .borrow_mut()
+            .prepare(&mut renderer, &mut result, size, blur)?;
+        {
+            let mut screen: GlesTexture =
+                renderer.create_buffer(Fourcc::Abgr8888, (size.w, size.h).into())?;
+            let mut target = renderer.bind(&mut screen)?;
+            let mut frame = renderer.render(&mut target, size, Transform::Normal)?;
+            frame.clear(grey, &[whole])?;
+            // SAFETY: inside a frame of the renderer all of this belongs to.
+            frame.with_context(|_| unsafe {
+                shared.borrow_mut().run(&texture, whole, rows, blur)
+            })?;
+            let _ = frame.finish()?;
+        }
+        let (app_w, app_h) = (40, 40);
+        let app_rect = Rectangle::<i32, Physical>::new((20, 20).into(), (app_w, app_h).into());
+        let mut app: GlesTexture =
+            renderer.create_buffer(Fourcc::Abgr8888, (app_w, app_h).into())?;
+        {
+            let mut target = renderer.bind(&mut app)?;
+            let mut frame =
+                renderer.render(&mut target, Pixels::from((app_w, app_h)), Transform::Normal)?;
+            frame.clear(
+                Color32F::from([0.4, 0.2, 0.1, 0.6]),
+                &[Rectangle::from_size((app_w, app_h).into())],
+            )?;
+            let _ = frame.finish()?;
+        }
+        let app_src = Rectangle::from_size((f64::from(app_w), f64::from(app_h)).into());
+        let shaders = Shaders::compile(&mut renderer)?;
+        let backdrop = || Backdrop {
+            id: Id::new(),
+            pipeline: shared.clone(),
+            texture: texture.clone(),
+            program: shaders.rounded.clone(),
+            area: whole,
+            shape: Shape {
+                rect: whole,
+                radius: 0.0,
+                rows,
+            },
+            space: None,
+            blur,
+            alpha: 1.0,
+            left_out: Vec::new(),
+        };
+        let src = Element::src(&backdrop());
+
+        let region = Rectangle::from_size((size.w, size.h).into());
+        let mut separate: GlesTexture =
+            renderer.create_buffer(Fourcc::Abgr8888, (size.w, size.h).into())?;
+        let pixels = {
+            let mut target = renderer.bind(&mut separate)?;
+            let mut frame = renderer.render(&mut target, size, Transform::Normal)?;
+            frame.clear(Color32F::BLACK, &[whole])?;
+            let element = backdrop();
+            RenderElement::<GlesRenderer>::draw(
+                &element,
+                &mut frame,
+                src,
+                whole,
+                &[whole],
+                &[],
+                None,
+            )?;
+            frame.render_texture_from_to(
+                &app,
+                app_src,
+                app_rect,
+                &[Rectangle::from_size((app_w, app_h).into())],
+                &[],
+                Transform::Normal,
+                1.0,
+                None,
+                &[],
+            )?;
+            let _ = frame.finish()?;
+            let copy = renderer.copy_framebuffer(&target, region, Fourcc::Abgr8888)?;
+            renderer.map_texture(&copy)?.to_vec()
+        };
+
+        let mut together: GlesTexture =
+            renderer.create_buffer(Fourcc::Abgr8888, (size.w, size.h).into())?;
+        let pixels_together = {
+            let mut target = renderer.bind(&mut together)?;
+            let mut frame = renderer.render(&mut target, size, Transform::Normal)?;
+            frame.clear(Color32F::BLACK, &[whole])?;
+            let mut element = backdrop();
+            let behind = element.hand_over(vec![app_rect]);
+            let behind = behind.ok_or_else(|| anyhow::anyhow!("cannot hand over"))?;
+            RenderElement::<GlesRenderer>::draw(
+                &element,
+                &mut frame,
+                src,
+                whole,
+                &[whole],
+                &[],
+                None,
+            )?;
+            behind.begin(&mut frame)?;
+            frame.render_texture_from_to(
+                &app,
+                app_src,
+                app_rect,
+                &[Rectangle::from_size((app_w, app_h).into())],
+                &[],
+                Transform::Normal,
+                1.0,
+                None,
+                &[],
+            )?;
+            behind.end(&mut frame)?;
+            let _ = frame.finish()?;
+            let copy = renderer.copy_framebuffer(&target, region, Fourcc::Abgr8888)?;
+            renderer.map_texture(&copy)?.to_vec()
+        };
+
+        let pixel = |x: usize, y: usize| {
+            let i = 4 * (y * size.w as usize + x);
+            &pixels[i..i + 4]
+        };
+        anyhow::ensure!(
+            pixel(30, 30) != pixel(5, 5),
+            "the test window is not visible"
+        );
+        let (mut worst, mut at) = (0, 0);
+        for (i, (a, b)) in pixels.iter().zip(pixels_together.iter()).enumerate() {
+            let diff = a.abs_diff(*b);
+            if diff > worst {
+                (worst, at) = (diff, i);
+            }
+        }
+        anyhow::ensure!(
+            worst <= 1,
+            "two draws and one differ by {worst} at byte {at} ({} against {})",
+            pixels[at],
+            pixels_together[at]
+        );
+        Ok(())
+    }
 }
