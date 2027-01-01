@@ -8,7 +8,7 @@ publish.workspace = true
 description = "The bar and everything that rises out of it"
 
 [dependencies]
-bread-ui = { git = "https://git.breadway.dev/Breadway/bread-ecosystem", tag = "bread-ui-v0.2.0" }
+bread-ui = { git = "https://git.breadway.dev/Breadway/bread-ecosystem", tag = "bread-ui-v0.4.0" }
 # Tells breadd about a panic, for breadbug.
 bread-shared = { git = "https://git.breadway.dev/Breadway/bread", tag = "v0.8.0" }
 bread-utils = { git = "https://git.breadway.dev/Breadway/bread-ecosystem", tag = "v0.8.2", features = ["bread-client"] }
