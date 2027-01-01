@@ -19,6 +19,7 @@ use crate::{
     gfx::Gfx,
     scene::{Drawable, Final, Item, SceneBuilder},
     shaders::Rows,
+    timing,
 };
 
 thread_local! {
@@ -117,7 +118,9 @@ impl VkNested {
             offset: screen.h,
         };
         let clear = self.scene.effects.clear;
+        let at = timing::now();
         let elements = self.scene.build(renderer, items, scale, screen, rows, hdr);
+        timing::done("dmabuf", at);
         let failed = |e| anyhow!("drawing failed: {e}");
         let drawn = if hdr {
             let size = (screen.w, screen.h).into();
@@ -151,7 +154,10 @@ impl VkNested {
         };
         if let Some(picture) = picture {
             let whole = Rectangle::from_size((screen.w, screen.h).into());
-            *picture = Some(renderer.read(&target, whole)?);
+            let at = timing::now();
+            let read = renderer.read(&target, whole);
+            timing::done("read", at);
+            *picture = Some(read?);
         }
         // Asks when to draw again.
         self.backend.window().pre_present_notify();

@@ -15,7 +15,10 @@ use std::{
     os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd},
     rc::Rc,
     sync::{Arc, Mutex, atomic::Ordering::Relaxed},
+    time::Instant,
 };
+
+use crate::timing;
 
 use ash::vk;
 use smithay::{
@@ -131,6 +134,8 @@ struct Slot {
     commands: vk::CommandBuffer,
     times: vk::QueryPool,
     timed: bool,
+    /// Timing of the draw that submitted this slot, if timing is on.
+    timing: Option<timing::DrawTiming>,
     number: u64,
     used: Vec<VkTexture>,
     staging: Vec<(Memory, usize)>,
@@ -300,11 +305,18 @@ impl Vulkan {
                 let device = &self.gpu.device;
                 device.get_query_pool_results(slot.times, 0, &mut at, flags)
             };
-            if read.is_ok() {
-                let ms = at[1].saturating_sub(at[0]) as f64 * self.gpu.nanoseconds / 1e6;
+            let ms = read
+                .ok()
+                .map(|()| at[1].saturating_sub(at[0]) as f64 * self.gpu.nanoseconds / 1e6);
+            if let Some(ms) = ms {
                 self.times.total += ms;
                 self.times.worst = self.times.worst.max(ms);
                 self.times.frames += 1;
+            }
+            // Whichever draw submitted this slot owns the result, even when
+            // stats polling is what read it.
+            if let Some(timing) = slot.timing.take() {
+                timing.gpu_done(ms);
             }
         }
     }
@@ -331,6 +343,7 @@ impl Vulkan {
                 commands: device.allocate_command_buffers(&info)?[0],
                 times: device.create_query_pool(&times, None)?,
                 timed: false,
+                timing: None,
                 number: 0,
                 used: Vec::new(),
                 staging: Vec::new(),
@@ -724,6 +737,13 @@ impl Vulkan {
 
     /// Send everything recorded. Returns its number.
     fn submit(&mut self) -> Result<u64> {
+        let at = timing::now();
+        let number = self.submit_inner();
+        timing::done("vk_submit", at);
+        number
+    }
+
+    fn submit_inner(&mut self) -> Result<u64> {
         let commands = self.slot()?.commands;
         let mut slot = self.now.take().expect("just made");
         let sent = self.send(&mut slot, commands);
@@ -737,6 +757,12 @@ impl Vulkan {
                 // Its contents are lost, so start over with a new one.
                 self.imported.clear();
                 self.barriers.clear();
+                if slot.timed {
+                    slot.timed = false;
+                    if let Some(timing) = slot.timing.take() {
+                        timing.cancel_gpu();
+                    }
+                }
                 self.slots.push_front(slot);
                 Err(error)
             }
@@ -774,7 +800,10 @@ impl Vulkan {
             if !*drawn && !about.fresh.swap(false, Relaxed) {
                 continue;
             }
-            let Some(fd) = busy(buffer, *drawn) else {
+            let at = timing::now();
+            let ready = busy(buffer, *drawn);
+            timing::done("dmabuf_wait", at);
+            let Some(fd) = ready else {
                 continue;
             };
             if slot.waits.len() == waited {
@@ -827,7 +856,10 @@ impl Vulkan {
             if let Some(fd) = fd
                 && !shared.iter().all(|(b, _, drawn)| mark(b, &fd, *drawn))
             {
-                gpu.wait(number)?;
+                let at = timing::now();
+                let waited = gpu.wait(number);
+                timing::done("gpu_wait", at);
+                waited?;
             }
         }
         Ok(number)
@@ -1039,6 +1071,8 @@ pub(crate) struct VkFrame<'frame, 'buffer> {
     fx: Option<(bool, Fx)>,
     /// Nothing shows through the picture, so neither does it through a blur.
     solid: bool,
+    /// When recording for this frame began, if draw timing is on.
+    started: Option<Instant>,
     buffer: PhantomData<&'buffer ()>,
 }
 
@@ -1335,8 +1369,10 @@ impl Frame for VkFrame<'_, '_> {
     }
 
     fn finish(self) -> Result<SyncPoint> {
+        let started = self.started;
         let (r, target) = (self.renderer, &self.target);
         r.flush(target)?;
+        timing::done("encode", started);
         let end = if target.0.shown {
             vk::ImageLayout::PRESENT_SRC_KHR
         } else {
@@ -1348,6 +1384,10 @@ impl Frame for VkFrame<'_, '_> {
         let slot = r.slot()?;
         let (commands, times) = (slot.commands, slot.times);
         slot.timed = true;
+        slot.timing = timing::current();
+        if let Some(timing) = &slot.timing {
+            timing.expect_gpu();
+        }
         r.settle(commands);
         let after = vk::PipelineStageFlags2::ALL_COMMANDS;
         // SAFETY: recording, and the first time was written when it began.
@@ -1409,6 +1449,7 @@ impl Renderer for Vulkan {
         self.parts.clear();
         self.imported.retain(|buffer, _| !buffer.is_gone());
         self.targets.retain(|buffer, _| !buffer.is_gone());
+        let started = timing::now();
         let slot = self.slot()?;
         let (commands, times) = (slot.commands, slot.times);
         let before = vk::PipelineStageFlags2::ALL_COMMANDS;
@@ -1424,12 +1465,16 @@ impl Renderer for Vulkan {
             size,
             fx: None,
             solid: false,
+            started,
             buffer: PhantomData,
         })
     }
 
     fn wait(&mut self, sync: &SyncPoint) -> Result<()> {
-        sync.wait().map_err(|_| Error::Cannot("wait for a picture"))
+        let at = timing::now();
+        let done = sync.wait().map_err(|_| Error::Cannot("wait for a picture"));
+        timing::done("render_wait", at);
+        done
     }
 }
 
@@ -1605,6 +1650,10 @@ impl Gfx for Vulkan {
     type Merged = std::convert::Infallible;
     type Blurs = Rc<RefCell<Levels>>;
     type Timer = ();
+
+    fn reports_draw_phases(&self) -> bool {
+        true
+    }
 
     fn final_shader(&mut self) -> Result<(), Error> {
         Ok(())
