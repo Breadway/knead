@@ -67,8 +67,11 @@ vec4 to_light(vec4 c, float space) {
 }
 
 float noise() {
-    // GLES uses its bottom-up framebuffer row, like the default framebuffer.
-    vec2 at = vec2(gl_FragCoord.x, p.more.w - gl_FragCoord.y);
+    // A nested window's own target starts at the bottom, a DRM target at the top.
+    vec2 at = gl_FragCoord.xy;
+    if (p.more.w > 0.5) {
+        at.y = 2.0 / p.shift.w - at.y;
+    }
     return fract(52.9829189 * fract(dot(at, vec2(0.06711056, 0.00583715)))) - 0.5;
 }
 

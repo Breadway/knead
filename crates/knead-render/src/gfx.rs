@@ -6,8 +6,8 @@ use smithay::{
     backend::{
         allocator::{Fourcc, dmabuf::Dmabuf},
         renderer::{
-            Bind, ExportMem, ImportAll, ImportDma, ImportMem, Offscreen, Renderer, RendererSuper,
-            Texture,
+            Bind, ExportMem, ImportAll, ImportDma, ImportMem, ImportMemWl, Offscreen, Renderer,
+            RendererSuper, Texture,
             gles::{
                 GlesError, GlesFrame, GlesRenderer, GlesTarget, GlesTexProgram, GlesTexture,
                 Uniform, ffi,
@@ -66,6 +66,7 @@ pub(crate) trait Gfx:
     + ImportAll
     + ImportDma
     + ImportMem
+    + ImportMemWl
     + Bind<Dmabuf>
     + 'static
 {
@@ -76,6 +77,8 @@ pub(crate) trait Gfx:
     type Merged: Clone;
     /// What the blurs of one scene share.
     type Blurs: Clone + Debug;
+    /// Measures GPU time between a frame's begin and end.
+    type Timer;
 
     fn shaders(&mut self, hdr: bool) -> Result<Self::Shaders, Self::Error>;
 
@@ -105,7 +108,17 @@ pub(crate) trait Gfx:
         texture: &Self::TextureId,
         place: Place,
         program: &Self::Final,
+        rows: Rows,
     ) -> Result<(), Self::Error>;
+
+    /// Compiles the PQ pass used for an HDR scene.
+    fn final_shader(&mut self) -> Result<Self::Final, Self::Error>;
+
+    /// Starts timing a frame, if this renderer can measure GPU time.
+    fn new_timer(&mut self) -> Option<Self::Timer>;
+    fn timer_begin(&mut self, timer: &mut Self::Timer) -> Result<(), Self::Error>;
+    fn timer_end(&mut self, timer: &mut Self::Timer, shown: bool) -> Result<(), Self::Error>;
+    fn timer_take(&mut self, timer: &mut Self::Timer) -> Option<(f64, f64)>;
 
     /// Multiply what is there by a colour.
     fn tint(
@@ -185,6 +198,31 @@ impl Gfx for GlesRenderer {
     type Final = GlesTexProgram;
     type Merged = GlesTexProgram;
     type Blurs = SharedPipeline;
+    type Timer = crate::timer::GpuTimer;
+
+    fn final_shader(&mut self) -> Result<GlesTexProgram, GlesError> {
+        Shaders::compile_final(self)
+    }
+
+    fn new_timer(&mut self) -> Option<crate::timer::GpuTimer> {
+        crate::timer::GpuTimer::new(self)
+    }
+
+    fn timer_begin(&mut self, timer: &mut crate::timer::GpuTimer) -> Result<(), GlesError> {
+        self.with_context(|_| timer.begin())
+    }
+
+    fn timer_end(
+        &mut self,
+        timer: &mut crate::timer::GpuTimer,
+        shown: bool,
+    ) -> Result<(), GlesError> {
+        self.with_context(|_| timer.end(shown))
+    }
+
+    fn timer_take(&mut self, timer: &mut crate::timer::GpuTimer) -> Option<(f64, f64)> {
+        self.with_context(|_| timer.take()).ok()
+    }
 
     fn shaders(&mut self, hdr: bool) -> Result<Rc<Shaders>, GlesError> {
         let made = if hdr {
@@ -277,6 +315,7 @@ impl Gfx for GlesRenderer {
         texture: &GlesTexture,
         place: Place,
         program: &GlesTexProgram,
+        _rows: Rows,
     ) -> Result<(), GlesError> {
         frame.render_texture_from_to(
             texture,

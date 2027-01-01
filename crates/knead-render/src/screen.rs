@@ -2,6 +2,7 @@
 
 use std::{collections::HashMap, os::fd::OwnedFd};
 
+use crate::vulkan::Vulkan;
 use anyhow::{Context, Result, anyhow, bail};
 use smithay::{
     backend::{
@@ -18,10 +19,7 @@ use smithay::{
         },
         egl::{EGLContext, EGLDevice, EGLDisplay},
         renderer::{
-            Bind, Color32F, ExportMem, ImportDma, ImportMemWl, Offscreen, Texture,
-            damage::OutputDamageTracker,
-            element::Id,
-            gles::{GlesRenderer, GlesTexProgram, GlesTexture},
+            Bind, Color32F, Texture, damage::OutputDamageTracker, element::Id, gles::GlesRenderer,
             utils::CommitCounter,
         },
     },
@@ -31,6 +29,7 @@ use smithay::{
             Device as ControlDevice, Mode as DrmMode, ModeFlags, ModeTypeFlags, connector, crtc,
             property,
         },
+        drm::node::NodeType,
         wayland_server::protocol::wl_shm,
     },
     utils::{DeviceFd, Physical, Point, Rectangle, Scale, Size, Transform},
@@ -39,9 +38,10 @@ use tracing::{info, warn};
 
 use crate::{
     colour::{HdrDisplay, HdrOutputMetadata, clear_to_hdr, parse_edid_hdr},
+    gfx::Gfx,
+    nested::Job,
     scene::{Drawable, Effects, Final, Item, Picture, SceneBuilder},
-    shaders::{Rows, Shaders},
-    timer::GpuTimer,
+    shaders::Rows,
     tint::{self, Matrix, Tint},
 };
 
@@ -99,7 +99,7 @@ pub enum Vary {
 }
 
 /// One screen, and the frames on their way to it.
-struct Head {
+struct Head<R: Gfx> {
     name: String,
     /// The main screen of the picture it shows.
     main: String,
@@ -113,23 +113,23 @@ struct Head {
     hdr_capable: bool,
     hdr: bool,
     /// Where an HDR picture is drawn before the PQ pass.
-    hdr_target: Option<HdrTarget>,
+    hdr_target: Option<HdrTarget<R>>,
     /// It missed the last picture, so it needs another.
     stale: bool,
     /// Set when the picture does not fill it or it is turned, so that the
     /// picture is drawn to one side first.
-    placed: Option<Placed>,
+    placed: Option<Placed<R>>,
 }
 
-struct HdrTarget {
-    texture: GlesTexture,
+struct HdrTarget<R: Gfx> {
+    texture: R::TextureId,
     damage: OutputDamageTracker,
     id: Id,
     commit: CommitCounter,
 }
 
-struct Placed {
-    texture: GlesTexture,
+struct Placed<R: Gfx> {
+    texture: R::TextureId,
     damage: OutputDamageTracker,
     turn: Transform,
     id: Id,
@@ -137,22 +137,58 @@ struct Placed {
 }
 
 /// A picture, and what is kept from one frame of it to the next.
-struct Shown {
+struct Shown<R: Gfx> {
     plan: Plan,
-    scene: SceneBuilder<GlesRenderer>,
+    scene: SceneBuilder<R>,
 }
 
-pub struct Screen {
+trait ScreenRenderer: Gfx {
+    fn create(fd: &DrmDeviceFd, gbm: &GbmDevice<DrmDeviceFd>) -> Result<(Self, Option<DrmNode>)>
+    where
+        Self: Sized;
+}
+
+impl ScreenRenderer for GlesRenderer {
+    fn create(_fd: &DrmDeviceFd, gbm: &GbmDevice<DrmDeviceFd>) -> Result<(Self, Option<DrmNode>)> {
+        // SAFETY: the card stays open for as long as `gbm` and its copies.
+        let display = unsafe { EGLDisplay::new(gbm.clone()) }?;
+        let card = EGLDevice::device_for_display(&display)?;
+        if card.is_software() {
+            warn!("drawing without a graphics chip, which will be slow");
+        }
+        let node = card.try_get_render_node().ok().flatten();
+        let context = EGLContext::new(&display)?;
+        // SAFETY: the context is new, and only used on this thread.
+        let renderer = unsafe { GlesRenderer::new(context) }?;
+        Ok((renderer, node))
+    }
+}
+
+impl ScreenRenderer for Vulkan {
+    fn create(fd: &DrmDeviceFd, _gbm: &GbmDevice<DrmDeviceFd>) -> Result<(Self, Option<DrmNode>)> {
+        let primary = DrmNode::from_file(fd).ok();
+        let node = primary.and_then(|node| {
+            node.node_with_type(NodeType::Render)
+                .and_then(|render| render.ok())
+                .or(Some(node))
+        });
+        let id = node.map(|node| node.dev_id());
+        let renderer = Vulkan::new(id).context("could not use Vulkan on this screen")?;
+        Ok((renderer, node))
+    }
+}
+
+pub(crate) struct ScreenOf<R: Gfx> {
     device: DrmDevice,
     gbm: GbmDevice<DrmDeviceFd>,
     /// Before the renderer, which their buffers belong to.
-    heads: Vec<Head>,
-    shown: Vec<Shown>,
+    heads: Vec<Head<R>>,
+    shown: Vec<Shown<R>>,
     effects: Effects,
-    renderer: GlesRenderer,
+    renderer: R,
     /// Linear BT.2020 to HDR10 PQ, made when first needed.
-    final_program: Option<GlesTexProgram>,
-    timer: Option<GpuTimer>,
+    final_program: Option<R::Final>,
+    timer: Option<R::Timer>,
     node: Option<DrmNode>,
     active: bool,
     /// How the colours of each picture are changed, for night light.
@@ -345,37 +381,21 @@ fn describe(card: &impl smithay::reexports::drm::control::Device, info: &connect
     }
 }
 
-impl Screen {
+impl<R: Gfx> ScreenOf<R> {
     /// `fd` is the graphics card, opened through the login session. `plan` is
     /// asked what to do with the screens that are plugged in.
-    pub fn open(
-        fd: OwnedFd,
-        plans: impl FnOnce(&[Found]) -> Vec<Plan>,
-    ) -> Result<(Self, DrmDeviceNotifier)> {
-        let fd = DrmDeviceFd::new(DeviceFd::from(fd));
+    fn open_with_plans(fd: DrmDeviceFd, plans: Vec<Plan>) -> Result<(Self, DrmDeviceNotifier)>
+    where
+        R: ScreenRenderer,
+    {
         let infos = plugged_in(&fd)?;
-        let plans = plans(
-            &infos
-                .iter()
-                .map(|info| describe(&fd, info))
-                .collect::<Vec<_>>(),
-        );
         let keep = is_set_up(&fd, &infos, &plans);
         info!(keep, "opening the screens");
         let (device, notifier) =
             DrmDevice::new(fd.clone(), !keep).context("could not use the graphics card")?;
-        let gbm = GbmDevice::new(fd)?;
-        // SAFETY: the card stays open for as long as `gbm` and its copies.
-        let display = unsafe { EGLDisplay::new(gbm.clone()) }?;
-        let card = EGLDevice::device_for_display(&display)?;
-        if card.is_software() {
-            warn!("drawing without a graphics chip, which will be slow");
-        }
-        let node = card.try_get_render_node().ok().flatten();
-        let context = EGLContext::new(&display)?;
-        // SAFETY: the context is new, and only used on this thread.
-        let mut renderer = unsafe { GlesRenderer::new(context) }?;
-        let timer = GpuTimer::new(&mut renderer);
+        let gbm = GbmDevice::new(fd.clone())?;
+        let (mut renderer, node) = R::create(&fd, &gbm)?;
+        let timer = renderer.new_timer();
         let mut screen = Self {
             device,
             gbm,
@@ -460,7 +480,7 @@ impl Screen {
                     scene
                 }
             };
-            self.shown.push(Shown { plan, scene });
+            self.shown.push(Shown::<R> { plan, scene });
         }
         let infos = plugged_in(&self.device)?;
         self.arrange(&infos);
@@ -476,7 +496,7 @@ impl Screen {
     fn arrange(&mut self, infos: &[connector::Info]) {
         let plans: Vec<Plan> = self.shown.iter().map(|s| s.plan.clone()).collect();
         let named = |name: &str| infos.iter().find(|i| name_of(i) == name);
-        let wanted = |h: &Head| {
+        let wanted = |h: &Head<R>| {
             let mut all = plans.iter().flat_map(|p| &p.screens);
             all.any(|w| w.name == h.name) && named(&h.name).is_some()
         };
@@ -555,7 +575,7 @@ impl Screen {
                 compositor.format(),
                 Fourcc::Abgr2101010 | Fourcc::Xbgr2101010
             );
-            let mut head = Head {
+            let mut head = Head::<R> {
                 name: wanted.name.clone(),
                 main: plan.main.clone(),
                 mode,
@@ -592,13 +612,11 @@ impl Screen {
         Ok(())
     }
 
-    fn place(&mut self, plan: &Plan, turn: Transform) -> Result<Placed> {
+    fn place(&mut self, plan: &Plan, turn: Transform) -> Result<Placed<R>> {
         let (w, h) = plan.picture;
         let (w, h) = (i32::from(w), i32::from(h));
-        Ok(Placed {
-            texture: self
-                .renderer
-                .create_buffer(Fourcc::Abgr8888, (w, h).into())?,
+        Ok(Placed::<R> {
+            texture: self.renderer.canvas(Fourcc::Abgr8888, (w, h).into())?,
             damage: OutputDamageTracker::new((w, h), plan.scale, Transform::Normal),
             turn,
             id: Id::new(),
@@ -635,7 +653,7 @@ impl Screen {
         // Overlay planes save little here, and some drivers get them wrong.
         let mut planes = self.device.planes(&crtc)?;
         planes.overlay.clear();
-        let formats = self.renderer.egl_context().dmabuf_render_formats().clone();
+        let formats = Bind::<Dmabuf>::supported_formats(&self.renderer).unwrap_or_default();
         let flags = GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT;
         Compositor::new(
             source,
@@ -709,7 +727,7 @@ impl Screen {
     /// Whether a frame of a picture can be drawn now, on any screen. If not,
     /// [`Self::presented`] or [`Self::resume`] will come first.
     pub fn ready(&self, main: &str) -> bool {
-        let free = |h: &Head| h.main == main && !h.pending;
+        let free = |h: &Head<R>| h.main == main && !h.pending;
         self.active && !self.dark && self.heads.iter().any(free)
     }
 
@@ -720,7 +738,7 @@ impl Screen {
 
     /// A screen still shows an older picture than others that mirror it.
     pub fn behind(&self, main: &str) -> bool {
-        let late = |h: &Head| h.main == main && h.stale;
+        let late = |h: &Head<R>| h.main == main && h.stale;
         self.active && !self.dark && self.heads.iter().any(late)
     }
 
@@ -746,7 +764,7 @@ impl Screen {
         name: Option<&str>,
         at: impl Fn(PixelSize) -> (f64, f64),
     ) -> Option<(&str, (f64, f64))> {
-        let built_in = |h: &&Head| ["eDP", "LVDS", "DSI"].iter().any(|p| h.name.starts_with(p));
+        let built_in = |h: &&Head<R>| ["eDP", "LVDS", "DSI"].iter().any(|p| h.name.starts_with(p));
         let named = self.heads.iter().find(|h| Some(h.name.as_str()) == name);
         let head = named
             .or_else(|| self.heads.iter().find(built_in))
@@ -853,24 +871,28 @@ impl Screen {
         }
     }
 
-    pub(crate) fn scenes(
-        &mut self,
-    ) -> impl Iterator<Item = (&str, &mut SceneBuilder<GlesRenderer>)> {
+    pub(crate) fn scenes(&mut self) -> impl Iterator<Item = (&str, &mut SceneBuilder<R>)> {
         let shown = self.shown.iter_mut();
         shown.map(|s| (s.plan.main.as_str(), &mut s.scene))
     }
 
-    pub(crate) fn workshop(
-        &mut self,
-        main: &str,
-    ) -> Option<(&mut GlesRenderer, &mut SceneBuilder<GlesRenderer>)> {
+    pub(crate) fn workshop(&mut self, main: &str) -> Option<(&mut R, &mut SceneBuilder<R>)> {
         let shown = self.shown.iter_mut().find(|s| s.plan.main == main)?;
         Some((&mut self.renderer, &mut shown.scene))
     }
 
+    pub(crate) fn work<T>(&mut self, main: &str, job: impl Job<T>) -> Option<T> {
+        let (renderer, scene) = self.workshop(main)?;
+        Some(job.run(renderer, scene))
+    }
+
+    pub(crate) fn blurs(&mut self) -> u64 {
+        self.scenes().map(|(_, scene)| scene.blurs()).sum()
+    }
+
     pub fn take_gpu_times(&mut self) -> Option<(f64, f64)> {
         let timer = self.timer.as_mut()?;
-        self.renderer.with_context(|_| timer.take()).ok()
+        self.renderer.timer_take(timer)
     }
 
     pub fn shm_formats(&self) -> Vec<wl_shm::Format> {
@@ -908,14 +930,14 @@ impl Screen {
         };
         let hdr = self.heads.iter().any(|h| h.main == main && h.hdr);
         if hdr && self.final_program.is_none() {
-            self.final_program = Some(Shaders::compile_final(&mut self.renderer)?);
+            self.final_program = Some(self.renderer.final_shader()?);
         }
         let mut elements = shown
             .scene
             .build(&mut self.renderer, items, scale, size, ROWS, hdr);
         if let Some(tint) = self.drawn_tints.get(main) {
             // Under the pointer, which the graphics chip adds by itself.
-            let pointer = |e: &Drawable<GlesRenderer>| matches!(e, Drawable::Pointer(_));
+            let pointer = |e: &Drawable<R>| matches!(e, Drawable::Pointer(_));
             let at = elements.iter().take_while(|e| pointer(e)).count();
             elements.insert(at, Drawable::Tint(tint.over(size)));
         }
@@ -963,19 +985,18 @@ impl Screen {
             .scene
             .build(renderer, &items, scale, size, ROWS, false);
         let area = (size.w, size.h).into();
-        let mut texture: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, area)?;
-        let mut target = renderer.bind(&mut texture)?;
+        let mut texture: R::TextureId = renderer.canvas(Fourcc::Abgr8888, area)?;
+        let mut target = renderer.onto(&mut texture)?;
         OutputDamageTracker::new(size, scale, Transform::Normal)
             .render_output(renderer, &mut target, 0, &elements, clear)
             .map_err(|e| anyhow!("drawing failed: {e}"))?;
         let region = Rectangle::from_size(area);
-        let copy = renderer.copy_framebuffer(&target, region, Fourcc::Argb8888)?;
-        Ok(renderer.map_texture(&copy)?.to_vec())
+        Ok(renderer.pixels(&target, region)?)
     }
 }
 
 /// The next desktop starts with plain colours.
-impl Drop for Screen {
+impl<R: Gfx> Drop for ScreenOf<R> {
     fn drop(&mut self) {
         if !self.tints.is_empty() {
             self.set_tints(HashMap::new());
@@ -983,7 +1004,7 @@ impl Drop for Screen {
     }
 }
 
-impl Head {
+impl<R: Gfx> Head<R> {
     fn use_vary(&mut self, full: bool) {
         let wanted = match self.vary {
             Vary::Never => false,
@@ -1017,23 +1038,23 @@ impl Head {
     #[allow(clippy::too_many_arguments)]
     fn draw(
         &mut self,
-        renderer: &mut GlesRenderer,
-        elements: &[Drawable<GlesRenderer>],
-        mut timer: Option<&mut GpuTimer>,
+        renderer: &mut R,
+        elements: &[Drawable<R>],
+        mut timer: Option<&mut R::Timer>,
         clear: [f32; 4],
         scale: f64,
-        final_program: Option<&GlesTexProgram>,
+        final_program: Option<&R::Final>,
     ) -> Result<bool> {
         let (w, h) = self.mode.size();
         let (wi, hi) = (i32::from(w), i32::from(h));
         let hdr = self.hdr && self.placed.is_none();
         let hdr_out;
         let middle;
-        let (drawn, left_out): (&[Drawable<GlesRenderer>], Color32F) = if hdr {
+        let (drawn, left_out): (&[Drawable<R>], Color32F) = if hdr {
             let program = final_program.context("no HDR shader")?;
             if self.hdr_target.is_none() {
-                self.hdr_target = Some(HdrTarget {
-                    texture: renderer.create_buffer(Fourcc::Abgr16161616f, (wi, hi).into())?,
+                self.hdr_target = Some(HdrTarget::<R> {
+                    texture: renderer.canvas(Fourcc::Abgr16161616f, (wi, hi).into())?,
                     damage: OutputDamageTracker::new(
                         (wi, hi),
                         Scale::from(scale),
@@ -1045,10 +1066,10 @@ impl Head {
             }
             let target = self.hdr_target.as_mut().expect("just made");
             if let Some(timer) = &mut timer {
-                renderer.with_context(|_| timer.begin())?;
+                renderer.timer_begin(timer)?;
             }
             let changed = {
-                let mut bound = renderer.bind(&mut target.texture)?;
+                let mut bound = renderer.onto(&mut target.texture)?;
                 let age = if self.stale {
                     0
                 } else {
@@ -1069,6 +1090,7 @@ impl Head {
                 texture: target.texture.clone(),
                 area: Rectangle::from_size((wi, hi).into()),
                 program: program.clone(),
+                rows: ROWS,
             })];
             (&hdr_out[..], Color32F::BLACK)
         } else {
@@ -1077,7 +1099,7 @@ impl Head {
                 None => Vec::new(),
             };
             if let Some(timer) = &mut timer {
-                renderer.with_context(|_| timer.begin())?;
+                renderer.timer_begin(timer)?;
             }
             if self.placed.is_some() {
                 (&middle[..], Color32F::BLACK)
@@ -1101,7 +1123,7 @@ impl Head {
             !frame.is_empty
         };
         if let Some(timer) = &mut timer {
-            renderer.with_context(|_| timer.end(changed))?;
+            renderer.timer_end(timer, changed)?;
         }
         if changed {
             self.compositor
@@ -1130,17 +1152,17 @@ fn in_picture(
     (within(at.x, picture.0), within(at.y, picture.1))
 }
 
-impl Placed {
+impl<R: Gfx> Placed<R> {
     /// Draw the picture to one side, to go in the middle of a larger screen.
     fn draw(
         &mut self,
-        renderer: &mut GlesRenderer,
-        elements: &[Drawable<GlesRenderer>],
+        renderer: &mut R,
+        elements: &[Drawable<R>],
         (w, h): (i32, i32),
         clear: [f32; 4],
-    ) -> Result<Drawable<GlesRenderer>> {
+    ) -> Result<Drawable<R>> {
         let changed = {
-            let mut target = renderer.bind(&mut self.texture)?;
+            let mut target = renderer.onto(&mut self.texture)?;
             let age = usize::from(self.commit != CommitCounter::default());
             self.damage
                 .render_output(renderer, &mut target, age, elements, clear)
@@ -1165,6 +1187,185 @@ impl Placed {
             alpha: 1.0,
             fx: None,
         }))
+    }
+}
+
+/// A real screen drawn with OpenGL ES or Vulkan.
+#[allow(private_interfaces)]
+pub enum Screen {
+    Gles(Box<ScreenOf<GlesRenderer>>),
+    Vulkan(Box<ScreenOf<Vulkan>>),
+}
+
+macro_rules! on_screen {
+    ($self:expr, $screen:ident => $body:expr) => {
+        match $self {
+            Screen::Gles($screen) => $body,
+            Screen::Vulkan($screen) => $body,
+        }
+    };
+}
+
+impl Screen {
+    pub fn open(
+        fd: OwnedFd,
+        plans: impl FnOnce(&[Found]) -> Vec<Plan>,
+    ) -> Result<(Self, DrmDeviceNotifier)> {
+        let fd = DrmDeviceFd::new(DeviceFd::from(fd));
+        let infos = plugged_in(&fd)?;
+        let plans = plans(
+            &infos
+                .iter()
+                .map(|info| describe(&fd, info))
+                .collect::<Vec<_>>(),
+        );
+        if std::env::var("KNEAD_RENDERER")
+            .map(|value| value == "vulkan")
+            .unwrap_or(false)
+        {
+            match ScreenOf::<Vulkan>::open_with_plans(fd.clone(), plans.clone()) {
+                Ok((screen, notifier)) => {
+                    return Ok((Screen::Vulkan(Box::new(screen)), notifier));
+                }
+                Err(error) => warn!("Vulkan screen failed, using OpenGL ES: {error:#}"),
+            }
+        }
+        let (screen, notifier) = ScreenOf::<GlesRenderer>::open_with_plans(fd, plans)?;
+        Ok((Screen::Gles(Box::new(screen)), notifier))
+    }
+
+    pub fn output(&self, main: &str) -> Output {
+        on_screen!(self, screen => screen.output(main))
+    }
+
+    pub fn found(&self) -> Result<Vec<Found>> {
+        on_screen!(self, screen => screen.found())
+    }
+
+    pub fn pictures(&self) -> Vec<String> {
+        on_screen!(self, screen => screen.pictures())
+    }
+
+    pub fn use_plans(&mut self, plans: Vec<Plan>) -> Result<bool> {
+        on_screen!(self, screen => screen.use_plans(plans))
+    }
+
+    pub fn unplug_all(&mut self) {
+        on_screen!(self, screen => screen.unplug_all())
+    }
+
+    pub fn mode(&self, main: &str) -> Mode {
+        on_screen!(self, screen => screen.mode(main))
+    }
+
+    pub fn scale(&self, main: &str) -> f64 {
+        on_screen!(self, screen => screen.scale(main))
+    }
+
+    pub fn hdr_on(&self, name: &str) -> bool {
+        on_screen!(self, screen => screen.hdr_on(name))
+    }
+
+    pub fn any_hdr(&self) -> bool {
+        on_screen!(self, screen => screen.any_hdr())
+    }
+
+    pub fn hdr_display_of(&self, name: &str) -> Option<HdrDisplay> {
+        on_screen!(self, screen => screen.hdr_display_of(name))
+    }
+
+    pub fn hdr_display(&self) -> Option<HdrDisplay> {
+        on_screen!(self, screen => screen.hdr_display())
+    }
+
+    pub fn ready(&self, main: &str) -> bool {
+        on_screen!(self, screen => screen.ready(main))
+    }
+
+    pub fn busy(&self) -> bool {
+        on_screen!(self, screen => screen.busy())
+    }
+
+    pub fn behind(&self, main: &str) -> bool {
+        on_screen!(self, screen => screen.behind(main))
+    }
+
+    pub fn presented(&mut self, crtc: crtc::Handle) -> Option<String> {
+        on_screen!(self, screen => screen.presented(crtc))
+    }
+
+    pub fn now(&self, name: &str) -> Option<(PixelSize, f64, &str)> {
+        on_screen!(self, screen => screen.now(name))
+    }
+
+    pub fn touched(
+        &self,
+        name: Option<&str>,
+        at: impl Fn(PixelSize) -> (f64, f64),
+    ) -> Option<(&str, (f64, f64))> {
+        on_screen!(self, screen => screen.touched(name, at))
+    }
+
+    pub fn set_dark(&mut self, dark: bool) {
+        on_screen!(self, screen => screen.set_dark(dark))
+    }
+
+    pub fn pause(&mut self) {
+        on_screen!(self, screen => screen.pause())
+    }
+
+    pub fn resume(&mut self) -> Result<()> {
+        on_screen!(self, screen => screen.resume())
+    }
+
+    pub fn set_full(&mut self, main: &str, full: bool) {
+        on_screen!(self, screen => screen.set_full(main, full))
+    }
+
+    pub fn varies(&self, name: &str) -> bool {
+        on_screen!(self, screen => screen.varies(name))
+    }
+
+    pub fn set_tints(&mut self, tints: HashMap<String, Matrix>) {
+        on_screen!(self, screen => screen.set_tints(tints))
+    }
+
+    pub fn set_effects(&mut self, effects: Effects) {
+        on_screen!(self, screen => screen.set_effects(effects))
+    }
+
+    pub fn take_gpu_times(&mut self) -> Option<(f64, f64)> {
+        on_screen!(self, screen => screen.take_gpu_times())
+    }
+
+    pub fn shm_formats(&self) -> Vec<wl_shm::Format> {
+        on_screen!(self, screen => screen.shm_formats())
+    }
+
+    pub fn dmabuf_formats(&mut self) -> (FormatSet, Option<u64>) {
+        on_screen!(self, screen => screen.dmabuf_formats())
+    }
+
+    pub fn import_dmabuf(&mut self, buffer: &Dmabuf) -> bool {
+        on_screen!(self, screen => screen.import_dmabuf(buffer))
+    }
+
+    pub fn draw(
+        &mut self,
+        main: &str,
+        items: &[Item],
+        scale: f64,
+        picture: Option<&mut Option<Vec<u8>>>,
+    ) -> Result<bool> {
+        on_screen!(self, screen => screen.draw(main, items, scale, picture))
+    }
+
+    pub(crate) fn work<T>(&mut self, main: &str, job: impl Job<T>) -> Option<T> {
+        on_screen!(self, screen => screen.work(main, job))
+    }
+
+    pub(crate) fn blurs(&mut self) -> u64 {
+        on_screen!(self, screen => screen.blurs())
     }
 }
 

@@ -277,6 +277,7 @@ impl GlesNested {
                 texture: picture_tex,
                 area: Rectangle::from_size((w, h).into()),
                 program,
+                rows,
             })];
             if let Some(timer) = &mut self.timer {
                 timer.begin();

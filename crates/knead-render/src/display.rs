@@ -117,10 +117,7 @@ impl Display {
     fn work<T>(&mut self, main: &str, job: impl Job<T>) -> Option<T> {
         match self {
             Self::Window(window) => Some(window.work(job)),
-            Self::Screen(screen) => {
-                let (renderer, scene) = screen.workshop(main)?;
-                Some(job.run(renderer, scene))
-            }
+            Self::Screen(screen) => screen.work(main, job),
             Self::Hidden(hidden) => Some(hidden.work(job)),
         }
     }
@@ -143,7 +140,7 @@ impl Display {
     pub fn blurs(&mut self) -> u64 {
         match self {
             Self::Window(window) => window.blurs(),
-            Self::Screen(screen) => screen.scenes().map(|(_, scene)| scene.blurs()).sum(),
+            Self::Screen(screen) => screen.blurs(),
             Self::Hidden(hidden) => hidden.blurs(),
         }
     }

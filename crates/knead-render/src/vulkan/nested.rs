@@ -112,7 +112,10 @@ impl VkNested {
         let age = if picture.is_some() { 0 } else { age };
         let hdr = self.hdr && picture.is_none();
         let renderer = self.backend.renderer();
-        let rows = Rows { sign: 1, offset: 0 };
+        let rows = Rows {
+            sign: -1,
+            offset: screen.h,
+        };
         let clear = self.scene.effects.clear;
         let elements = self.scene.build(renderer, items, scale, screen, rows, hdr);
         let failed = |e| anyhow!("drawing failed: {e}");
@@ -129,6 +132,7 @@ impl VkNested {
                 texture: light,
                 area: Rectangle::from_size(screen),
                 program: (),
+                rows,
             })];
             self.chain.guard(renderer);
             self.damage

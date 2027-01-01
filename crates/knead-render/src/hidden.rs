@@ -13,7 +13,7 @@ use smithay::{
             gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
         },
         egl::{EGLContext, EGLDevice, EGLDisplay},
-        renderer::{ImportDma, ImportMemWl, gles::GlesRenderer},
+        renderer::{Bind, gles::GlesRenderer},
     },
     reexports::wayland_server::protocol::wl_shm,
     utils::{Physical, Size},
@@ -21,9 +21,11 @@ use smithay::{
 
 use crate::{
     copy::{Target, copy},
+    gfx::Gfx,
     nested::Job,
     scene::{Effects, Item, SceneBuilder},
     shaders::Rows,
+    vulkan::Vulkan,
 };
 
 /// A picture in the memory of the GPU, for another thread to show. It is drawn
@@ -33,9 +35,15 @@ pub type Shared = Arc<Dmabuf>;
 /// One on show, one on its way, and one to draw in.
 const FRAMES: usize = 4;
 
-pub struct Hidden {
-    scene: SceneBuilder,
-    renderer: GlesRenderer,
+#[allow(private_interfaces)]
+pub enum Hidden {
+    Gles(Box<HiddenOf<GlesRenderer>>),
+    Vulkan(Box<HiddenOf<Vulkan>>),
+}
+
+struct HiddenOf<R: Gfx> {
+    scene: SceneBuilder<R>,
+    renderer: R,
     node: Option<u64>,
     path: Option<PathBuf>,
     frames: Vec<Shared>,
@@ -43,29 +51,39 @@ pub struct Hidden {
     scale: f64,
 }
 
+fn node_path(node: Option<u64>) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let node = node?;
+    for entry in std::fs::read_dir("/dev/dri").ok()? {
+        let entry = entry.ok()?;
+        let path = entry.path();
+        if path.file_name()?.to_str()?.starts_with("renderD")
+            && entry.metadata().ok()?.rdev() == node
+        {
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn wants_vulkan() -> bool {
+    std::env::var("KNEAD_RENDERER").is_ok_and(|v| v == "vulkan")
+}
+
 fn node_of(device: &EGLDevice) -> Option<u64> {
     let node = device.try_get_render_node().ok().flatten()?;
     Some(node.dev_id())
 }
 
-impl Hidden {
-    /// `node` is the graphics chip to use, or else the first one is. This must
-    /// be called on the thread that will draw.
-    pub fn open(node: Option<u64>, size: (i32, i32), scale: f64) -> Result<Self> {
-        let devices = EGLDevice::enumerate().context("could not look for a graphics chip")?;
-        let mut devices = devices.filter(|d| node_of(d).is_some());
-        let device = match node {
-            Some(_) => devices.find(|d| node_of(d) == node),
-            None => devices.next(),
-        };
-        let device = device.context("no graphics chip to draw with")?;
-        let node = node_of(&device);
-        let path = device.render_device_path().ok();
-        // SAFETY: the device is not tied to anything that could go away.
-        let display = unsafe { EGLDisplay::new(device) }?;
-        let context = EGLContext::new(&display)?;
-        // SAFETY: the context is new, and only used on this thread.
-        let mut renderer = unsafe { GlesRenderer::new(context) }?;
+impl<R: Gfx> HiddenOf<R> {
+    fn new_with(
+        renderer: R,
+        node: Option<u64>,
+        path: Option<PathBuf>,
+        size: (i32, i32),
+        scale: f64,
+    ) -> Result<Self> {
+        let mut renderer = renderer;
         let scene = SceneBuilder::new(&mut renderer).context("a shader did not compile")?;
         Ok(Self {
             scene,
@@ -122,7 +140,7 @@ impl Hidden {
             .context("the graphics chip has no path")?;
         let card = File::options().read(true).write(true).open(path)?;
         let mut maker = GbmAllocator::new(GbmDevice::new(card)?, GbmBufferFlags::RENDERING);
-        let formats = self.renderer.egl_context().dmabuf_render_formats();
+        let formats = Bind::<Dmabuf>::supported_formats(&self.renderer).unwrap_or_default();
         let ours = formats.iter().filter(|f| f.code == Fourcc::Xrgb8888);
         let modifiers: Vec<_> = ours.map(|f| f.modifier).collect();
         let (w, h) = (self.size.w as u32, self.size.h as u32);
@@ -205,12 +223,108 @@ impl Hidden {
     }
 }
 
+impl HiddenOf<GlesRenderer> {
+    fn open(node: Option<u64>, size: (i32, i32), scale: f64) -> Result<Self> {
+        let devices = EGLDevice::enumerate().context("could not look for a graphics chip")?;
+        let mut devices = devices.filter(|d| node_of(d).is_some());
+        let device = match node {
+            Some(_) => devices.find(|d| node_of(d) == node),
+            None => devices.next(),
+        };
+        let device = device.context("no graphics chip to draw with")?;
+        let node = node_of(&device);
+        let path = device.render_device_path().ok();
+        // SAFETY: the device is not tied to anything that could go away.
+        let display = unsafe { EGLDisplay::new(device) }?;
+        let context = EGLContext::new(&display)?;
+        // SAFETY: the context is new, and only used on this thread.
+        let renderer = unsafe { GlesRenderer::new(context) }?;
+        HiddenOf::new_with(renderer, node, path, size, scale)
+    }
+}
+
+impl HiddenOf<Vulkan> {
+    fn open(node: Option<u64>, size: (i32, i32), scale: f64) -> Result<Self> {
+        let renderer = Vulkan::new(node).context("could not start Vulkan")?;
+        let node = renderer.node().or(node);
+        let path = node_path(node);
+        HiddenOf::new_with(renderer, node, path, size, scale)
+    }
+}
+
+macro_rules! hidden {
+    ($self:expr, $h:ident => $e:expr) => {
+        match $self {
+            Hidden::Gles($h) => $e,
+            Hidden::Vulkan($h) => $e,
+        }
+    };
+}
+
+impl Hidden {
+    pub fn open(node: Option<u64>, size: (i32, i32), scale: f64) -> Result<Self> {
+        if wants_vulkan() {
+            match HiddenOf::<Vulkan>::open(node, size, scale) {
+                Ok(hidden) => return Ok(Self::Vulkan(Box::new(hidden))),
+                Err(error) => {
+                    tracing::warn!("vulkan hidden desktop failed, using OpenGL ES: {error:#}")
+                }
+            }
+        }
+        Ok(Self::Gles(Box::new(HiddenOf::<GlesRenderer>::open(
+            node, size, scale,
+        )?)))
+    }
+
+    pub fn size(&self) -> Size<i32, Physical> {
+        hidden!(self, h => h.size())
+    }
+    pub fn scale(&self) -> f64 {
+        hidden!(self, h => h.scale())
+    }
+    pub fn set_effects(&mut self, effects: Effects) {
+        hidden!(self, h => h.set_effects(effects))
+    }
+    pub(crate) fn work<T>(&mut self, job: impl Job<T>) -> T {
+        hidden!(self, h => h.work(job))
+    }
+    pub(crate) fn blurs(&mut self) -> u64 {
+        hidden!(self, h => h.blurs())
+    }
+    pub fn take_gpu_times(&mut self) -> Option<(f64, f64)> {
+        hidden!(self, h => h.take_gpu_times())
+    }
+    pub fn shm_formats(&self) -> Vec<wl_shm::Format> {
+        hidden!(self, h => h.shm_formats())
+    }
+    pub fn dmabuf_formats(&self) -> (FormatSet, Option<u64>) {
+        hidden!(self, h => h.dmabuf_formats())
+    }
+    pub fn import_dmabuf(&mut self, buffer: &Dmabuf) -> bool {
+        hidden!(self, h => h.import_dmabuf(buffer))
+    }
+    pub fn frame(&mut self, items: &[Item], scale: f64) -> Result<Option<Shared>> {
+        hidden!(self, h => h.frame(items, scale))
+    }
+    pub fn drop_frames(&mut self) {
+        hidden!(self, h => h.drop_frames())
+    }
+    pub fn draw(
+        &mut self,
+        items: &[Item],
+        scale: f64,
+        picture: Option<&mut Option<Vec<u8>>>,
+    ) -> Result<bool> {
+        hidden!(self, h => h.draw(items, scale, picture))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use smithay::utils::Rectangle;
 
     use super::*;
-    use crate::scene::{Mirror, Panel};
+    use crate::scene::{Border, Mirror, Panel};
 
     #[test]
     #[ignore = "needs a graphics chip"]
@@ -239,6 +353,37 @@ mod tests {
         for thread in threads {
             thread.join().unwrap();
         }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics chip"]
+    fn vulkan_matches_opengl_es() {
+        let items = [Item::Panel(Panel {
+            key: ("test", 0),
+            rect: Rectangle::new((0.0, 0.0).into(), (40.0, 48.0).into()),
+            radius: 10.0,
+            colour: [0.1, 0.4, 0.2, 0.8],
+            alpha: 0.8,
+            border: Some(Border {
+                width: 2.0,
+                colour: [1.0, 1.0, 1.0, 1.0],
+            }),
+            join: None,
+        })];
+        let mut gles = HiddenOf::<GlesRenderer>::open(None, (64, 48), 1.0).unwrap();
+        let mut vulkan = HiddenOf::<Vulkan>::open(None, (64, 48), 1.0).unwrap();
+        let mut a = None;
+        let mut b = None;
+        gles.draw(&items, 1.0, Some(&mut a)).unwrap();
+        vulkan.draw(&items, 1.0, Some(&mut b)).unwrap();
+        let (a, b) = (a.unwrap(), b.unwrap());
+        let worst = a
+            .iter()
+            .zip(&b)
+            .map(|(x, y)| x.abs_diff(*y))
+            .max()
+            .unwrap_or(0);
+        assert!(worst <= 2, "OpenGL ES and Vulkan differ by {worst}");
     }
 
     #[test]

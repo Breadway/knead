@@ -1,11 +1,16 @@
 # Experimental Vulkan renderer
 
-`KNEAD_RENDERER=vulkan` draws a nested window with Vulkan. The default is
-OpenGL ES, and real screens, with night light, always use it.
+`KNEAD_RENDERER=vulkan` draws nested windows, hidden desktops and real screens
+with Vulkan. OpenGL ES stays the default, and is used as a fallback when a
+Vulkan device or screen cannot be set up. Real screens, with night light, were
+previously OpenGL ES only; they now try Vulkan when asked and fall back to
+OpenGL ES on failure. The nodrm screen path and the hidden path share the same
+`Gfx` scene and `copy` code as nested windows.
 
-It needs Vulkan 1.3, a Wayland desktop around it, and the extensions listed in
-`vulkan/gpu.rs`. If something is missing Knead says so and stops, so that a
-measurement is never of the wrong renderer.
+It needs Vulkan 1.3, and the extensions listed in `vulkan/gpu.rs`. Nested
+windows need a Wayland desktop around Knead; real screens use the DRM device
+and its render node directly. If something is missing Knead says so and falls
+back to OpenGL ES for screens and hidden desktops.
 
 - `gfx.rs` is what the scene asks of either renderer. Elements, damage and
   opaque regions are the same code for both.

@@ -105,6 +105,7 @@ impl Push {
     fn shape(&mut self, shape: &Shape) {
         self.rect = floats(shape.rect);
         self.look[0] = shape.radius;
+        self.more[3] = if shape.rows.sign < 0 { 1.0 } else { 0.0 };
     }
 }
 
@@ -1065,7 +1066,6 @@ impl VkFrame<'_, '_> {
         push.place[3] = dst.size.h as f32;
         push.shift[2] = 2.0 / whole.width as f32;
         push.shift[3] = 2.0 / whole.height as f32;
-        push.more[3] = whole.height as f32;
         let parts = start..r.parts.len();
         r.draws.push(Draw {
             op,
@@ -1080,10 +1080,21 @@ impl VkFrame<'_, '_> {
 
     fn texture(
         &mut self,
+        op: (Op, bool, Mix),
+        texture: &VkTexture,
+        place: &Place,
+        fx: Option<&Fx>,
+    ) {
+        self.texture_rows(op, texture, place, fx, None);
+    }
+
+    fn texture_rows(
+        &mut self,
         (op, hdr, mix): (Op, bool, Mix),
         texture: &VkTexture,
         place: &Place,
         fx: Option<&Fx>,
+        rows: Option<Rows>,
     ) {
         if place.src.size.is_empty() || place.dst.is_empty() {
             return;
@@ -1094,6 +1105,8 @@ impl VkFrame<'_, '_> {
             push.shape(&fx.shape);
             push.look[2] = fx.dither;
             push.look[3] = fx.space.unwrap_or(0.0);
+        } else if let Some(rows) = rows {
+            push.more[3] = if rows.sign < 0 { 1.0 } else { 0.0 };
         }
         self.add((op, hdr, mix), push, place.dst, place.damage, Some(texture));
     }
@@ -1156,6 +1169,7 @@ impl VkFrame<'_, '_> {
 
         let mut new = turned(place, texture);
         new.look = [0.0, place.alpha, push.look[2], 0.0];
+        new.more[3] = push.more[3];
         let (kx, ky) = (push.turn[0], push.turn[3]);
         new.colour = [
             kx,
@@ -1590,6 +1604,27 @@ impl Gfx for Vulkan {
     /// Works it out by itself, in `VkFrame::merge`.
     type Merged = std::convert::Infallible;
     type Blurs = Rc<RefCell<Levels>>;
+    type Timer = ();
+
+    fn final_shader(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn new_timer(&mut self) -> Option<()> {
+        None
+    }
+
+    fn timer_begin(&mut self, _timer: &mut ()) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn timer_end(&mut self, _timer: &mut (), _shown: bool) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn timer_take(&mut self, _timer: &mut ()) -> Option<(f64, f64)> {
+        None
+    }
 
     fn shaders(&mut self, hdr: bool) -> Result<bool> {
         Ok(hdr)
@@ -1662,8 +1697,20 @@ impl Gfx for Vulkan {
         Ok(())
     }
 
-    fn last(frame: &mut VkFrame<'_, '_>, texture: &VkTexture, place: Place, (): &()) -> Result<()> {
-        frame.texture((Op::Final, false, Mix::Replace), texture, &place, None);
+    fn last(
+        frame: &mut VkFrame<'_, '_>,
+        texture: &VkTexture,
+        place: Place,
+        (): &(),
+        rows: Rows,
+    ) -> Result<()> {
+        frame.texture_rows(
+            (Op::Final, false, Mix::Replace),
+            texture,
+            &place,
+            None,
+            Some(rows),
+        );
         Ok(())
     }
 
@@ -1851,7 +1898,13 @@ mod tests {
 
         let mut frame = vk.render(&mut out, size, Transform::Normal)?;
         let whole = [Rectangle::from_size(size)];
-        Vulkan::last(&mut frame, &light, place(whole[0], &whole, 2.0), &())?;
+        Vulkan::last(
+            &mut frame,
+            &light,
+            place(whole[0], &whole, 2.0),
+            &(),
+            Rows { sign: 1, offset: 0 },
+        )?;
         let _ = frame.finish()?;
 
         let pixels = vk.pixels(&out, Rectangle::from_size((2, 2).into()))?;
@@ -1863,66 +1916,68 @@ mod tests {
         Ok(())
     }
 
-    /// The dither noise uses the rows OpenGL ES reads, from the bottom, so
-    /// that a blurred picture matches it pixel for pixel.
+    /// The dither noise uses the rows OpenGL ES reads, from the bottom for a
+    /// nested window and from the top for a DRM display.
     #[test]
     #[ignore = "needs a graphics card"]
     fn dither_noise_uses_the_opengl_es_rows() -> anyhow::Result<()> {
         let mut vk = Vulkan::new(None)?;
         let grey = [128u8, 128, 128, 255].repeat(16);
         let picture = vk.import_memory(&grey, Fourcc::Abgr8888, (4, 4).into(), false)?;
-        let mut out = vk.canvas(Fourcc::Abgr8888, (4, 4).into())?;
         let size = Size::from((4, 4));
         let whole = [Rectangle::from_size((4, 4).into())];
-        let place = Place {
-            src: Rectangle::from_size((4.0, 4.0).into()),
-            dst: whole[0],
-            damage: &whole,
-            transform: Transform::Normal,
-            alpha: 0.8,
-        };
-        let shape = Shape {
-            rect: whole[0],
-            radius: 0.0,
-            rows: Rows {
-                sign: -1,
-                offset: 4,
-            },
-        };
-        let fx = Fx {
-            shape,
-            space: None,
-            dither: 1.0,
-        };
-        let mut frame = vk.render(&mut out, size, Transform::Normal)?;
-        frame.texture(
-            (Op::Rounded, false, Mix::Replace),
-            &picture,
-            &place,
-            Some(&fx),
-        );
-        let _ = frame.finish()?;
-        let pixels = vk.pixels(&out, Rectangle::from_size((4, 4).into()))?;
         let noise = |x: f32, y: f32| {
             let a = (x * 0.06711056 + y * 0.00583715).fract();
             (52.982_918 * a).fract() - 0.5
         };
-        let mut off = 0;
-        for y in 0..4 {
-            for x in 0..4 {
-                let pixel = &pixels[4 * (y * 4 + x)..4 * (y * 4 + x) + 4];
-                let rows = 4.0 - (y as f32 + 0.5);
-                let n = noise(x as f32 + 0.5, rows);
-                let wanted = (128.0 * 0.8 + n * 0.8 + 0.5).floor() as u8;
-                assert_eq!(pixel[3], 204);
-                assert!(
-                    pixel[0].abs_diff(wanted) <= 1,
-                    "pixel {x},{y}: {pixel:?} is not {wanted}"
-                );
-                off += usize::from(pixel[0] != wanted);
+        for (sign, offset) in [(-1, 4), (1, 0)] {
+            let mut out = vk.canvas(Fourcc::Abgr8888, (4, 4).into())?;
+            let place = Place {
+                src: Rectangle::from_size((4.0, 4.0).into()),
+                dst: whole[0],
+                damage: &whole,
+                transform: Transform::Normal,
+                alpha: 0.8,
+            };
+            let fx = Fx {
+                shape: Shape {
+                    rect: whole[0],
+                    radius: 0.0,
+                    rows: Rows { sign, offset },
+                },
+                space: None,
+                dither: 1.0,
+            };
+            let mut frame = vk.render(&mut out, size, Transform::Normal)?;
+            frame.texture(
+                (Op::Rounded, false, Mix::Replace),
+                &picture,
+                &place,
+                Some(&fx),
+            );
+            let _ = frame.finish()?;
+            let pixels = vk.pixels(&out, Rectangle::from_size((4, 4).into()))?;
+            let mut off = 0;
+            for y in 0..4 {
+                for x in 0..4 {
+                    let pixel = &pixels[4 * (y * 4 + x)..4 * (y * 4 + x) + 4];
+                    let row = if sign < 0 {
+                        4.0 - (y as f32 + 0.5)
+                    } else {
+                        y as f32 + 0.5
+                    };
+                    let n = noise(x as f32 + 0.5, row);
+                    let wanted = (128.0 * 0.8 + n * 0.8 + 0.5).floor() as u8;
+                    assert_eq!(pixel[3], 204);
+                    assert!(
+                        pixel[0].abs_diff(wanted) <= 1,
+                        "sign {sign} pixel {x},{y}: {pixel:?} is not {wanted}"
+                    );
+                    off += usize::from(pixel[0] != wanted);
+                }
             }
+            assert!(off <= 1, "sign {sign}: {off} pixels round differently");
         }
-        assert!(off <= 1, "{off} pixels round differently");
         Ok(())
     }
 }

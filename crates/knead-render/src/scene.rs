@@ -337,6 +337,7 @@ pub(crate) struct Final<R: Gfx> {
     pub texture: TextureOf<R>,
     pub area: Rectangle<i32, Physical>,
     pub program: R::Final,
+    pub rows: Rows,
 }
 
 impl<R: Gfx> Element for Final<R> {
@@ -378,7 +379,7 @@ impl<R: Gfx> RenderElement<R> for Final<R> {
             transform: Transform::Normal,
             alpha: 1.0,
         };
-        R::last(frame, &self.texture, place, &self.program)
+        R::last(frame, &self.texture, place, &self.program, self.rows)
     }
 }
 
