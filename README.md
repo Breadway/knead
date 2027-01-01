@@ -377,7 +377,15 @@ crash, but not after a normal exit. Set `KNEAD_KEEP` to 1 or 0 to choose.
 
 - Apps lose their connection when Knead crashes, so they close, and anything
   unsaved in them is lost. Knead opens them again, on the same workspaces and in
-  the same places. Windows that take over 30 seconds are no longer waited for.
+  the same places, after starting the shell and the login services. Windows
+  that take over 30 seconds are no longer waited for.
+- Bread apps that restore everything without arguments (`breadcalc`,
+  `breadedit`, `breadweb`) come back with what they had open. Knead starts them
+  with no arguments, in the same folder, so their saved state is what returns.
+  Every app that is opened again gets `KNEAD_RESUME=1`, so it can tell that it
+  came back after a crash. Apps that pick what to show from their arguments,
+  such as `breadbin FOLDER` or `breadcode --session ID`, are opened with their
+  old command line as a best effort; `breadcode` also brings back its kept tabs.
 - If the screen was locked it comes back locked, and shows nothing until the lock
   screen is there.
 - After three crashes close together, apps are not opened again. After four,

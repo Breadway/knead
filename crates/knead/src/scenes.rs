@@ -1,7 +1,10 @@
 //! Saves how a workspace is arranged, and brings it back. Whoever asked keeps
 //! the result: Knead does not store scenes itself.
 
-use std::time::{Duration, Instant};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use knead_core::{WindowId, layout::Layout};
 use knead_ipc::{Scene, SceneWindow};
@@ -12,6 +15,11 @@ use crate::state::Knead;
 /// Windows that take longer than this to open are no longer waited for.
 const PATIENCE: Duration = Duration::from_secs(30);
 
+/// Bread apps that restore everything when started with no arguments. They are
+/// opened once, so their saved state wins over the arguments of their first
+/// start.
+const RESUMES: [&str; 3] = ["breadcalc", "breadedit", "breadweb"];
+
 pub struct Restoring {
     scene: Scene,
     screen: String,
@@ -20,6 +28,8 @@ pub struct Restoring {
     begun: Instant,
     /// Leave the user on the workspace they are looking at.
     quiet: bool,
+    /// Wait for the shell and the login services to start first.
+    waiting: bool,
 }
 
 impl Knead {
@@ -89,21 +99,23 @@ impl Knead {
             return Err("a scene needs between 1 and 32 windows".into());
         }
         let workspace = self.world.empty_workspace();
-        self.open_apps(&scene, workspace);
+        let screen = self.output.name();
+        self.open_apps(&scene, workspace, &screen, false);
         self.restoring.push(Restoring {
             slots: vec![None; scene.windows.len()],
             scene,
-            screen: self.output.name(),
+            screen,
             workspace,
             begun: Instant::now(),
             quiet: false,
+            waiting: false,
         });
         self.changed();
         self.refocus();
         Ok(())
     }
 
-    fn open_apps(&mut self, scene: &Scene, workspace: u64) {
+    fn open_apps(&self, scene: &Scene, workspace: u64, screen: &str, resume: bool) {
         for (slot, window) in scene.windows.iter().enumerate() {
             if window.command.is_empty() {
                 continue;
@@ -117,9 +129,14 @@ impl Knead {
             .map(Into::into)
             .to_vec();
             command.push(window.folder.clone());
-            command.push(ticket(&self.output.name(), workspace, slot));
+            command.push(ticket(screen, workspace, slot));
             command.extend(window.command.iter().cloned());
-            self.spawn(&command);
+            let envs: &[(&str, &str)] = if resume {
+                &[(crate::keeper::RESUME, "1")]
+            } else {
+                &[]
+            };
+            self.spawn_with(&command, envs);
         }
     }
 
@@ -134,26 +151,54 @@ impl Knead {
         if let Some(workspace) = shown.and_then(|n| workspaces.get(n)) {
             self.world.show_at_once(*workspace);
         }
+        let screen = self.output.name();
         // An app with several windows opens them itself, or only the first.
         let mut opened: Vec<Vec<String>> = Vec::new();
         for (mut scene, workspace) in scenes.into_iter().zip(workspaces) {
             for window in &mut scene.windows {
-                if opened.contains(&window.command) && !is_terminal(&window.app) {
-                    window.command.clear();
-                }
-                opened.push(window.command.clone());
+                bring_back(window, &mut opened);
             }
-            self.open_apps(&scene, workspace);
             self.restoring.push(Restoring {
                 slots: vec![None; scene.windows.len()],
                 scene,
-                screen: self.output.name(),
+                screen: screen.clone(),
                 workspace,
                 begun: Instant::now(),
                 quiet: true,
+                waiting: true,
             });
         }
         self.changed();
+    }
+
+    /// The command lines of the apps that will open after a crash, as `/proc`
+    /// shows them.
+    pub fn opening_commands(&self) -> impl Iterator<Item = String> + '_ {
+        self.restoring
+            .iter()
+            .filter(|restoring| restoring.waiting)
+            .flat_map(|restoring| command_lines(&restoring.scene))
+    }
+
+    /// Open the apps that were open before a crash. They wait until the shell
+    /// and the login services are starting, since they talk to them.
+    pub fn open_reopened(&mut self) {
+        let mut opening = Vec::new();
+        for restoring in &mut self.restoring {
+            if !std::mem::take(&mut restoring.waiting) {
+                continue;
+            }
+            opening.push((
+                restoring.screen.clone(),
+                restoring.workspace,
+                restoring.scene.clone(),
+            ));
+        }
+        for (screen, workspace, scene) in opening {
+            self.on(&screen, |state| {
+                state.open_apps(&scene, workspace, &screen, true);
+            });
+        }
     }
 
     /// A window opened. If a scene is waiting for it, put it in its place.
@@ -197,6 +242,46 @@ impl Knead {
     }
 }
 
+/// Whether an app brings back its own open work when started with no arguments.
+fn resumes_itself(window: &SceneWindow) -> bool {
+    let Some(program) = window.command.first() else {
+        return false;
+    };
+    let name = Path::new(program)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(program);
+    RESUMES.contains(&name)
+}
+
+/// The command lines of a scene's apps, as `/proc` shows them.
+fn command_lines(scene: &Scene) -> impl Iterator<Item = String> + '_ {
+    scene
+        .windows
+        .iter()
+        .filter(|window| !window.command.is_empty())
+        .map(|window| window.command.join(" "))
+}
+
+/// Change a window's command for coming back after a crash, and leave out
+/// anything that already has an app coming back.
+fn bring_back(window: &mut SceneWindow, opened: &mut Vec<Vec<String>>) {
+    if window.command.is_empty() {
+        return;
+    }
+    let command = if resumes_itself(window) {
+        vec![window.command[0].clone()]
+    } else {
+        window.command.clone()
+    };
+    if !is_terminal(&window.app) && opened.contains(&command) {
+        window.command.clear();
+        return;
+    }
+    opened.push(command.clone());
+    window.command = command;
+}
+
 /// Tells a window that was opened again which place it had.
 fn ticket(screen: &str, workspace: u64, slot: usize) -> String {
     format!("{}:{screen}:{workspace}:{slot}", std::process::id())
@@ -212,4 +297,96 @@ fn ticket_of(process: i32) -> Option<String> {
 /// Every terminal window is worth opening, even if they look the same.
 fn is_terminal(app: &str) -> bool {
     ["kitty", "foot", "Alacritty", "org.wezfurlong.wezterm"].contains(&app)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn window(app: &str, command: &[&str]) -> SceneWindow {
+        SceneWindow {
+            app: app.into(),
+            title: String::new(),
+            command: command.iter().map(|word| (*word).into()).collect(),
+            folder: String::new(),
+        }
+    }
+
+    #[test]
+    fn bread_apps_that_keep_their_state_start_fresh() {
+        for (app, program) in [
+            ("breadcalc", "/usr/bin/breadcalc"),
+            ("breadedit", "/usr/bin/breadedit"),
+            ("breadweb", "/usr/bin/breadweb"),
+        ] {
+            let mut one = window(app, &[program, "some-argument"]);
+            let mut opened = Vec::new();
+            bring_back(&mut one, &mut opened);
+            assert_eq!(one.command, [program]);
+        }
+    }
+
+    #[test]
+    fn other_apps_keep_their_command() {
+        for command in [
+            ["/usr/bin/breadbin", "/home/me"].as_slice(),
+            ["/usr/bin/breadcode", "--session", "ses_1"].as_slice(),
+        ] {
+            let mut one = window("other", command);
+            let mut opened = Vec::new();
+            bring_back(&mut one, &mut opened);
+            assert_eq!(one.command, command);
+        }
+    }
+
+    #[test]
+    fn a_resumed_app_opens_only_once() {
+        let mut all = [
+            window("breadweb", &["breadweb", "https://one.test"]),
+            window("breadweb", &["breadweb", "https://two.test"]),
+        ];
+        let mut opened = Vec::new();
+        for one in &mut all {
+            bring_back(one, &mut opened);
+        }
+        assert_eq!(all[0].command, ["breadweb"]);
+        assert!(all[1].command.is_empty());
+    }
+
+    #[test]
+    fn every_terminal_window_still_opens() {
+        let mut all = [
+            window("kitty", &["kitty", "--title", "one", "sleep", "600"]),
+            window("kitty", &["kitty", "--title", "one", "sleep", "600"]),
+        ];
+        let mut opened = Vec::new();
+        for one in &mut all {
+            bring_back(one, &mut opened);
+        }
+        assert_eq!(all[0].command, all[1].command);
+        assert_eq!(all[0].command.len(), 5);
+    }
+
+    #[test]
+    fn an_app_without_a_command_is_left_as_it_is() {
+        let mut one = window("breadweb", &[]);
+        let mut opened = Vec::new();
+        bring_back(&mut one, &mut opened);
+        assert!(one.command.is_empty());
+        assert!(opened.is_empty());
+    }
+
+    #[test]
+    fn an_app_waiting_to_open_is_known_by_the_command_it_will_have() {
+        let mut one = window("breadweb", &["breadweb", "https://one.test"]);
+        let mut opened = Vec::new();
+        bring_back(&mut one, &mut opened);
+        let scene = Scene {
+            name: String::new(),
+            windows: vec![one, window("breadbin", &[])],
+            layout: Layout::default(),
+        };
+        let lines: Vec<String> = command_lines(&scene).collect();
+        assert_eq!(lines, ["breadweb"]);
+    }
 }

@@ -203,6 +203,7 @@ fn run(command: &[String], limit: Option<Duration>) -> Result<ExitCode> {
     state.restore_names();
     state.start_shell();
     state.autostart();
+    state.open_reopened();
     if let Some(wait) = limit {
         state.warn_before_end(wait);
     }

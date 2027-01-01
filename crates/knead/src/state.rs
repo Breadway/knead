@@ -993,6 +993,11 @@ impl Knead {
     }
 
     pub fn spawn(&self, command: &[String]) {
+        self.spawn_with(command, &[]);
+    }
+
+    /// Start a program, telling it something that is only for it.
+    pub fn spawn_with(&self, command: &[String], envs: &[(&str, &str)]) {
         if self.login {
             warn!("not started before logging in: {command:?}");
             return;
@@ -1004,6 +1009,7 @@ impl Knead {
             .args(command)
             .envs(self.pointer_for_apps())
             .envs(self.env_for_apps())
+            .envs(envs.iter().copied())
             .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
             .stdin(Stdio::null())
             .status();

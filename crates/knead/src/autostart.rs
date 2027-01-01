@@ -65,7 +65,10 @@ impl Knead {
                     commands.retain(|c| c.trim() == "hypridle");
                 }
                 if crate::keeper::recovering() {
-                    let running = running();
+                    // The apps from before the crash open after this, so they
+                    // are not in /proc yet.
+                    let mut running = running();
+                    running.extend(self.opening_commands());
                     commands.retain(|c| !running.iter().any(|r| is_running(c, r)));
                 }
                 info!(started = commands.len(), ?left_out, "autostart");
