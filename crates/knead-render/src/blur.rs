@@ -22,8 +22,9 @@ use smithay::{
     },
     utils::{Buffer, Physical, Rectangle, Scale, Size, Transform, user_data::UserDataMap},
 };
+use tracing::warn;
 
-use crate::shaders::{Rows, Shape};
+use crate::shaders::{Rows, Shaders, Shape};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Blur {
@@ -82,6 +83,8 @@ pub(crate) struct Pipeline {
     up: Pass,
     framebuffer: u32,
     levels: Vec<GlesTexture>,
+    /// Draws a window together with its blur. Not for HDR.
+    merged: Option<GlesTexProgram>,
     /// Whether the textures hold linear HDR light rather than sRGB.
     pub hdr: bool,
     /// Blurs made so far.
@@ -134,6 +137,13 @@ impl Pipeline {
         if !renderer.capabilities().contains(&Capability::Blit) {
             bail!("blur needs OpenGL ES 3");
         }
+        let merged = if hdr {
+            None
+        } else {
+            let made = Shaders::compile_merged(renderer);
+            made.inspect_err(|e| warn!("blur takes a little longer: {e}"))
+                .ok()
+        };
         let gl = renderer.with_context(|gl| gl.clone())?;
         // SAFETY: `with_context` left this renderer's context current.
         let (down, up, framebuffer) = unsafe {
@@ -147,6 +157,7 @@ impl Pipeline {
             up,
             framebuffer,
             levels: Vec::new(),
+            merged,
             hdr,
             made: 0,
         })))
@@ -270,6 +281,18 @@ unsafe fn attach(gl: &ffi::Gles2, texture: &GlesTexture) {
     }
 }
 
+/// For the texture that is bound.
+unsafe fn sample_smoothly(gl: &ffi::Gles2) {
+    for (name, value) in [
+        (ffi::TEXTURE_MIN_FILTER, ffi::LINEAR),
+        (ffi::TEXTURE_MAG_FILTER, ffi::LINEAR),
+        (ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE),
+        (ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE),
+    ] {
+        unsafe { gl.TexParameteri(ffi::TEXTURE_2D, name, value as i32) };
+    }
+}
+
 impl Pass {
     unsafe fn new(gl: &ffi::Gles2, body: &str) -> Result<Self> {
         unsafe {
@@ -314,14 +337,7 @@ impl Pass {
             attach(gl, to);
             gl.Viewport(0, 0, size.w, size.h);
             gl.BindTexture(ffi::TEXTURE_2D, from.tex_id());
-            for (name, value) in [
-                (ffi::TEXTURE_MIN_FILTER, ffi::LINEAR),
-                (ffi::TEXTURE_MAG_FILTER, ffi::LINEAR),
-                (ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE),
-                (ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE),
-            ] {
-                gl.TexParameteri(ffi::TEXTURE_2D, name, value as i32);
-            }
+            sample_smoothly(gl);
             gl.UseProgram(self.program);
             let full = from.size();
             gl.Uniform2f(self.used, used.w as f32, used.h as f32);
@@ -346,6 +362,87 @@ pub(crate) struct Backdrop {
     pub space: Option<f32>,
     pub blur: Blur,
     pub alpha: f32,
+    /// The parts of the screen that the window draws together with this.
+    pub left_out: Vec<Rectangle<i32, Physical>>,
+}
+
+/// The blur under part of a window, for the window to draw along with itself.
+#[derive(Debug, Clone)]
+pub(crate) struct Behind {
+    program: GlesTexProgram,
+    texture: GlesTexture,
+    /// Where all of the blur goes.
+    area: Rectangle<i32, Physical>,
+    rows: Rows,
+    pub parts: Vec<Rectangle<i32, Physical>>,
+}
+
+impl Backdrop {
+    /// Leave `parts` of the screen to the window, if that can be done.
+    pub fn hand_over(&mut self, parts: Vec<Rectangle<i32, Physical>>) -> Option<Behind> {
+        if self.space.is_some() || self.alpha != 1.0 || parts.is_empty() {
+            return None;
+        }
+        let program = self.pipeline.borrow().merged.clone()?;
+        self.left_out.clone_from(&parts);
+        Some(Behind {
+            program,
+            texture: self.texture.clone(),
+            area: self.area,
+            rows: self.shape.rows,
+            parts,
+        })
+    }
+}
+
+impl Behind {
+    /// Have the next pictures drawn over the blur, instead of over what is
+    /// there.
+    pub fn begin(&self, frame: &mut GlesFrame<'_, '_>) -> Result<(), GlesError> {
+        let (at, size) = (self.area.loc, self.area.size);
+        let (used, full) = (shrink(size, 1), self.texture.size());
+        let scale = |used: i32, size: i32, full: i32| used as f32 / (size as f32 * full as f32);
+        let uniforms = vec![
+            Uniform::new("behind", 1i32),
+            Uniform::new("fb", (self.rows.sign as f32, self.rows.offset as f32)),
+            Uniform::new(
+                "area",
+                (
+                    at.x as f32,
+                    at.y as f32,
+                    scale(used.w, size.w, full.w),
+                    scale(used.h, size.h, full.h),
+                ),
+            ),
+        ];
+        frame.with_context(|gl| {
+            // SAFETY: the texture belongs to this context, and `end` puts the
+            // rest back.
+            unsafe {
+                gl.ActiveTexture(ffi::TEXTURE1);
+                gl.BindTexture(ffi::TEXTURE_2D, self.texture.tex_id());
+                sample_smoothly(gl);
+                gl.ActiveTexture(ffi::TEXTURE0);
+                // Nothing shows through a blur.
+                gl.Disable(ffi::BLEND);
+            }
+        })?;
+        frame.override_default_tex_program(self.program.clone(), uniforms);
+        Ok(())
+    }
+
+    pub fn end(&self, frame: &mut GlesFrame<'_, '_>) -> Result<(), GlesError> {
+        frame.clear_tex_program_override();
+        frame.with_context(|gl| {
+            // SAFETY: as above.
+            unsafe {
+                gl.ActiveTexture(ffi::TEXTURE1);
+                gl.BindTexture(ffi::TEXTURE_2D, 0);
+                gl.ActiveTexture(ffi::TEXTURE0);
+                gl.Enable(ffi::BLEND);
+            }
+        })
+    }
 }
 
 impl Element for Backdrop {
@@ -403,6 +500,20 @@ impl RenderElement<GlesRenderer> for Backdrop {
         _: &[Rectangle<i32, Physical>],
         _: Option<&UserDataMap>,
     ) -> Result<(), GlesError> {
+        // A copy of part of a screen moves everything. The window then draws
+        // only itself.
+        let moved = dst.loc != self.area.loc;
+        let left_out = self.left_out.iter().filter(|_| !moved);
+        // Relative to this, like the damage.
+        let left_out = left_out.map(|part| {
+            let mut part = *part;
+            part.loc -= self.area.loc;
+            part
+        });
+        let damage = Rectangle::subtract_rects_many(damage.iter().copied(), left_out);
+        if damage.is_empty() {
+            return Ok(());
+        }
         let mut uniforms = self.shape.uniforms();
         uniforms.push(Uniform::new("dither", 1.0f32));
         if let Some(space) = self.space {
@@ -412,7 +523,7 @@ impl RenderElement<GlesRenderer> for Backdrop {
             &self.texture,
             src,
             dst,
-            damage,
+            &damage,
             &[],
             Transform::Normal,
             self.alpha,
@@ -476,6 +587,171 @@ mod tests {
         let (row, column) = (0..99, (0..99).map(|y| y * 100));
         let wrong = row.chain(column).filter(|at| wrong(*at)).count();
         anyhow::ensure!(wrong == 0, "{wrong} pixels are not grey");
+        Ok(())
+    }
+
+    /// Drawing a window over its blur in one go gives the same picture as
+    /// drawing the blur and then the window.
+    #[test]
+    #[ignore = "needs a graphics card"]
+    fn a_window_and_its_blur_drawn_together_match_two_draws() -> Result<()> {
+        let mut devices = EGLDevice::enumerate()?;
+        let device = devices.find(|d| !d.is_software());
+        let device = device.ok_or_else(|| anyhow::anyhow!("no graphics card"))?;
+        // SAFETY: nothing else in this test uses EGL.
+        let mut renderer = unsafe {
+            let display = EGLDisplay::new(device)?;
+            GlesRenderer::new(EGLContext::new(&display)?)?
+        };
+        let size = Pixels::from((100, 100));
+        let whole = Rectangle::from_size(size);
+        let grey = Color32F::from([0.5, 0.5, 0.5, 1.0]);
+        let blur = Blur {
+            size: 4.0,
+            passes: 2,
+        };
+        let rows = Rows { sign: 1, offset: 0 };
+        let shared = Pipeline::new(&mut renderer, false)?;
+        let mut result = None;
+        let texture = shared
+            .borrow_mut()
+            .prepare(&mut renderer, &mut result, size, blur)?;
+        {
+            let mut screen: GlesTexture =
+                renderer.create_buffer(Fourcc::Abgr8888, (size.w, size.h).into())?;
+            let mut target = renderer.bind(&mut screen)?;
+            let mut frame = renderer.render(&mut target, size, Transform::Normal)?;
+            frame.clear(grey, &[whole])?;
+            // SAFETY: inside a frame of the renderer all of this belongs to.
+            frame.with_context(|_| unsafe {
+                shared.borrow_mut().run(&texture, whole, rows, blur)
+            })?;
+            let _ = frame.finish()?;
+        }
+        let (app_w, app_h) = (40, 40);
+        let app_rect = Rectangle::<i32, Physical>::new((20, 20).into(), (app_w, app_h).into());
+        let mut app: GlesTexture =
+            renderer.create_buffer(Fourcc::Abgr8888, (app_w, app_h).into())?;
+        {
+            let mut target = renderer.bind(&mut app)?;
+            let mut frame =
+                renderer.render(&mut target, Pixels::from((app_w, app_h)), Transform::Normal)?;
+            frame.clear(
+                Color32F::from([0.4, 0.2, 0.1, 0.6]),
+                &[Rectangle::from_size((app_w, app_h).into())],
+            )?;
+            let _ = frame.finish()?;
+        }
+        let app_src = Rectangle::from_size((f64::from(app_w), f64::from(app_h)).into());
+        let shaders = Shaders::compile(&mut renderer)?;
+        let backdrop = || Backdrop {
+            id: Id::new(),
+            pipeline: shared.clone(),
+            texture: texture.clone(),
+            program: shaders.rounded.clone(),
+            area: whole,
+            shape: Shape {
+                rect: whole,
+                radius: 0.0,
+                rows,
+            },
+            space: None,
+            blur,
+            alpha: 1.0,
+            left_out: Vec::new(),
+        };
+        let src = Element::src(&backdrop());
+
+        let region = Rectangle::from_size((size.w, size.h).into());
+        let mut separate: GlesTexture =
+            renderer.create_buffer(Fourcc::Abgr8888, (size.w, size.h).into())?;
+        let pixels = {
+            let mut target = renderer.bind(&mut separate)?;
+            let mut frame = renderer.render(&mut target, size, Transform::Normal)?;
+            frame.clear(Color32F::BLACK, &[whole])?;
+            let element = backdrop();
+            RenderElement::<GlesRenderer>::draw(
+                &element,
+                &mut frame,
+                src,
+                whole,
+                &[whole],
+                &[],
+                None,
+            )?;
+            frame.render_texture_from_to(
+                &app,
+                app_src,
+                app_rect,
+                &[Rectangle::from_size((app_w, app_h).into())],
+                &[],
+                Transform::Normal,
+                1.0,
+                None,
+                &[],
+            )?;
+            let _ = frame.finish()?;
+            let copy = renderer.copy_framebuffer(&target, region, Fourcc::Abgr8888)?;
+            renderer.map_texture(&copy)?.to_vec()
+        };
+
+        let mut together: GlesTexture =
+            renderer.create_buffer(Fourcc::Abgr8888, (size.w, size.h).into())?;
+        let pixels_together = {
+            let mut target = renderer.bind(&mut together)?;
+            let mut frame = renderer.render(&mut target, size, Transform::Normal)?;
+            frame.clear(Color32F::BLACK, &[whole])?;
+            let mut element = backdrop();
+            let behind = element.hand_over(vec![app_rect]);
+            let behind = behind.ok_or_else(|| anyhow::anyhow!("cannot hand over"))?;
+            RenderElement::<GlesRenderer>::draw(
+                &element,
+                &mut frame,
+                src,
+                whole,
+                &[whole],
+                &[],
+                None,
+            )?;
+            behind.begin(&mut frame)?;
+            frame.render_texture_from_to(
+                &app,
+                app_src,
+                app_rect,
+                &[Rectangle::from_size((app_w, app_h).into())],
+                &[],
+                Transform::Normal,
+                1.0,
+                None,
+                &[],
+            )?;
+            behind.end(&mut frame)?;
+            let _ = frame.finish()?;
+            let copy = renderer.copy_framebuffer(&target, region, Fourcc::Abgr8888)?;
+            renderer.map_texture(&copy)?.to_vec()
+        };
+
+        let pixel = |x: usize, y: usize| {
+            let i = 4 * (y * size.w as usize + x);
+            &pixels[i..i + 4]
+        };
+        anyhow::ensure!(
+            pixel(30, 30) != pixel(5, 5),
+            "the test window is not visible"
+        );
+        let (mut worst, mut at) = (0, 0);
+        for (i, (a, b)) in pixels.iter().zip(pixels_together.iter()).enumerate() {
+            let diff = a.abs_diff(*b);
+            if diff > worst {
+                (worst, at) = (diff, i);
+            }
+        }
+        anyhow::ensure!(
+            worst <= 1,
+            "two draws and one differ by {worst} at byte {at} ({} against {})",
+            pixels[at],
+            pixels_together[at]
+        );
         Ok(())
     }
 }
