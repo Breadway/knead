@@ -5,16 +5,14 @@ use smithay::{
     backend::{
         allocator::{Fourcc, dmabuf::Dmabuf},
         renderer::{
-            Bind, ExportMem, Offscreen,
             damage::OutputDamageTracker,
             element::utils::{Relocate, RelocateRenderElement},
-            gles::{GlesRenderer, GlesTexture},
         },
     },
     utils::{Rectangle, Transform},
 };
 
-use crate::scene::Drawable;
+use crate::{gfx::Gfx, scene::Drawable};
 
 /// Where a copy goes.
 pub enum Target<'a> {
@@ -25,9 +23,9 @@ pub enum Target<'a> {
 }
 
 /// Draw the part of a picture that starts at `corner`.
-pub(crate) fn copy(
-    renderer: &mut GlesRenderer,
-    elements: Vec<Drawable>,
+pub(crate) fn copy<R: Gfx>(
+    renderer: &mut R,
+    elements: Vec<Drawable<R>>,
     scale: f64,
     corner: (i32, i32),
     size: (i32, i32),
@@ -50,14 +48,13 @@ pub(crate) fn copy(
             let _ = drawn.sync.wait();
         }
         Target::Pixels(pixels) => {
-            let mut texture: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, size.into())?;
-            let mut target = renderer.bind(&mut texture)?;
+            let mut texture = renderer.canvas(Fourcc::Abgr8888, size.into())?;
+            let mut target = renderer.onto(&mut texture)?;
             damage
                 .render_output(renderer, &mut target, 0, &elements, clear)
                 .map_err(|e| anyhow!("drawing failed: {e}"))?;
             let region = Rectangle::from_size(size.into());
-            let made = renderer.copy_framebuffer(&target, region, Fourcc::Argb8888)?;
-            *pixels = renderer.map_texture(&made)?.to_vec();
+            *pixels = renderer.pixels(&target, region)?;
         }
     }
     Ok(())

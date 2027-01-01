@@ -13,3 +13,5 @@ anyhow.workspace = true
 smithay.workspace = true
 tracing.workspace = true
 xcursor = "0.3"
+ash = { version = "0.38", default-features = false, features = ["debug", "loaded", "std"] }
+libc = "0.2"
