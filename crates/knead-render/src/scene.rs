@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use smithay::{
     backend::renderer::{
-        ImportDma, Texture,
+        RendererSuper, Texture,
         element::{
             Element, Id, Kind, RenderElement, UnderlyingStorage,
             memory::MemoryRenderBufferRenderElement,
@@ -12,16 +12,12 @@ use smithay::{
             },
             utils::{CropRenderElement, RescaleRenderElement},
         },
-        gles::{
-            GlesError, GlesFrame, GlesPixelProgram, GlesRenderer, GlesTexProgram, GlesTexture,
-            Uniform,
-        },
+        gles::GlesRenderer,
         utils::{CommitCounter, DamageSet, OpaqueRegions},
     },
     desktop::PopupManager,
     input::pointer::CursorIcon,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
-    render_elements,
     utils::{
         Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform, user_data::UserDataMap,
     },
@@ -30,11 +26,12 @@ use smithay::{
 use tracing::warn;
 
 use crate::{
-    blur::{Backdrop, Behind, Blur, Pipeline, SharedPipeline},
+    blur::{Backdrop, Behind, Blur},
     colour::ColourSpace,
+    gfx::{Fx, Gfx, Look, Place},
     hidden::Shared,
     pointers::Pointers,
-    shaders::{Rows, Shaders, Shape},
+    shaders::{Rows, Shape},
     text::TextCache,
     tint::Tint,
 };
@@ -206,19 +203,111 @@ impl Default for Effects {
     }
 }
 
-type Surface = WaylandSurfaceRenderElement<GlesRenderer>;
-type Fitted = CropRenderElement<RescaleRenderElement<Surface>>;
+type Surface<R> = WaylandSurfaceRenderElement<R>;
+type Fitted<R> = CropRenderElement<RescaleRenderElement<Surface<R>>>;
+type FrameOf<'a, 'b, R> = <R as RendererSuper>::Frame<'a, 'b>;
+type ErrorOf<R> = <R as RendererSuper>::Error;
+type TextureOf<R> = <R as RendererSuper>::TextureId;
 
-render_elements! {
-    pub(crate) Drawable<=GlesRenderer>;
-    Window=Content,
-    Popup=Painted,
-    Ring=Ring,
-    Backdrop=Backdrop,
-    Picture=Picture,
-    Tint=Tint,
-    Pointer=PointerPaint,
-    Final=Final,
+#[allow(clippy::large_enum_variant)]
+pub(crate) enum Drawable<R: Gfx> {
+    Window(Content<R>),
+    Popup(Painted<R>),
+    Ring(Ring<R>),
+    Backdrop(Backdrop<R>),
+    Picture(Picture<R>),
+    Tint(Tint),
+    Pointer(PointerPaint<R>),
+    Final(Final<R>),
+}
+
+macro_rules! each {
+    ($self:ident, $e:ident => $does:expr) => {
+        match $self {
+            Self::Window($e) => $does,
+            Self::Popup($e) => $does,
+            Self::Ring($e) => $does,
+            Self::Backdrop($e) => $does,
+            Self::Picture($e) => $does,
+            Self::Tint($e) => $does,
+            Self::Pointer($e) => $does,
+            Self::Final($e) => $does,
+        }
+    };
+}
+
+impl<R: Gfx> Element for Drawable<R> {
+    fn id(&self) -> &Id {
+        each!(self, e => e.id())
+    }
+
+    fn current_commit(&self) -> CommitCounter {
+        each!(self, e => e.current_commit())
+    }
+
+    fn src(&self) -> Rectangle<f64, Buffer> {
+        each!(self, e => e.src())
+    }
+
+    fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        each!(self, e => e.geometry(scale))
+    }
+
+    fn transform(&self) -> Transform {
+        each!(self, e => e.transform())
+    }
+
+    fn damage_since(
+        &self,
+        scale: Scale<f64>,
+        commit: Option<CommitCounter>,
+    ) -> DamageSet<i32, Physical> {
+        each!(self, e => e.damage_since(scale, commit))
+    }
+
+    fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
+        each!(self, e => e.opaque_regions(scale))
+    }
+
+    fn alpha(&self) -> f32 {
+        each!(self, e => e.alpha())
+    }
+
+    fn kind(&self) -> Kind {
+        each!(self, e => e.kind())
+    }
+
+    fn is_framebuffer_effect(&self) -> bool {
+        each!(self, e => e.is_framebuffer_effect())
+    }
+}
+
+impl<R: Gfx> RenderElement<R> for Drawable<R> {
+    fn draw(
+        &self,
+        frame: &mut FrameOf<'_, '_, R>,
+        src: Rectangle<f64, Buffer>,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        opaque: &[Rectangle<i32, Physical>],
+        cache: Option<&UserDataMap>,
+    ) -> Result<(), ErrorOf<R>> {
+        each!(self, e => RenderElement::<R>::draw(e, frame, src, dst, damage, opaque, cache))
+    }
+
+    fn underlying_storage(&self, renderer: &mut R) -> Option<UnderlyingStorage<'_>> {
+        each!(self, e => RenderElement::<R>::underlying_storage(e, renderer))
+    }
+
+    fn capture_framebuffer(
+        &self,
+        frame: &mut FrameOf<'_, '_, R>,
+        src: Rectangle<f64, Buffer>,
+        dst: Rectangle<i32, Physical>,
+        cache: &UserDataMap,
+    ) -> Result<(), ErrorOf<R>> {
+        each!(self, e => RenderElement::<R>::capture_framebuffer(e, frame, src, dst, cache))
+    }
 }
 
 /// How a surface's pixels are to be read: 0 is sRGB, 1 is HDR10 PQ/BT.2020,
@@ -238,33 +327,20 @@ fn surface_space(surface: &WlSurface) -> f32 {
     .unwrap_or(0.0)
 }
 
-/// The texture program for something, if it has to go through one.
-#[derive(Clone, Debug)]
-struct Fx {
-    program: GlesTexProgram,
-    shape: Shape,
-    space: Option<f32>,
-}
-
-fn apply_fx(frame: &mut GlesFrame<'_, '_>, fx: &Fx) {
-    let mut uniforms = fx.shape.uniforms();
-    uniforms.push(Uniform::new("dither", 0.0f32));
-    if let Some(space) = fx.space {
-        uniforms.push(Uniform::new("space", space));
-    }
-    frame.override_default_tex_program(fx.program.clone(), uniforms);
-}
+/// The shaders to draw with, for something that has to go through them.
+type Through<R> = Option<(<R as Gfx>::Shaders, Fx)>;
 
 /// A whole screen from virtual colours to pixels: used for the final PQ pass.
-pub(crate) struct Final {
+pub(crate) struct Final<R: Gfx> {
     pub id: Id,
     pub commit: CommitCounter,
-    pub texture: GlesTexture,
+    pub texture: TextureOf<R>,
     pub area: Rectangle<i32, Physical>,
-    pub program: GlesTexProgram,
+    pub program: R::Final,
+    pub rows: Rows,
 }
 
-impl Element for Final {
+impl<R: Gfx> Element for Final<R> {
     fn id(&self) -> &Id {
         &self.id
     }
@@ -286,37 +362,34 @@ impl Element for Final {
     }
 }
 
-impl RenderElement<GlesRenderer> for Final {
+impl<R: Gfx> RenderElement<R> for Final<R> {
     fn draw(
         &self,
-        frame: &mut GlesFrame<'_, '_>,
+        frame: &mut FrameOf<'_, '_, R>,
         src: Rectangle<f64, Buffer>,
         dst: Rectangle<i32, Physical>,
         damage: &[Rectangle<i32, Physical>],
         _: &[Rectangle<i32, Physical>],
         _: Option<&UserDataMap>,
-    ) -> Result<(), GlesError> {
-        frame.render_texture_from_to(
-            &self.texture,
+    ) -> Result<(), ErrorOf<R>> {
+        let place = Place {
             src,
             dst,
             damage,
-            &[],
-            Transform::Normal,
-            1.0,
-            Some(&self.program),
-            &[],
-        )
+            transform: Transform::Normal,
+            alpha: 1.0,
+        };
+        R::last(frame, &self.texture, place, &self.program, self.rows)
     }
 }
 
 /// A surface drawn with no clipping of its own, such as a menu or pointer.
-pub(crate) struct Painted {
-    inner: Surface,
-    fx: Option<Fx>,
+pub(crate) struct Painted<R: Gfx> {
+    inner: Surface<R>,
+    fx: Through<R>,
 }
 
-impl Element for Painted {
+impl<R: Gfx> Element for Painted<R> {
     fn id(&self) -> &Id {
         self.inner.id()
     }
@@ -337,34 +410,27 @@ impl Element for Painted {
     }
 }
 
-impl RenderElement<GlesRenderer> for Painted {
+impl<R: Gfx> RenderElement<R> for Painted<R> {
     fn draw(
         &self,
-        frame: &mut GlesFrame<'_, '_>,
+        frame: &mut FrameOf<'_, '_, R>,
         src: Rectangle<f64, Buffer>,
         dst: Rectangle<i32, Physical>,
         damage: &[Rectangle<i32, Physical>],
         opaque_regions: &[Rectangle<i32, Physical>],
         cache: Option<&UserDataMap>,
-    ) -> Result<(), GlesError> {
-        if let Some(fx) = &self.fx {
-            apply_fx(frame, fx);
+    ) -> Result<(), ErrorOf<R>> {
+        if let Some((shaders, fx)) = &self.fx {
+            R::begin_fx(frame, shaders, fx);
         }
-        let result = RenderElement::<GlesRenderer>::draw(
-            &self.inner,
-            frame,
-            src,
-            dst,
-            damage,
-            opaque_regions,
-            cache,
-        );
+        let result =
+            RenderElement::<R>::draw(&self.inner, frame, src, dst, damage, opaque_regions, cache);
         if self.fx.is_some() {
-            frame.clear_tex_program_override();
+            R::end_fx(frame);
         }
         result
     }
-    fn underlying_storage(&self, renderer: &mut GlesRenderer) -> Option<UnderlyingStorage<'_>> {
+    fn underlying_storage(&self, renderer: &mut R) -> Option<UnderlyingStorage<'_>> {
         match self.fx {
             Some(_) => None,
             None => self.inner.underlying_storage(renderer),
@@ -372,12 +438,12 @@ impl RenderElement<GlesRenderer> for Painted {
     }
 }
 
-pub(crate) struct PointerPaint {
-    inner: MemoryRenderBufferRenderElement<GlesRenderer>,
-    fx: Option<Fx>,
+pub(crate) struct PointerPaint<R: Gfx> {
+    inner: MemoryRenderBufferRenderElement<R>,
+    fx: Through<R>,
 }
 
-impl Element for PointerPaint {
+impl<R: Gfx> Element for PointerPaint<R> {
     fn id(&self) -> &Id {
         self.inner.id()
     }
@@ -398,50 +464,43 @@ impl Element for PointerPaint {
     }
 }
 
-impl RenderElement<GlesRenderer> for PointerPaint {
+impl<R: Gfx> RenderElement<R> for PointerPaint<R> {
     fn draw(
         &self,
-        frame: &mut GlesFrame<'_, '_>,
+        frame: &mut FrameOf<'_, '_, R>,
         src: Rectangle<f64, Buffer>,
         dst: Rectangle<i32, Physical>,
         damage: &[Rectangle<i32, Physical>],
         opaque_regions: &[Rectangle<i32, Physical>],
         cache: Option<&UserDataMap>,
-    ) -> Result<(), GlesError> {
-        if let Some(fx) = &self.fx {
-            apply_fx(frame, fx);
+    ) -> Result<(), ErrorOf<R>> {
+        if let Some((shaders, fx)) = &self.fx {
+            R::begin_fx(frame, shaders, fx);
         }
-        let result = RenderElement::<GlesRenderer>::draw(
-            &self.inner,
-            frame,
-            src,
-            dst,
-            damage,
-            opaque_regions,
-            cache,
-        );
+        let result =
+            RenderElement::<R>::draw(&self.inner, frame, src, dst, damage, opaque_regions, cache);
         if self.fx.is_some() {
-            frame.clear_tex_program_override();
+            R::end_fx(frame);
         }
         result
     }
 }
 
-struct WindowState {
+struct WindowState<R: Gfx> {
     border: [Id; 4],
     colour: [f32; 4],
     commit: CommitCounter,
     shadow: [Id; 4],
     blur: Id,
-    blurred: Option<GlesTexture>,
+    blurred: Option<TextureOf<R>>,
     /// What it looked like last, for when it closes.
-    last: Vec<Snapshot>,
+    last: Vec<Snapshot<R>>,
     seen: bool,
 }
 
-struct Snapshot {
+struct Snapshot<R: Gfx> {
     id: Id,
-    texture: GlesTexture,
+    texture: TextureOf<R>,
     src: Rectangle<f64, Buffer>,
     transform: Transform,
     /// As fractions of the window: x, y, width and height.
@@ -470,38 +529,39 @@ struct LabelState {
 
 /// Pieces keep their identity between frames so that only what changed is
 /// drawn again.
-pub(crate) struct SceneBuilder {
-    windows: HashMap<u64, WindowState>,
+pub(crate) struct SceneBuilder<R: Gfx = GlesRenderer> {
+    windows: HashMap<u64, WindowState<R>>,
     panels: HashMap<(&'static str, u64), PanelState>,
     labels: HashMap<(&'static str, u64), LabelState>,
-    text: TextCache,
-    shaders: Shaders,
-    hdr_shaders: Shaders,
+    text: TextCache<R>,
+    shaders: R::Shaders,
+    /// Made when first needed.
+    hdr_shaders: Option<R::Shaders>,
     pub effects: Effects,
-    pipeline: Option<SharedPipeline>,
+    blurs: Option<R::Blurs>,
     blur_failed: bool,
     /// Newest first.
-    pub wallpapers: Vec<(Id, GlesTexture)>,
+    pub wallpapers: Vec<(Id, TextureOf<R>)>,
     pointers: Option<Pointers>,
     mirror: (Id, CommitCounter, u64),
 }
 
-impl SceneBuilder {
-    pub fn set_wallpaper(&mut self, texture: GlesTexture) {
+impl<R: Gfx> SceneBuilder<R> {
+    pub fn set_wallpaper(&mut self, texture: TextureOf<R>) {
         self.wallpapers.insert(0, (Id::new(), texture));
         self.wallpapers.truncate(2);
     }
 
-    pub fn new(renderer: &mut GlesRenderer) -> Result<Self, GlesError> {
+    pub fn new(renderer: &mut R) -> Result<Self, ErrorOf<R>> {
         Ok(Self {
             windows: HashMap::new(),
             panels: HashMap::new(),
             labels: HashMap::new(),
             text: TextCache::new(&Effects::default().font),
-            shaders: Shaders::compile(renderer)?,
-            hdr_shaders: Shaders::compile_hdr(renderer)?,
+            shaders: renderer.shaders(false)?,
+            hdr_shaders: None,
             effects: Effects::default(),
-            pipeline: None,
+            blurs: None,
             blur_failed: false,
             wallpapers: Vec::new(),
             pointers: None,
@@ -510,18 +570,18 @@ impl SceneBuilder {
     }
 
     pub fn blurs(&self) -> u64 {
-        self.pipeline.as_ref().map_or(0, |p| p.borrow().made)
+        self.blurs.as_ref().map_or(0, R::made)
     }
 
     /// One window by itself, from its top left corner, with its menus.
     pub fn alone(
         &mut self,
-        renderer: &mut GlesRenderer,
+        renderer: &mut R,
         surface: &WlSurface,
         geometry: Rectangle<i32, Logical>,
         pointer: Option<&Pointer>,
         scale: f64,
-    ) -> Vec<Drawable> {
+    ) -> Vec<Drawable<R>> {
         let mut out = Vec::new();
         let shaders = self.shaders.clone();
         if let Some(pointer) = pointer {
@@ -531,7 +591,7 @@ impl SceneBuilder {
         let mut draw = |surface: &WlSurface, at: Point<i32, Logical>| {
             let at = at.to_f64().to_physical(scale).to_i32_round();
             let kind = Kind::Unspecified;
-            let made: Vec<Surface> =
+            let made: Vec<Surface<R>> =
                 render_elements_from_surface_tree(renderer, surface, at, scale, 1.0, kind);
             out.extend(
                 made.into_iter()
@@ -548,15 +608,21 @@ impl SceneBuilder {
 
     pub fn build(
         &mut self,
-        renderer: &mut GlesRenderer,
+        renderer: &mut R,
         items: &[Item],
         scale: f64,
         screen: Size<i32, Physical>,
         rows: Rows,
         hdr: bool,
-    ) -> Vec<Drawable> {
+    ) -> Vec<Drawable<R>> {
         let shaders = if hdr {
-            self.hdr_shaders.clone()
+            if self.hdr_shaders.is_none() {
+                match renderer.shaders(true) {
+                    Ok(made) => self.hdr_shaders = Some(made),
+                    Err(error) => warn!("a shader did not compile: {error}"),
+                }
+            }
+            self.hdr_shaders.as_ref().unwrap_or(&self.shaders).clone()
         } else {
             self.shaders.clone()
         };
@@ -624,8 +690,16 @@ impl SceneBuilder {
                         area,
                         transform: Transform::Normal,
                         alpha: 1.0,
-                        rounded: hdr.then(|| (shaders.rounded.clone(), shape)),
-                        space: hdr.then_some(0.0),
+                        fx: hdr.then(|| {
+                            (
+                                shaders.clone(),
+                                Fx {
+                                    shape,
+                                    space: Some(0.0),
+                                    dither: 0.0,
+                                },
+                            )
+                        }),
                     }));
                     continue;
                 }
@@ -640,17 +714,20 @@ impl SceneBuilder {
                             area,
                             transform: Transform::Normal,
                             alpha,
-                            rounded: hdr.then(|| {
+                            fx: hdr.then(|| {
                                 (
-                                    shaders.rounded.clone(),
-                                    Shape {
-                                        rect: area,
-                                        radius: 0.0,
-                                        rows,
+                                    shaders.clone(),
+                                    Fx {
+                                        shape: Shape {
+                                            rect: area,
+                                            radius: 0.0,
+                                            rows,
+                                        },
+                                        space: Some(0.0),
+                                        dither: 0.0,
                                     },
                                 )
                             }),
-                            space: hdr.then_some(0.0),
                         }));
                     }
                     continue;
@@ -693,7 +770,6 @@ impl SceneBuilder {
                         );
                     }
                     let before = out.len();
-                    let program = &shaders.rounded;
                     state.last = contents(
                         renderer,
                         &shaders,
@@ -703,7 +779,6 @@ impl SceneBuilder {
                         surface,
                         shape,
                         scale,
-                        program,
                         std::mem::take(&mut state.last),
                         &mut out,
                     );
@@ -711,13 +786,12 @@ impl SceneBuilder {
                 }
                 None => {
                     let before = out.len();
-                    let program = &shaders.rounded;
                     out.extend(state.last.iter().filter_map(|shot| {
                         shot.draw(
                             shape,
                             app.alpha,
                             item.stretch,
-                            program,
+                            &shaders,
                             hdr.then_some(shot.space),
                         )
                     }));
@@ -750,18 +824,22 @@ impl SceneBuilder {
                     state.commit.increment();
                 }
                 outer = shape.grown(width);
-                let mut uniforms = shape.uniforms();
-                uniforms.push(Uniform::new("colour", border.colour));
-                uniforms.push(Uniform::new("width", width as f32));
+                let paint = Paint {
+                    shaders: &shaders,
+                    look: Look::Border {
+                        width: width as f32,
+                    },
+                    shape,
+                    colour: border.colour,
+                };
                 out.extend(ring(
-                    &shaders.border,
+                    paint,
                     &state.border,
                     state.commit,
                     outer.rect,
                     width,
                     shape.radius.ceil() as i32,
                     item.alpha,
-                    &uniforms,
                 ));
             }
 
@@ -770,20 +848,24 @@ impl SceneBuilder {
                 && item.shadow
             {
                 let range = ((shadow.range * scale * item.frame_scale).round() as i32).max(1);
-                let mut uniforms = outer.uniforms();
-                uniforms.push(Uniform::new("colour", shadow.colour));
-                uniforms.push(Uniform::new("range", range as f32));
-                uniforms.push(Uniform::new("power", shadow.power as f32));
+                let paint = Paint {
+                    shaders: &shaders,
+                    look: Look::Shadow {
+                        range: range as f32,
+                        power: shadow.power as f32,
+                    },
+                    shape: outer,
+                    colour: shadow.colour,
+                };
                 let around = outer.grown(range).rect;
                 let pieces = ring(
-                    &shaders.shadow,
+                    paint,
                     &state.shadow,
                     CommitCounter::default(),
                     around,
                     range,
                     outer.radius.ceil() as i32,
                     item.alpha,
-                    &uniforms,
                 );
                 if item.lifted {
                     out.extend(pieces);
@@ -799,16 +881,26 @@ impl SceneBuilder {
                 (Some(blur), Some(visible))
                     if item.blur && see_through && behind && !self.blur_failed =>
                 {
-                    match backdrop(renderer, &mut self.pipeline, state, visible, blur, hdr) {
-                        Ok((pipeline, texture)) => {
+                    let made = renderer.backdrop(
+                        &mut self.blurs,
+                        &mut state.blurred,
+                        visible.size,
+                        blur,
+                        hdr,
+                    );
+                    match made {
+                        Ok((blurs, texture)) => {
                             let mut backdrop = Backdrop {
                                 id: state.blur.clone(),
-                                pipeline,
+                                blurs,
                                 texture,
-                                program: shaders.rounded.clone(),
-                                space: hdr.then_some(2.0),
+                                shaders: shaders.clone(),
                                 area: visible,
-                                shape,
+                                fx: Fx {
+                                    shape,
+                                    space: hdr.then_some(2.0),
+                                    dither: 1.0,
+                                },
                                 blur,
                                 alpha: item.alpha,
                                 left_out: Vec::new(),
@@ -838,7 +930,7 @@ impl SceneBuilder {
         }
         self.windows.retain(|_, state| state.seen);
         if self.effects.blur.is_none() {
-            self.pipeline = None;
+            self.blurs = None;
         }
         self.panels
             .retain(|_, state| std::mem::take(&mut state.seen));
@@ -852,12 +944,12 @@ impl SceneBuilder {
 
     fn pointer(
         &mut self,
-        renderer: &mut GlesRenderer,
+        renderer: &mut R,
         pointer: &Pointer,
         scale: f64,
-        shaders: &Shaders,
+        shaders: &R::Shaders,
         hdr: bool,
-        out: &mut Vec<Drawable>,
+        out: &mut Vec<Drawable<R>>,
     ) {
         let at = pointer.at.to_physical(scale);
         let cover = |rows| Shape {
@@ -868,7 +960,7 @@ impl SceneBuilder {
         if let Some((surface, tip)) = &pointer.surface {
             let at = at - tip.to_f64().to_physical(scale);
             let space = surface_space(surface);
-            let made: Vec<Surface> = render_elements_from_surface_tree(
+            let made: Vec<Surface<R>> = render_elements_from_surface_tree(
                 renderer,
                 surface,
                 at.to_i32_round(),
@@ -877,10 +969,15 @@ impl SceneBuilder {
                 Kind::Cursor,
             );
             out.extend(made.into_iter().map(|inner| {
-                let fx = hdr.then(|| Fx {
-                    program: shaders.rounded.clone(),
-                    shape: cover(Rows { sign: 1, offset: 0 }),
-                    space: Some(space),
+                let fx = hdr.then(|| {
+                    (
+                        shaders.clone(),
+                        Fx {
+                            shape: cover(Rows { sign: 1, offset: 0 }),
+                            space: Some(space),
+                            dither: 0.0,
+                        },
+                    )
                 });
                 Drawable::Popup(Painted { inner, fx })
             }));
@@ -906,10 +1003,15 @@ impl SceneBuilder {
         match made {
             Ok(element) => out.push(Drawable::Pointer(PointerPaint {
                 inner: element,
-                fx: hdr.then(|| Fx {
-                    program: shaders.rounded.clone(),
-                    shape: cover(Rows { sign: 1, offset: 0 }),
-                    space: Some(0.0),
+                fx: hdr.then(|| {
+                    (
+                        shaders.clone(),
+                        Fx {
+                            shape: cover(Rows { sign: 1, offset: 0 }),
+                            space: Some(0.0),
+                            dither: 0.0,
+                        },
+                    )
                 }),
             })),
             Err(error) => warn!("pointer: {error}"),
@@ -918,12 +1020,12 @@ impl SceneBuilder {
 
     fn panel(
         &mut self,
-        shaders: &Shaders,
+        shaders: &R::Shaders,
         panel: &Panel,
         area: Rectangle<i32, Physical>,
         scale: f64,
         rows: Rows,
-        out: &mut Vec<Drawable>,
+        out: &mut Vec<Drawable<R>>,
     ) {
         let border = panel.border.filter(|b| b.width > 0.0);
         let look = (
@@ -952,22 +1054,24 @@ impl SceneBuilder {
         let [fill, sides @ ..] = &state.ids;
         if let Some(border) = border {
             let width = ((border.width * scale).round() as i32).max(1);
-            let mut uniforms = shape.uniforms();
-            uniforms.push(Uniform::new("colour", border.colour));
-            uniforms.push(Uniform::new("width", width as f32));
+            let paint = Paint {
+                shaders,
+                look: Look::Border {
+                    width: width as f32,
+                },
+                shape,
+                colour: border.colour,
+            };
             out.extend(ring(
-                &shaders.border,
+                paint,
                 sides,
                 state.commit,
                 shape.grown(width).rect,
                 width,
                 shape.radius.ceil() as i32,
                 panel.alpha,
-                &uniforms,
             ));
         }
-        let mut uniforms = shape.uniforms();
-        uniforms.push(Uniform::new("colour", panel.colour));
         if let Some(join) = panel.join {
             let curve = (self.effects.curve * scale).round() as i32;
             let curve = curve.min(if join.upright {
@@ -975,22 +1079,24 @@ impl SceneBuilder {
             } else {
                 area.size.h
             });
-            uniforms.push(Uniform::new("curve", curve as f32));
-            for (name, on) in [
-                ("start", join.start),
-                ("end", join.end),
-                ("back", join.back),
-                ("upright", join.upright),
-            ] {
-                uniforms.push(Uniform::new(name, f32::from(u8::from(on))));
-            }
+            let on = |on| f32::from(u8::from(on));
+            let look = Look::Joined {
+                curve: curve as f32,
+                start: on(join.start),
+                end: on(join.end),
+                back: on(join.back),
+                upright: on(join.upright),
+            };
             let before = if join.back { curve } else { 0 };
             let (dx, dy, dw, dh) = match join.upright {
                 true => (before, curve, curve, 2 * curve),
                 false => (curve, before, 2 * curve, curve),
             };
             out.push(Drawable::Ring(Ring {
-                program: shaders.joined.clone(),
+                shaders: shaders.clone(),
+                look,
+                shape,
+                colour: panel.colour,
                 id: fill.clone(),
                 commit: state.commit,
                 area: Rectangle::new(
@@ -998,30 +1104,31 @@ impl SceneBuilder {
                     (area.size.w + dw, area.size.h + dh).into(),
                 ),
                 alpha: panel.alpha,
-                uniforms,
             }));
             return;
         }
         out.push(Drawable::Ring(Ring {
-            program: shaders.fill.clone(),
+            shaders: shaders.clone(),
+            look: Look::Fill,
+            shape,
+            colour: panel.colour,
             id: fill.clone(),
             commit: state.commit,
             area,
             alpha: panel.alpha,
-            uniforms,
         }));
     }
 
     #[allow(clippy::too_many_arguments)]
     fn label(
         &mut self,
-        renderer: &mut GlesRenderer,
-        shaders: &Shaders,
+        renderer: &mut R,
+        shaders: &R::Shaders,
         label: &Label,
         scale: f64,
         rows: Rows,
         hdr: bool,
-        out: &mut Vec<Drawable>,
+        out: &mut Vec<Drawable<R>>,
     ) {
         let font = &self.effects.font;
         let Some(texture) = self.text.get(
@@ -1065,17 +1172,20 @@ impl SceneBuilder {
             area,
             transform: Transform::Normal,
             alpha: label.alpha,
-            rounded: hdr.then(|| {
+            fx: hdr.then(|| {
                 (
-                    shaders.rounded.clone(),
-                    Shape {
-                        rect: area,
-                        radius: 0.0,
-                        rows,
+                    shaders.clone(),
+                    Fx {
+                        shape: Shape {
+                            rect: area,
+                            radius: 0.0,
+                            rows,
+                        },
+                        space: Some(0.0),
+                        dither: 0.0,
                     },
                 )
             }),
-            space: hdr.then_some(0.0),
         }));
     }
 }
@@ -1091,39 +1201,17 @@ fn filling(size: Size<f64, Buffer>, area: Rectangle<i32, Physical>) -> Rectangle
     )
 }
 
-fn backdrop(
-    renderer: &mut GlesRenderer,
-    pipeline: &mut Option<SharedPipeline>,
-    state: &mut WindowState,
-    area: Rectangle<i32, Physical>,
-    blur: Blur,
-    hdr: bool,
-) -> anyhow::Result<(SharedPipeline, GlesTexture)> {
-    let right = pipeline
-        .as_ref()
-        .is_some_and(|shared| shared.borrow().hdr == hdr);
-    if !right {
-        *pipeline = Some(Pipeline::new(renderer, hdr)?);
-        state.blurred = None;
-    }
-    let shared = pipeline.as_ref().expect("just made").clone();
-    let texture = shared
-        .borrow_mut()
-        .prepare(renderer, &mut state.blurred, area.size, blur)?;
-    Ok((shared, texture))
-}
-
 #[allow(clippy::too_many_arguments)]
-fn popups(
-    renderer: &mut GlesRenderer,
-    shaders: &Shaders,
+fn popups<R: Gfx>(
+    renderer: &mut R,
+    shaders: &R::Shaders,
     hdr: bool,
     rows: Rows,
     item: &Window,
     surface: &WlSurface,
     area: Rectangle<i32, Physical>,
     scale: f64,
-    out: &mut Vec<Drawable>,
+    out: &mut Vec<Drawable<R>>,
 ) {
     let cover = Shape {
         rect: Rectangle::new((0, 0).into(), (32768, 32768).into()),
@@ -1133,7 +1221,7 @@ fn popups(
     for (popup, offset) in PopupManager::popups_for_surface(surface) {
         let at = area.loc.to_f64() + (offset - popup.geometry().loc).to_f64().to_physical(scale);
         let space = surface_space(popup.wl_surface());
-        let made: Vec<Surface> = render_elements_from_surface_tree(
+        let made: Vec<Surface<R>> = render_elements_from_surface_tree(
             renderer,
             popup.wl_surface(),
             at.to_i32_round(),
@@ -1144,10 +1232,15 @@ fn popups(
         out.extend(made.into_iter().map(|inner| {
             Drawable::Popup(Painted {
                 inner,
-                fx: hdr.then(|| Fx {
-                    program: shaders.rounded.clone(),
-                    shape: cover,
-                    space: Some(space),
+                fx: hdr.then(|| {
+                    (
+                        shaders.clone(),
+                        Fx {
+                            shape: cover,
+                            space: Some(space),
+                            dither: 0.0,
+                        },
+                    )
                 }),
             })
         }));
@@ -1156,19 +1249,18 @@ fn popups(
 
 /// Returns what was drawn, to show again if the window closes.
 #[allow(clippy::too_many_arguments)]
-fn contents(
-    renderer: &mut GlesRenderer,
-    shaders: &Shaders,
+fn contents<R: Gfx>(
+    renderer: &mut R,
+    shaders: &R::Shaders,
     hdr: bool,
     rows: Rows,
     item: &Window,
     surface: &WlSurface,
     shape: Shape,
     scale: f64,
-    program: &GlesTexProgram,
-    old: Vec<Snapshot>,
-    out: &mut Vec<Drawable>,
-) -> Vec<Snapshot> {
+    old: Vec<Snapshot<R>>,
+    out: &mut Vec<Drawable<R>>,
+) -> Vec<Snapshot<R>> {
     let area = shape.rect;
     let output_scale = Scale::from(scale);
     let origin = area.loc.to_f64() - item.geometry.loc.to_f64().to_physical(scale);
@@ -1181,7 +1273,7 @@ fn contents(
     } else {
         Scale::from(1.0)
     };
-    let surfaces: Vec<Surface> = render_elements_from_surface_tree(
+    let surfaces: Vec<Surface<R>> = render_elements_from_surface_tree(
         renderer,
         surface,
         origin.to_i32_round(),
@@ -1192,7 +1284,6 @@ fn contents(
     let mut ids = old.into_iter().map(|shot| shot.id);
     let mut shots = Vec::with_capacity(surfaces.len());
     let space = surface_space(surface);
-    let hdr_program = shaders.rounded.clone();
     let _ = rows;
     out.extend(surfaces.into_iter().filter_map(|surface| {
         let texture = match surface.texture() {
@@ -1224,16 +1315,24 @@ fn contents(
             });
         }
         let fx = if hdr {
-            Some(Fx {
-                program: hdr_program.clone(),
-                shape,
-                space: Some(space),
-            })
+            Some((
+                shaders.clone(),
+                Fx {
+                    shape,
+                    space: Some(space),
+                    dither: 0.0,
+                },
+            ))
         } else {
-            (shape.radius > 0.0).then(|| Fx {
-                program: program.clone(),
-                shape,
-                space: None,
+            (shape.radius > 0.0).then(|| {
+                (
+                    shaders.clone(),
+                    Fx {
+                        shape,
+                        space: None,
+                        dither: 0.0,
+                    },
+                )
             })
         };
         Some(Drawable::Window(Content {
@@ -1246,17 +1345,17 @@ fn contents(
     shots
 }
 
-impl Snapshot {
+impl<R: Gfx> Snapshot<R> {
     fn draw(
         &self,
         shape: Shape,
         alpha: f32,
         stretch: bool,
-        program: &GlesTexProgram,
+        shaders: &R::Shaders,
         hdr: Option<f32>,
-    ) -> Option<Drawable> {
+    ) -> Option<Drawable<R>> {
         if !stretch && self.transform == Transform::Normal {
-            return self.cut(shape, alpha, program, hdr);
+            return self.cut(shape, alpha, shaders, hdr);
         }
         let [x, y, w, h] = self.place;
         let area = shape.rect;
@@ -1279,19 +1378,22 @@ impl Snapshot {
             area,
             transform: self.transform,
             alpha,
-            rounded: Some((
-                program.clone(),
-                if hdr.is_some() {
-                    Shape {
-                        rect: area,
-                        radius: 0.0,
-                        rows: shape.rows,
-                    }
-                } else {
-                    shape
+            fx: Some((
+                shaders.clone(),
+                Fx {
+                    shape: if hdr.is_some() {
+                        Shape {
+                            rect: area,
+                            radius: 0.0,
+                            rows: shape.rows,
+                        }
+                    } else {
+                        shape
+                    },
+                    space: hdr,
+                    dither: 0.0,
                 },
             )),
-            space: hdr,
         }))
     }
 
@@ -1300,9 +1402,9 @@ impl Snapshot {
         &self,
         shape: Shape,
         alpha: f32,
-        program: &GlesTexProgram,
+        shaders: &R::Shaders,
         hdr: Option<f32>,
-    ) -> Option<Drawable> {
+    ) -> Option<Drawable<R>> {
         let mut full = self.full;
         full.loc += shape.rect.loc;
         let area = full.intersection(shape.rect).filter(|a| !a.is_empty())?;
@@ -1324,37 +1426,37 @@ impl Snapshot {
             area,
             transform: self.transform,
             alpha,
-            rounded: hdr.map(|_| {
+            fx: hdr.map(|_| {
                 (
-                    program.clone(),
-                    Shape {
-                        rect: area,
-                        radius: 0.0,
-                        rows: shape.rows,
+                    shaders.clone(),
+                    Fx {
+                        shape: Shape {
+                            rect: area,
+                            radius: 0.0,
+                            rows: shape.rows,
+                        },
+                        space: hdr,
+                        dither: 0.0,
                     },
                 )
             }),
-            space: hdr,
         }))
     }
 }
 
 /// A texture of our own: text, or the last picture of a closed window.
-#[derive(Debug)]
-pub(crate) struct Picture {
+pub(crate) struct Picture<R: Gfx> {
     pub id: Id,
     pub commit: CommitCounter,
-    pub texture: GlesTexture,
+    pub texture: TextureOf<R>,
     pub src: Rectangle<f64, Buffer>,
     pub area: Rectangle<i32, Physical>,
     pub transform: Transform,
     pub alpha: f32,
-    pub rounded: Option<(GlesTexProgram, Shape)>,
-    /// Present when an HDR texture program is used: how its pixels count colour.
-    pub space: Option<f32>,
+    pub fx: Through<R>,
 }
 
-impl Element for Picture {
+impl<R: Gfx> Element for Picture<R> {
     fn id(&self) -> &Id {
         &self.id
     }
@@ -1380,35 +1482,25 @@ impl Element for Picture {
     }
 }
 
-impl RenderElement<GlesRenderer> for Picture {
+impl<R: Gfx> RenderElement<R> for Picture<R> {
     fn draw(
         &self,
-        frame: &mut GlesFrame<'_, '_>,
+        frame: &mut FrameOf<'_, '_, R>,
         src: Rectangle<f64, Buffer>,
         dst: Rectangle<i32, Physical>,
         damage: &[Rectangle<i32, Physical>],
         _: &[Rectangle<i32, Physical>],
         _: Option<&UserDataMap>,
-    ) -> Result<(), GlesError> {
-        let uniforms = self.rounded.as_ref().map(|(_, shape)| {
-            let mut uniforms = shape.uniforms();
-            uniforms.push(Uniform::new("dither", 0.0f32));
-            if let Some(space) = self.space {
-                uniforms.push(Uniform::new("space", space));
-            }
-            uniforms
-        });
-        frame.render_texture_from_to(
-            &self.texture,
+    ) -> Result<(), ErrorOf<R>> {
+        let place = Place {
             src,
             dst,
             damage,
-            &[],
-            self.transform,
-            self.alpha,
-            self.rounded.as_ref().map(|(program, _)| program),
-            uniforms.as_deref().unwrap_or(&[]),
-        )
+            transform: self.transform,
+            alpha: self.alpha,
+        };
+        let fx = self.fx.as_ref().map(|(shaders, fx)| (shaders, fx));
+        R::picture(frame, &self.texture, place, fx)
     }
 }
 
@@ -1477,17 +1569,16 @@ fn in_a_corner(r: Rectangle<i32, Physical>, shape: Shape) -> bool {
 }
 
 /// An app's picture, with the window's corners cut off.
-#[derive(Debug)]
-pub(crate) struct Content {
-    inner: Fitted,
-    fx: Option<Fx>,
+pub(crate) struct Content<R: Gfx> {
+    inner: Fitted<R>,
+    fx: Through<R>,
     /// One colour, without a picture.
     flat: bool,
     /// Where this was placed, and the blur to draw along with it.
-    behind: Option<(Point<i32, Physical>, Behind)>,
+    behind: Option<(Point<i32, Physical>, Behind<R>)>,
 }
 
-impl Element for Content {
+impl<R: Gfx> Element for Content<R> {
     fn id(&self) -> &Id {
         self.inner.id()
     }
@@ -1518,7 +1609,12 @@ impl Element for Content {
 
     fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
         let regions = self.inner.opaque_regions(scale);
-        let Some(fx) = self.fx.as_ref().filter(|fx| fx.shape.radius > 0.0) else {
+        let Some(fx) = self
+            .fx
+            .as_ref()
+            .map(|(_, fx)| fx)
+            .filter(|fx| fx.shape.radius > 0.0)
+        else {
             return regions;
         };
         let shape = fx.shape;
@@ -1541,16 +1637,16 @@ impl Element for Content {
     }
 }
 
-impl RenderElement<GlesRenderer> for Content {
+impl<R: Gfx> RenderElement<R> for Content<R> {
     fn draw(
         &self,
-        frame: &mut GlesFrame<'_, '_>,
+        frame: &mut FrameOf<'_, '_, R>,
         src: Rectangle<f64, Buffer>,
         dst: Rectangle<i32, Physical>,
         damage: &[Rectangle<i32, Physical>],
         opaque_regions: &[Rectangle<i32, Physical>],
         cache: Option<&UserDataMap>,
-    ) -> Result<(), GlesError> {
+    ) -> Result<(), ErrorOf<R>> {
         let rest;
         let mut damage = damage;
         if let Some((at, behind)) = self.behind.as_ref().filter(|(at, _)| *at == dst.loc) {
@@ -1568,15 +1664,8 @@ impl RenderElement<GlesRenderer> for Content {
                 .collect();
             if !both.is_empty() {
                 behind.begin(frame)?;
-                let result = RenderElement::<GlesRenderer>::draw(
-                    &self.inner,
-                    frame,
-                    src,
-                    dst,
-                    &both,
-                    &[],
-                    cache,
-                );
+                let result =
+                    RenderElement::<R>::draw(&self.inner, frame, src, dst, &both, &[], cache);
                 behind.end(frame)?;
                 result?;
                 rest = Rectangle::subtract_rects_many(damage.iter().copied(), parts());
@@ -1586,25 +1675,18 @@ impl RenderElement<GlesRenderer> for Content {
                 return Ok(());
             }
         }
-        if let Some(fx) = &self.fx {
-            apply_fx(frame, fx);
+        if let Some((shaders, fx)) = &self.fx {
+            R::begin_fx(frame, shaders, fx);
         }
-        let result = RenderElement::<GlesRenderer>::draw(
-            &self.inner,
-            frame,
-            src,
-            dst,
-            damage,
-            opaque_regions,
-            cache,
-        );
+        let result =
+            RenderElement::<R>::draw(&self.inner, frame, src, dst, damage, opaque_regions, cache);
         if self.fx.is_some() {
-            frame.clear_tex_program_override();
+            R::end_fx(frame);
         }
         result
     }
 
-    fn underlying_storage(&self, renderer: &mut GlesRenderer) -> Option<UnderlyingStorage<'_>> {
+    fn underlying_storage(&self, renderer: &mut R) -> Option<UnderlyingStorage<'_>> {
         // Shown by itself, it would leave a hole where its blur goes.
         if self.fx.is_some() || self.behind.is_some() {
             return None;
@@ -1615,29 +1697,36 @@ impl RenderElement<GlesRenderer> for Content {
 
 /// One side of a border or shadow. Four strips, so the middle of the window is
 /// never drawn for them.
-#[derive(Debug)]
-pub(crate) struct Ring {
-    program: GlesPixelProgram,
+pub(crate) struct Ring<R: Gfx> {
+    shaders: R::Shaders,
+    look: Look,
+    shape: Shape,
+    colour: [f32; 4],
     id: Id,
     commit: CommitCounter,
     area: Rectangle<i32, Physical>,
     alpha: f32,
-    uniforms: Vec<Uniform<'static>>,
+}
+
+struct Paint<'a, R: Gfx> {
+    shaders: &'a R::Shaders,
+    look: Look,
+    shape: Shape,
+    colour: [f32; 4],
 }
 
 /// `thickness` is the width of the sides, and `corner` how much further the top
 /// and bottom strips reach in to hold the curve.
 #[allow(clippy::too_many_arguments)]
-fn ring(
-    program: &GlesPixelProgram,
+fn ring<R: Gfx>(
+    paint: Paint<R>,
     ids: &[Id; 4],
     commit: CommitCounter,
     outer: Rectangle<i32, Physical>,
     thickness: i32,
     corner: i32,
     alpha: f32,
-    uniforms: &[Uniform<'static>],
-) -> Vec<Drawable> {
+) -> Vec<Drawable<R>> {
     let (x, y, w, h) = (outer.loc.x, outer.loc.y, outer.size.w, outer.size.h);
     let cap = (thickness + corner).min(h / 2);
     let sides = [
@@ -1650,18 +1739,20 @@ fn ring(
         .zip(sides)
         .map(|(id, (loc, size))| {
             Drawable::Ring(Ring {
-                program: program.clone(),
+                shaders: paint.shaders.clone(),
+                look: paint.look,
+                shape: paint.shape,
+                colour: paint.colour,
                 id: id.clone(),
                 commit,
                 area: Rectangle::new(loc.into(), size.into()),
                 alpha,
-                uniforms: uniforms.to_vec(),
             })
         })
         .collect()
 }
 
-impl Element for Ring {
+impl<R: Gfx> Element for Ring<R> {
     fn id(&self) -> &Id {
         &self.id
     }
@@ -1683,25 +1774,25 @@ impl Element for Ring {
     }
 }
 
-impl RenderElement<GlesRenderer> for Ring {
+impl<R: Gfx> RenderElement<R> for Ring<R> {
     fn draw(
         &self,
-        frame: &mut GlesFrame<'_, '_>,
+        frame: &mut FrameOf<'_, '_, R>,
         src: Rectangle<f64, Buffer>,
         dst: Rectangle<i32, Physical>,
         damage: &[Rectangle<i32, Physical>],
         _: &[Rectangle<i32, Physical>],
         _: Option<&UserDataMap>,
-    ) -> Result<(), GlesError> {
-        frame.render_pixel_shader_to(
-            &self.program,
+    ) -> Result<(), ErrorOf<R>> {
+        let place = Place {
             src,
             dst,
-            (self.area.size.w, self.area.size.h).into(),
-            Some(damage),
-            self.alpha,
-            &self.uniforms,
-        )
+            damage,
+            transform: Transform::Normal,
+            alpha: self.alpha,
+        };
+        let shape = &self.shape;
+        R::shape(frame, &self.shaders, self.look, shape, self.colour, place)
     }
 }
 

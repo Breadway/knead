@@ -3,11 +3,10 @@
 use std::{collections::HashMap, process::Command, thread::JoinHandle};
 
 use ab_glyph::{Font, FontVec, PxScale, ScaleFont, point};
-use smithay::backend::{
-    allocator::Fourcc,
-    renderer::{ImportMem, gles::GlesRenderer, gles::GlesTexture},
-};
+use smithay::backend::{allocator::Fourcc, renderer::RendererSuper};
 use tracing::warn;
+
+use crate::gfx::Gfx;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Key {
@@ -19,16 +18,16 @@ struct Key {
     colour: [u8; 4],
 }
 
-struct Entry {
-    texture: GlesTexture,
+struct Entry<T> {
+    texture: T,
     seen: bool,
 }
 
-pub(crate) struct TextCache {
+pub(crate) struct TextCache<R: Gfx> {
     family: String,
     loading: Option<JoinHandle<Option<FontVec>>>,
     font: Option<FontVec>,
-    entries: HashMap<Key, Entry>,
+    entries: HashMap<Key, Entry<<R as RendererSuper>::TextureId>>,
 }
 
 /// The family's font, or whatever stands in for it.
@@ -41,7 +40,7 @@ fn load(family: &str) -> Option<FontVec> {
     FontVec::try_from_vec(std::fs::read(path).ok()?).ok()
 }
 
-impl TextCache {
+impl<R: Gfx> TextCache<R> {
     pub fn new(family: &str) -> Self {
         let family = family.to_owned();
         let wanted = family.clone();
@@ -64,14 +63,14 @@ impl TextCache {
     #[allow(clippy::too_many_arguments)]
     pub fn get(
         &mut self,
-        renderer: &mut GlesRenderer,
+        renderer: &mut R,
         family: &str,
         text: &str,
         size: f32,
         width: f32,
         spacing: f32,
         colour: [f32; 4],
-    ) -> Option<GlesTexture> {
+    ) -> Option<R::TextureId> {
         if self.family != family {
             *self = Self::new(family);
         }
