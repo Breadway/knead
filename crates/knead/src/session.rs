@@ -171,7 +171,7 @@ impl Knead {
         });
         self.notify(
             "Knead crashed and started again",
-            "Your apps are being opened again. Anything that was not saved in them is lost.",
+            "Your apps are being opened again. Bread apps bring back what they had open; anything not saved in other apps is lost.",
             None,
             None,
         );

@@ -106,6 +106,8 @@ def main():
     given = [open(f"/proc/{p}/environ").read().split("\0") for p in terminals()]
     ours = [e for app in given for e in app if e.startswith(("KNEAD_KEPT=", "KNEAD_RECOVER="))]
     check("which are not told what is only for Knead", len(given) == 4 and not ours, ours)
+    resumed = [e for app in given for e in app if e == "KNEAD_RESUME=1"]
+    check("which know they came back after a crash", len(resumed) == 4, resumed)
     time.sleep(1.5)
     check(
         "and are saved again",
