@@ -1,31 +1,20 @@
-name: CI
+name: check
 
 on:
+  pull_request:
+    branches: [main]
   push:
     branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
+  packages: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check:
-    runs-on: ubuntu-latest
-    # Ubuntu's MPC is too old for the calculator's engine.
-    container: archlinux:latest
-    steps:
-      - name: Install system libraries
-        run: pacman -Syu --noconfirm --needed base-devel git python rustup fontconfig freetype2 libdrm libglvnd libinput seatd libxkbcommon lua mesa gmp mpfr libmpc pkgconf systemd-libs wayland
-      - uses: actions/checkout@v4
-      - name: Install Rust
-        run: |
-          # Pinned, so that new lints arrive when we choose.
-          rustup toolchain install 1.97.1 --profile minimal --component clippy,rustfmt
-          rustup default 1.97.1
-      - name: Graphics code stays in knead-render
-        run: scripts/check-graphics.sh
-      - name: Theme tokens stay in ui/theme.slint
-        run: python3 scripts/check-theme.py
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
+    uses: Breadway/ci/.github/workflows/check.yml@v5
