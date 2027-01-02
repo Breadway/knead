@@ -15,10 +15,18 @@ use crate::state::Knead;
 /// Windows that take longer than this to open are no longer waited for.
 const PATIENCE: Duration = Duration::from_secs(30);
 
-/// Bread apps that restore everything when started with no arguments. They are
-/// opened once, so their saved state wins over the arguments of their first
-/// start.
-const RESUMES: [&str; 3] = ["breadcalc", "breadedit", "breadweb"];
+/// Bread apps that restore their open work when started with no arguments.
+/// They are opened once, so their saved state wins over the arguments of their
+/// first start.
+const RESUMES: [&str; 7] = [
+    "bos-settings",
+    "breadbin",
+    "breadcalc",
+    "breadcode",
+    "breadedit",
+    "breadhelp",
+    "breadweb",
+];
 
 pub struct Restoring {
     scene: Scene,
@@ -251,6 +259,10 @@ fn resumes_itself(window: &SceneWindow) -> bool {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or(program);
+    // A breadbin file picker is a dialog for another app, not the files app.
+    if name == "breadbin" && window.app == "breadbin-picker" {
+        return false;
+    }
     RESUMES.contains(&name)
 }
 
@@ -315,8 +327,12 @@ mod tests {
     #[test]
     fn bread_apps_that_keep_their_state_start_fresh() {
         for (app, program) in [
+            ("bos-settings", "/usr/bin/bos-settings"),
+            ("breadbin", "/usr/bin/breadbin"),
             ("breadcalc", "/usr/bin/breadcalc"),
+            ("breadcode", "/usr/bin/breadcode"),
             ("breadedit", "/usr/bin/breadedit"),
+            ("breadhelp", "/usr/bin/breadhelp"),
             ("breadweb", "/usr/bin/breadweb"),
         ] {
             let mut one = window(app, &[program, "some-argument"]);
@@ -329,14 +345,23 @@ mod tests {
     #[test]
     fn other_apps_keep_their_command() {
         for command in [
-            ["/usr/bin/breadbin", "/home/me"].as_slice(),
-            ["/usr/bin/breadcode", "--session", "ses_1"].as_slice(),
+            ["/usr/bin/breadman", "--view", "upcoming"].as_slice(),
+            ["/usr/bin/breadview", "/home/me/picture.png"].as_slice(),
         ] {
             let mut one = window("other", command);
             let mut opened = Vec::new();
             bring_back(&mut one, &mut opened);
             assert_eq!(one.command, command);
         }
+    }
+
+    #[test]
+    fn a_file_picker_is_not_the_files_app() {
+        let command = ["breadbin", "--pick"];
+        let mut one = window("breadbin-picker", &command);
+        let mut opened = Vec::new();
+        bring_back(&mut one, &mut opened);
+        assert_eq!(one.command, command);
     }
 
     #[test]
